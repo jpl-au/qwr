@@ -52,7 +52,7 @@ func main() {
 ### Write Operations
 
 **Direct Write**
-Bypasses the worker queue for immediate execution.
+The explicit escape hatch from the serialisation queue. The write runs directly on the writer connection instead of being handed to the worker, so it is *not* serialised: its ordering is not guaranteed relative to queued writes (`Execute`, `Async`, `Batch`), and a `Write()` can commit before work already waiting in the queue. It still shares the single writer connection, so it may block briefly while the worker finishes an in-flight job. Use it when you want the result now and deliberately do not need serialisation.
 
 ```go
 result, err := manager.Query("INSERT INTO users (name) VALUES (?)", "Alice").Write()
@@ -65,17 +65,17 @@ result, err := manager.Query("INSERT INTO USERS (name) VALUES (?)", "Jane").Exec
 ```
 
 **Async Write**
-Asynchronous writes are non-blocking and are guarded by an error queue. The error queue attempts to retry transactions automatically with an exponential backoff + jitter. Certain errors are not recoverable.
+Asynchronous writes are non-blocking. Because there is no immediate error return, failures are captured for inspection and replay: retriable failures go to the retry queue (auto-retried with exponential backoff + jitter when enabled), and terminal failures go to the dead-letter queue. These queues hold async failures only: synchronous `Execute()` and direct `Write()` return their error to the caller and never enter them.
 
 ```go
 jobID, err := manager.Query("INSERT INTO users (name) VALUES (?)", "Bob").Async()
 ```
 
-Note: Async operations that fail are automatically added to the error queue. Since there's no immediate error return, you must check the error queue to detect failures:
+Note: a failed async operation is captured in the retry queue (if retriable) or the dead-letter queue (if terminal). Since there's no immediate error return, check those queues (or subscribe to `ErrorEvents()`) to detect failures:
 
 ```go
-if jobErr, found := manager.ErrorByID(jobID); found {
-    log.Printf("Async job %d failed: %v", jobID, jobErr.Error())
+if jobErr, found := manager.ErrorByID(jobID); found { // terminal failure
+    log.Printf("async job %d failed: %v", jobID, jobErr.Err())
 }
 ```
 
@@ -375,13 +375,6 @@ options := qwr.Options{
     StmtCacheMaxSize:      1000,      // Max cached prepared statements
     UsePreparedStatements: false,     // Use prepared statements for all queries by default
 
-    // Error handling
-    ErrorQueueMaxSize: 1000,          // Max errors in memory
-    ErrorLogPath:      "",            // Set via WithErrorDB() with an empty string disabling it
-    EnableAutoRetry:   false,         // Automatic retry
-    MaxRetries:        3,             // Max retry attempts
-    BaseRetryDelay:    30*time.Second,// Initial retry delay
-
     // Timeouts
     JobTimeout:         30*time.Second, // Individual job timeout
     TransactionTimeout: 30*time.Second, // Transaction timeout
@@ -389,6 +382,8 @@ options := qwr.Options{
     QueueSubmitTimeout: 5*time.Minute,  // Timeout for context-free queue submissions
 }
 ```
+
+Async failure handling (capture, retry, and persistence) is configured separately on the builder via `RetryQueue()` and `ErrorQueue()`. See [Async Failure Queues](#async-failure-queues).
 
 ## Error Handling & Retry
 
@@ -406,67 +401,78 @@ qwr classifies errors:
 - **Internal Errors**: qwr-specific errors → No retry
 - **Unknown Errors**: Unclassified → No retry (safe default)
 
-### Error Logging
-Errors from async operations can be persisted to a separate SQLite database. This is disabled by default and must be explicitly enabled using `WithErrorDB()`:
+### Async Failure Queues
+
+Failed async writes are captured in two independently-configured queues:
+
+- **Retry queue** - retriable failures (database busy/locked, I/O, timeouts) awaiting retry, automatic or manual.
+- **Dead-letter queue** - terminal failures: non-retriable (constraint violations, schema errors), or retriable ones that exhausted their retries.
+
+Both are in-memory and bounded by default. Configure them on the builder:
 
 ```go
 manager, err := qwr.New("test.db").
-    WithErrorDB("errors.db").  // Enable persistent error logging
+    RetryQueue(qwr.RetryQueueConfig{
+        MaxSize:    1000,             // in-memory bound; 0 disables the queue
+        AutoRetry:  true,             // resubmit retriable failures with backoff
+        MaxRetries: 3,
+        BaseDelay:  30 * time.Second,
+        DBPath:     "retry.db",       // optional persistence; "" = in-memory only
+    }).
+    ErrorQueue(qwr.QueueConfig{
+        MaxSize: 5000,                // in-memory bound; 0 disables the queue
+        DBPath:  "errors.db",         // optional persistence
+    }).
     Open()
 ```
 
-When enabled, errors are logged with full context:
-- SQL statement and parameters (CBOR encoded)
-- Error type and message
-- Retry attempts and timestamps
-- Failure reason
+When a config is omitted, the queue defaults to on, in-memory, bounded at 1000; auto-retry is off.
 
-If `WithErrorDB()` is not called, error logging is disabled. Using `:memory:` is rejected to prevent unbound memory growth.
+**Persistence is opt-in, per queue.** Set `DBPath` to persist a queue to a SQLite file: entries evicted on overflow and any still held at shutdown are written there, so failures survive a restart. Leave `DBPath` empty to keep a queue in-memory only (discarded on close), the explicit opt-out from disk. An unwritable `DBPath` degrades to in-memory rather than failing the manager. `:memory:` is rejected to prevent unbounded growth.
 
-### Retry Configuration
+When persisted, each failure records its SQL, parameters (CBOR-encoded), error type and message, attempt count, timestamps, and a reason.
+
+**Retry is opt-in.** With `AutoRetry: true`, each retriable failure schedules its own resubmission using exponential backoff with jitter; no polling is needed. Without it, retriable failures are still captured for manual replay via `RetryJob`. When a failure exhausts its retries, it moves from the retry queue to the dead-letter queue.
+
+Only async failures enter these queues: synchronous `Execute()` and direct `Write()` return their error to the caller.
+
+### Inspecting the Queues
 ```go
-options := qwr.Options{
-    EnableAutoRetry: true,
-    MaxRetries:      3,
-    BaseRetryDelay:  30 * time.Second,
+// Terminal failures (dead-letter queue)
+for _, jobErr := range manager.Errors() {
+    sql, args := jobErr.SQL()
+    fmt.Printf("job %d failed: %s %v (category=%s, %s ago)\n",
+        jobErr.ID(), sql, args, jobErr.Category(), jobErr.Age())
 }
-
-manager, err := qwr.New("test.db", options).Open()
-```
-
-When auto-retry is enabled, each retriable failure schedules its own retry using the calculated exponential backoff delay. No polling is needed.
-
-### Error Queue Management
-```go
-// Get all errors
-errors := manager.Errors()
-
-// Get specific error with enhanced information
 if jobErr, found := manager.ErrorByID(jobID); found {
-    fmt.Printf("Job %d failed: %v\n", jobID, jobErr.Error())
-    
-    // Access structured error information
-    if qwrErr := jobErr.errType; qwrErr != nil {
-        fmt.Printf("Error category: %s\n", qwrErr.Category)
-        fmt.Printf("Retry strategy: %s\n", qwrErr.Strategy) 
-        fmt.Printf("Context: %+v\n", qwrErr.Context)
+    if errors.Is(jobErr.Err(), context.DeadlineExceeded) {
+        // react to a specific cause
     }
 }
 
-// Manually retry a failed job
+// Retriable failures awaiting retry (retry backlog)
+for _, jobErr := range manager.Retryable() {
+    fmt.Printf("pending retry: %s (strategy=%s)\n", jobErr.String(), jobErr.Strategy())
+}
+if jobErr, found := manager.RetryByID(jobID); found {
+    fmt.Printf("retriable=%t\n", jobErr.Retriable())
+}
+
+// Manually replay a failure from the retry backlog
 if err := manager.RetryJob(jobID); err != nil {
     switch {
     case errors.Is(err, qwr.ErrJobNotFound):
-        fmt.Printf("Job %d not found in error queue\n", jobID)
+        fmt.Printf("job %d not in the retry backlog\n", jobID)
     case errors.Is(err, qwr.ErrRetrySubmissionFailed):
-        fmt.Printf("Failed to resubmit job %d\n", jobID)
+        fmt.Printf("failed to resubmit job %d\n", jobID)
     default:
-        fmt.Printf("Retry error: %v\n", err)
+        fmt.Printf("retry error: %v\n", err)
     }
 }
 
-// Clear error queue
-manager.ClearErrors()
+// Clear a queue
+manager.ClearErrors()    // dead-letter
+manager.ClearRetryable() // retry backlog
 ```
 
 ### Automatic Batching
@@ -600,17 +606,14 @@ The prepared statement cache uses [ristretto](https://github.com/dgraph-io/ristr
 - Always use parameterised queries with `?` placeholders
 - Avoid building SQL strings with dynamic values embedded
 
-### Error Queue Overflow Behaviour
+### Queue Overflow Behaviour
 
-When the error queue exceeds `ErrorQueueMaxSize`, the oldest errors are persisted to the error log database and then removed from the in-memory queue.
+Each failure queue is bounded by its `MaxSize`. When a queue fills, the oldest entries are evicted to make room; if that queue has a `DBPath`, evicted entries are written there first.
 
-1. In-memory queue fills to `ErrorQueueMaxSize` (default: 1,000 errors)
-2. New errors trigger overflow handling
-3. Oldest errors are written to the SQLite3 error log database
-4. Oldest errors are removed from memory to make space
-5. Error information is preserved on disk for later analysis
-
-If the error log database write fails (e.g., disk full, permissions), the error data is permanently lost.
+1. The in-memory queue fills to `MaxSize` (default: 1,000).
+2. A new entry triggers eviction of the oldest.
+3. If the queue is persisted, the evicted entry is written to its DB before removal.
+4. If the queue is not persisted (or the disk write fails), the evicted entry is lost.
 
 ## Using Custom SQLite Drivers
 
@@ -640,9 +643,9 @@ func main() {
         log.Fatal(err)
     }
 
-    // Pass connections to qwr and enable error logging
+    // Pass connections to qwr and configure the failure queues
     manager, err := qwr.NewSQL(readerDB, writerDB).
-        WithErrorDB("errors.db").  // Optional: enable persistent error logging
+        ErrorQueue(qwr.QueueConfig{DBPath: "errors.db"}).  // Optional: persist terminal failures
         Reader(profile.ReadBalanced()).
         Writer(profile.WriteBalanced()).
         Open()
@@ -654,7 +657,7 @@ func main() {
     // Use manager normally...
 }
 ```
-The Manager takes full ownership of your database connections. Call `Manager.Close()` to close both reader and writer connections. Use `WithErrorDB()` to enable persistent error logging for async operations.
+The Manager takes full ownership of your database connections. Call `Manager.Close()` to close both reader and writer connections. Use `RetryQueue()` / `ErrorQueue()` to configure capture, retry, and persistence of async failures.
 
 Profiles can still be applied to your connections (profiles are just specified SQLite PRAGMAs).
 

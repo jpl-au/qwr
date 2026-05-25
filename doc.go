@@ -19,15 +19,16 @@
 //
 // qwr provides several write modes:
 //
-//   - Direct Write: Bypasses the queue for immediate execution
+//   - Direct Write: Escape hatch that runs directly on the writer, bypassing
+//     the serialisation queue (not ordered relative to queued writes)
 //   - Synchronous Write: Uses the worker pool, blocks until complete
-//   - Async Write: Non-blocking, errors captured in error queue
+//   - Async Write: Non-blocking, failures captured in the retry/dead-letter queues
 //   - Batch Write: Groups multiple operations into single transactions
 //   - Transactions: Multi-statement atomic operations
 //
 // Example writes:
 //
-//	// Direct write (bypasses queue)
+//	// Direct write: escape hatch, not serialised (bypasses the queue)
 //	result, err := manager.Query("INSERT INTO users (name) VALUES (?)", "Alice").Write()
 //
 //	// Synchronous write (queued, blocks)
@@ -120,12 +121,14 @@
 //
 // # Error Handling
 //
-// Async operations capture errors in an error queue with automatic retry
-// support for transient failures. Errors are classified by type to determine
-// appropriate retry strategies.
+// Failed async writes are captured in two queues: retriable failures in the
+// retry queue (resubmitted automatically when AutoRetry is set, or replayed
+// manually via RetryJob) and terminal failures in the dead-letter queue.
+// Configure them with RetryQueue and ErrorQueue; both are in-memory and bounded
+// by default, with optional per-queue persistence via DBPath.
 //
 //	if jobErr, found := manager.ErrorByID(jobID); found {
-//		log.Printf("Job %d failed: %v", jobID, jobErr.Error())
+//		log.Printf("job %d failed: %v", jobID, jobErr.Err())
 //	}
 //
 // # Custom SQLite Drivers

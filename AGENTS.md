@@ -38,7 +38,7 @@ There are four write methods. Pick the right one:
 |--------|--------|--------|--------------|----------|
 | `Write()` | No | Yes | Immediate | You need the result now and don't need serialisation |
 | `Execute()` | Yes | Yes | Immediate | You need serialised writes with error feedback |
-| `Async()` | Yes | No | Submission only | Fire-and-forget; check error queue later |
+| `Async()` | Yes | No | Submission only | Fire-and-forget; check the failure queues later |
 | `Batch()` | Yes | No | Submission only | High-volume inserts where latency can be deferred |
 
 ```go
@@ -48,7 +48,7 @@ result, err := manager.Query("INSERT INTO t (a) VALUES (?)", 1).Write()
 // Queued synchronous - serialised, blocks until done
 result, err := manager.Query("INSERT INTO t (a) VALUES (?)", 1).Execute()
 
-// Async - returns job ID, errors go to error queue
+// Async - returns job ID, failures go to the retry/dead-letter queues
 jobID, err := manager.Query("INSERT INTO t (a) VALUES (?)", 1).Async()
 
 // Batch - collected and flushed by size or timeout
@@ -56,6 +56,8 @@ jobID, err := manager.Query("INSERT INTO t (a) VALUES (?)", 1).Batch()
 ```
 
 `Async()` and `Batch()` return `ErrQueueFull` if the worker queue is saturated. Always check the returned error.
+
+Async failures are captured in two queues: retriable ones in the **retry queue** (optionally auto-retried via `RetryQueue(...)`) and terminal ones in the **dead-letter queue**. `Execute()` and `Write()` return their error to the caller directly, so their failures never enter either queue and are never auto-retried.
 
 ## Reading Data
 
@@ -152,7 +154,7 @@ manager.Query(fmt.Sprintf("INSERT INTO t (name) VALUES ('%s')", name)).Write()
 manager.Query("INSERT INTO t (name) VALUES (?)", name).Write()
 ```
 
-**Async errors are not returned at call time.** `Async()` only returns submission errors (e.g. queue full). Execution errors appear in the error queue:
+**Async errors are not returned at call time.** `Async()` only returns submission errors (e.g. queue full). Execution failures land in the failure queues:
 
 ```go
 jobID, err := manager.Query("INSERT INTO t (a) VALUES (?)", 1).Async()
@@ -160,9 +162,13 @@ if err != nil {
     // Submission failed - query was never queued
     return err
 }
-// Execution errors must be checked separately
-if jobErr, found := manager.GetErrorByID(jobID); found {
-    // Query was queued but failed during execution
+// Execution failures are checked separately: the retry backlog for retriable
+// failures still pending, the dead-letter queue for terminal ones.
+if jobErr, found := manager.RetryByID(jobID); found {
+    // retriable failure awaiting or within retry
+}
+if jobErr, found := manager.ErrorByID(jobID); found {
+    // terminal failure
 }
 ```
 
