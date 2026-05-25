@@ -5,25 +5,26 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/dgraph-io/ristretto"
+	"github.com/dgraph-io/ristretto/v2"
 )
 
 // StmtCache is a high-performance prepared statement cache using ristretto
 // for optimal concurrent access with LRU eviction. Stores SQL prepared
 // statements keyed by their query string.
 type StmtCache struct {
-	cache   *ristretto.Cache // LRU cache with eviction
+	cache   *ristretto.Cache[string, *sql.Stmt] // LRU cache with eviction
 	events  *EventBus
 	options Options
 	closed  atomic.Bool
 }
 
-// NewStmtCache creates a new prepared statement cache with LRU eviction.
-// maxSize controls the maximum number of statements to cache (0 = default 1000).
+// NewStmtCache creates a prepared statement cache with LRU eviction, sized by
+// options.StmtCacheMaxSize. A non-positive size disables caching entirely: it
+// returns a nil cache, and callers fall back to direct (uncached) execution.
 func NewStmtCache(events *EventBus, options Options) (*StmtCache, error) {
 	maxSize := options.StmtCacheMaxSize
 	if maxSize <= 0 {
-		maxSize = 1000 // Default max size
+		return nil, nil // caching disabled
 	}
 
 	cache := &StmtCache{
@@ -36,19 +37,19 @@ func NewStmtCache(events *EventBus, options Options) (*StmtCache, error) {
 	// never enters the cache, so the eviction callback never fires.
 	// Without OnReject, rejected statements leak - database/sql does not
 	// set a GC finaliser on *sql.Stmt.
-	c, err := ristretto.NewCache(&ristretto.Config{
+	c, err := ristretto.NewCache(&ristretto.Config[string, *sql.Stmt]{
 		NumCounters: int64(maxSize * 10), // 10x max size for frequency tracking
 		MaxCost:     int64(maxSize),      // Each statement has cost of 1
 		BufferItems: 64,                  // Internal buffer size
-		OnEvict: func(item *ristretto.Item) {
-			if stmt, ok := item.Value.(*sql.Stmt); ok {
-				stmt.Close()
+		OnEvict: func(item *ristretto.Item[*sql.Stmt]) {
+			if item.Value != nil {
+				item.Value.Close()
 			}
 			cache.events.Emit(Event{Type: EventCacheEvicted})
 		},
-		OnReject: func(item *ristretto.Item) {
-			if stmt, ok := item.Value.(*sql.Stmt); ok {
-				stmt.Close()
+		OnReject: func(item *ristretto.Item[*sql.Stmt]) {
+			if item.Value != nil {
+				item.Value.Close()
 			}
 		},
 	})
@@ -69,7 +70,7 @@ func (c *StmtCache) Get(db *sql.DB, query string) (*sql.Stmt, error) {
 	// Fast path: check cache
 	if value, found := c.cache.Get(query); found {
 		c.events.Emit(Event{Type: EventCacheHit, CacheQuery: query})
-		return value.(*sql.Stmt), nil
+		return value, nil
 	}
 
 	// Cache miss - prepare the statement
