@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/jpl-au/qwr/checkpoint"
 	"github.com/jpl-au/qwr/profile"
@@ -25,6 +26,11 @@ type qwrBuilder struct {
 	attachments      []attachment
 	attachErrs       []error // deferred validation errors from Attach()
 	isSQL            bool    // true when created via NewSQL
+
+	retryQueueConfig RetryQueueConfig
+	errorQueueConfig QueueConfig
+	retryQueueSet    bool
+	errorQueueSet    bool
 }
 
 // New creates a new qwr Manager instance builder
@@ -176,16 +182,58 @@ func (mb *qwrBuilder) Attach(alias, path string, p ...*profile.Profile) *qwrBuil
 	return mb
 }
 
-// WithErrorDB sets the path for the error log database.
-// If not set, persistent error logging is disabled.
-// This method works with both New() and NewSQL() constructors.
-// In-memory error logging could cause unbounded memory growth in long-running applications.
-func (mb *qwrBuilder) WithErrorDB(path string) *qwrBuilder {
-	if path == ":memory:" {
-		return mb
-	}
-	mb.options.ErrorLogPath = path
+// RetryQueue configures the queue of retriable async failures (the retry
+// backlog), including whether they are automatically resubmitted. A zero
+// MaxSize disables it. Omit to use the default: in-memory, bounded, no
+// auto-retry. Works with both New() and NewSQL().
+func (mb *qwrBuilder) RetryQueue(c RetryQueueConfig) *qwrBuilder {
+	mb.retryQueueConfig = c
+	mb.retryQueueSet = true
 	return mb
+}
+
+// ErrorQueue configures the dead-letter queue of terminal async failures
+// (non-retriable, or retries exhausted). A zero MaxSize disables it. Omit to
+// use the default: in-memory, bounded. Works with both New() and NewSQL().
+func (mb *qwrBuilder) ErrorQueue(c QueueConfig) *qwrBuilder {
+	mb.errorQueueConfig = c
+	mb.errorQueueSet = true
+	return mb
+}
+
+// defaultQueueMaxSize is the in-memory bound applied to a failure queue when
+// its config is omitted.
+const defaultQueueMaxSize = 1000
+
+// initFailureQueues creates the retry and dead-letter queues from their
+// configs, applying defaults when a config was not supplied. A queue with
+// MaxSize <= 0 is left nil (disabled).
+func (mb *qwrBuilder) initFailureQueues() {
+	retry := mb.retryQueueConfig
+	if !mb.retryQueueSet {
+		retry = RetryQueueConfig{MaxSize: defaultQueueMaxSize}
+	}
+	if retry.AutoRetry {
+		if retry.MaxRetries <= 0 {
+			retry.MaxRetries = 3
+		}
+		if retry.BaseDelay <= 0 {
+			retry.BaseDelay = 30 * time.Second
+		}
+	}
+
+	errQ := mb.errorQueueConfig
+	if !mb.errorQueueSet {
+		errQ = QueueConfig{MaxSize: defaultQueueMaxSize}
+	}
+
+	if retry.MaxSize > 0 {
+		mb.retryQueue = NewErrorQueue(mb.events, "retry", retry.MaxSize, retry.DBPath)
+	}
+	if errQ.MaxSize > 0 {
+		mb.errorQueue = NewErrorQueue(mb.events, "error", errQ.MaxSize, errQ.DBPath)
+	}
+	mb.retryConfig = retry
 }
 
 // WithObserver registers an event handler that will receive events from the
@@ -364,8 +412,8 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 			mb.options,
 		)
 
-		// Initialise ErrorQueue
-		mb.errorQueue = NewErrorQueue(mb.events, mb.options, mb.path)
+		// Initialise the retry and dead-letter queues from their configs.
+		mb.initFailureQueues()
 
 		// Start the worker pool
 		if mb.ctx != nil {
@@ -374,12 +422,11 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 			mb.serialiser.Start(context.Background())
 		}
 
-		// Wire retry subscriber if auto-retry is enabled
-		if mb.options.EnableAutoRetry {
-			mb.events.SubscribeFiltered(func(e Event) {
-				mb.handleRetryEvent(e)
-			}, func(t EventType) bool { return t == EventJobFailed })
-		}
+		// Capture failed async jobs regardless of retry configuration; the
+		// handler routes them and schedules retries only when AutoRetry is set.
+		mb.events.SubscribeFiltered(func(e Event) {
+			mb.handleJobFailed(e)
+		}, func(t EventType) bool { return t == EventJobFailed })
 
 		// Initialise batch collector
 		mb.batcher = NewBatchCollector(

@@ -22,7 +22,9 @@ type Manager struct {
 	writer         *sql.DB
 	serialiser     *WriteSerialiser
 	batcher        *BatchCollector
-	errorQueue     *ErrorQueue
+	retryQueue     *ErrorQueue      // retriable async failures (retry backlog)
+	errorQueue     *ErrorQueue      // terminal async failures (dead-letter)
+	retryConfig    RetryQueueConfig // governs auto-retry of the retry backlog
 	events         *EventBus
 	options        Options
 	ctx            context.Context // User-facing context (can be nil)
@@ -103,15 +105,21 @@ func (m *Manager) Batch(job Job) error {
 	return m.batcher.Add(job)
 }
 
-// handleRetryEvent processes failed job events for automatic retry.
-// Registered as an internal subscriber when EnableAutoRetry is true.
-func (m *Manager) handleRetryEvent(e Event) {
-	if m.errorQueue == nil {
+// handleJobFailed records a failed async query and, when auto-retry is enabled,
+// schedules its resubmission. Retriable failures go to the retry backlog;
+// terminal failures (non-retriable, or retries exhausted) go to the dead-letter
+// queue. Capturing is independent of retry. Registered as an internal
+// subscriber for EventJobFailed.
+func (m *Manager) handleJobFailed(e Event) {
+	// Only query jobs are captured here; batch and transaction jobs carry
+	// multiple statements and are not resubmitted automatically.
+	if e.JobType != JobTypeQuery {
 		return
 	}
 
-	// Only handle async query failures
-	if e.JobType != JobTypeQuery {
+	// Only async submissions are captured. Sync (Execute) and direct (Write)
+	// failures are returned to the caller, who owns handling them.
+	if e.Dispatch != DispatchAsync {
 		return
 	}
 
@@ -124,26 +132,40 @@ func (m *Manager) handleRetryEvent(e Event) {
 		errType:   qwrErr,
 	}
 
-	// Calculate next retry time if it's retriable
-	if qwrErr.IsRetriable() {
-		jobErr.CalculateNextRetry(m.options.BaseRetryDelay)
-	}
-
-	m.errorQueue.Store(jobErr)
-
-	if !qwrErr.IsRetriable() || jobErr.Query.retries >= m.options.MaxRetries {
-		if qwrErr.IsRetriable() {
-			m.events.Emit(Event{Type: EventRetryExhausted, JobID: e.JobID, Err: e.Err, Attempt: jobErr.Query.retries})
-		}
+	// Terminal failures go straight to the dead-letter queue.
+	if !qwrErr.IsRetriable() {
+		m.deadLetter(jobErr)
 		return
 	}
 
+	// Retriable: capture in the retry backlog so it is inspectable and can be
+	// retried, automatically below or manually via RetryJob.
+	if m.retryQueue != nil {
+		m.retryQueue.Store(jobErr)
+	}
+
+	// Auto-retry is opt-in. Without it, capture is all we do.
+	if !m.retryConfig.AutoRetry {
+		return
+	}
+
+	// Retries exhausted: move from the retry backlog to the dead-letter queue.
+	if jobErr.Query.retries >= m.retryConfig.MaxRetries {
+		if m.retryQueue != nil {
+			m.retryQueue.Remove(jobErr.Query.ID())
+		}
+		m.deadLetter(jobErr)
+		m.events.Emit(Event{Type: EventRetryExhausted, JobID: e.JobID, Err: e.Err, Attempt: jobErr.Query.retries})
+		return
+	}
+
+	jobErr.CalculateNextRetry(m.retryConfig.BaseDelay)
 	m.events.Emit(Event{Type: EventRetryScheduled, JobID: e.JobID, Attempt: jobErr.Query.retries + 1, NextRetry: jobErr.nextRetryAt})
 
-	// Schedule retry at the exact calculated time
+	// Schedule retry at the calculated time.
 	delay := max(time.Until(jobErr.nextRetryAt), 0)
 
-	// Don't schedule if shutdown has begun
+	// Don't schedule if shutdown has begun.
 	if m.closed.Load() {
 		return
 	}
@@ -152,7 +174,7 @@ func (m *Manager) handleRetryEvent(e Event) {
 	timer := time.AfterFunc(delay, func() {
 		defer m.retryWg.Done()
 
-		// Bail out if shutdown has begun
+		// Bail out if shutdown has begun.
 		if m.closed.Load() {
 			return
 		}
@@ -167,9 +189,11 @@ func (m *Manager) handleRetryEvent(e Event) {
 		cancel()
 
 		if err != nil {
-			if retryQuery.retries >= m.options.MaxRetries {
-				m.errorQueue.Remove(jobErr.Query.ID())
-				m.errorQueue.PersistError(jobErr, "max_retries_exceeded")
+			if retryQuery.retries >= m.retryConfig.MaxRetries {
+				if m.retryQueue != nil {
+					m.retryQueue.Remove(jobErr.Query.ID())
+				}
+				m.deadLetter(jobErr)
 				m.events.Emit(Event{Type: EventRetryExhausted, JobID: e.JobID, Err: e.Err, Attempt: retryQuery.retries})
 			} else {
 				m.events.Emit(Event{Type: EventRetrySubmitFailed, JobID: e.JobID, Err: err})
@@ -179,13 +203,24 @@ func (m *Manager) handleRetryEvent(e Event) {
 					"attempt", retryQuery.retries)
 			}
 		} else {
-			m.errorQueue.Remove(jobErr.Query.ID())
+			if m.retryQueue != nil {
+				m.retryQueue.Remove(jobErr.Query.ID())
+			}
 		}
 	})
 
 	m.retryMu.Lock()
 	m.retryTimers = append(m.retryTimers, timer)
 	m.retryMu.Unlock()
+}
+
+// deadLetter records a terminal async failure in the dead-letter queue. When
+// that queue is disabled the failure has already surfaced via EventJobFailed,
+// so nothing more is done.
+func (m *Manager) deadLetter(jobErr JobError) {
+	if m.errorQueue != nil {
+		m.errorQueue.Store(jobErr)
+	}
 }
 
 // cancelRetryTimers stops all pending retry timers and waits for any
@@ -196,7 +231,12 @@ func (m *Manager) cancelRetryTimers() {
 
 	m.retryMu.Lock()
 	for _, t := range m.retryTimers {
-		t.Stop()
+		// Stop reports true when it cancels a timer before its callback runs.
+		// That callback owns the matching retryWg.Done, so balance it here;
+		// otherwise retryWg.Wait below would block forever on a pending retry.
+		if t.Stop() {
+			m.retryWg.Done()
+		}
 	}
 	m.retryTimers = nil
 	m.retryMu.Unlock()
@@ -235,7 +275,10 @@ func (m *Manager) doClose() error {
 		}
 	}
 
-	// Close error queue
+	// Close async-failure queues (flushes to disk when persistence is on)
+	if m.retryQueue != nil {
+		m.retryQueue.Close()
+	}
 	if m.errorQueue != nil {
 		m.errorQueue.Close()
 	}
@@ -349,7 +392,8 @@ func (m *Manager) WriterProfile() *profile.Profile {
 	return m.writerProfile
 }
 
-// Errors returns all errors in the error queue
+// Errors returns the dead-letter queue: terminal async failures that are
+// non-retriable or have exhausted their retries.
 func (m *Manager) Errors() []JobError {
 	if m.errorQueue == nil {
 		return nil
@@ -357,7 +401,24 @@ func (m *Manager) Errors() []JobError {
 	return m.errorQueue.GetAll()
 }
 
-// ErrorByID retrieves a specific error from the queue
+// Retryable returns the retry backlog: retriable async failures awaiting
+// automatic or manual retry.
+func (m *Manager) Retryable() []JobError {
+	if m.retryQueue == nil {
+		return nil
+	}
+	return m.retryQueue.GetAll()
+}
+
+// RetryByID retrieves a specific entry from the retry backlog.
+func (m *Manager) RetryByID(jobID int64) (JobError, bool) {
+	if m.retryQueue == nil {
+		return JobError{}, false
+	}
+	return m.retryQueue.Get(jobID)
+}
+
+// ErrorByID retrieves a specific entry from the dead-letter queue.
 func (m *Manager) ErrorByID(jobID int64) (JobError, bool) {
 	if m.errorQueue == nil {
 		return JobError{}, false
@@ -373,20 +434,30 @@ func (m *Manager) RemoveError(jobID int64) bool {
 	return m.errorQueue.Remove(jobID)
 }
 
-// ClearErrors removes all errors from the queue
+// ClearErrors empties the dead-letter queue.
 func (m *Manager) ClearErrors() {
 	if m.errorQueue != nil {
 		m.errorQueue.Clear()
 	}
 }
 
-// RetryJob manually retries a failed job by its ID
+// ClearRetryable empties the retry backlog.
+func (m *Manager) ClearRetryable() {
+	if m.retryQueue != nil {
+		m.retryQueue.Clear()
+	}
+}
+
+// RetryJob manually resubmits a failed job from the retry backlog by its ID.
 func (m *Manager) RetryJob(jobID int64) error {
-	if m.errorQueue == nil {
+	if m.closed.Load() {
+		return ErrManagerClosed
+	}
+	if m.retryQueue == nil {
 		return ErrErrorQueueDisabled
 	}
 
-	jobError, found := m.errorQueue.Get(jobID)
+	jobError, found := m.retryQueue.Get(jobID)
 	if !found {
 		return ErrJobNotFound
 	}
@@ -402,8 +473,8 @@ func (m *Manager) RetryJob(jobID int64) error {
 		return fmt.Errorf("%w: %v", ErrRetrySubmissionFailed, err)
 	}
 
-	// Remove from error queue since we successfully resubmitted
-	m.errorQueue.Remove(jobID)
+	// Remove from the retry backlog since we successfully resubmitted.
+	m.retryQueue.Remove(jobID)
 	return nil
 }
 
@@ -656,14 +727,23 @@ func (m *Manager) SetSecureDelete(enabled bool) error {
 	return err
 }
 
-// JobStatus checks if a job failed by looking in the error queue
+// JobStatus reports an async job's state from the failure queues: "retrying"
+// if it is in the retry backlog, "failed" if it reached the dead-letter queue,
+// or "unknown" otherwise.
 func (m *Manager) JobStatus(jobID int64) (string, error) {
-	if m.errorQueue == nil {
+	if m.retryQueue == nil && m.errorQueue == nil {
 		return "", ErrErrorQueueDisabled
 	}
 
-	if _, found := m.errorQueue.Get(jobID); found {
-		return "failed", nil
+	if m.retryQueue != nil {
+		if _, found := m.retryQueue.Get(jobID); found {
+			return "retrying", nil
+		}
+	}
+	if m.errorQueue != nil {
+		if _, found := m.errorQueue.Get(jobID); found {
+			return "failed", nil
+		}
 	}
 
 	return "unknown", nil

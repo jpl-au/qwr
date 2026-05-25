@@ -154,18 +154,60 @@ func (je JobError) Age() time.Duration {
 	return time.Since(je.timestamp)
 }
 
-// CalculateNextRetry calculates when this job should be retried next
-// Uses exponential backoff with jitter to prevent thundering herd
-func (je *JobError) CalculateNextRetry(baseDelay time.Duration) {
-	// Exponential backoff: baseDelay * 2^(retries)
-	// Cap shift amount to prevent integer overflow (max 2^30)
-	shift := min(je.Query.retries, 30)
-	delay := baseDelay * time.Duration(1<<shift)
+// Err returns the underlying error that caused the failure. Use it with
+// errors.Is / errors.As to match against specific causes.
+func (je JobError) Err() error {
+	return je.err
+}
 
-	// Add ±25% jitter to prevent synchronized retry storms
-	variation := delay / 4
-	jitter := rand.N(variation*2) - variation
-	delay += jitter
+// Retriable reports whether the failure was classified as retriable.
+func (je JobError) Retriable() bool {
+	return je.errType != nil && je.errType.IsRetriable()
+}
+
+// Category returns the classified category of the failure, or
+// ErrorCategoryUnknown if it was not classified.
+func (je JobError) Category() ErrorCategory {
+	if je.errType == nil {
+		return ErrorCategoryUnknown
+	}
+	return je.errType.Category
+}
+
+// Strategy returns the retry strategy classified for the failure, or
+// RetryStrategyNone if it was not classified.
+func (je JobError) Strategy() RetryStrategy {
+	if je.errType == nil {
+		return RetryStrategyNone
+	}
+	return je.errType.Strategy
+}
+
+// maxRetryDelay caps the exponential backoff. It stops the computed delay from
+// overflowing time.Duration (int64 nanoseconds) at high retry counts and bounds
+// how long a retriable job waits between attempts.
+const maxRetryDelay = time.Hour
+
+// CalculateNextRetry sets the next retry time using exponential backoff with
+// jitter to prevent synchronised retry storms. The delay is baseDelay doubled
+// once per prior attempt, capped at maxRetryDelay so it cannot overflow
+// regardless of the retry count.
+func (je *JobError) CalculateNextRetry(baseDelay time.Duration) {
+	delay := baseDelay
+	for range je.Query.retries {
+		// Cap before doubling so delay*2 can never overflow.
+		if delay >= maxRetryDelay/2 {
+			delay = maxRetryDelay
+			break
+		}
+		delay *= 2
+	}
+
+	// Add ±25% jitter. Guard against a non-positive span, which would make
+	// rand.N panic (e.g. when baseDelay is zero).
+	if variation := delay / 4; variation > 0 {
+		delay += rand.N(variation*2) - variation
+	}
 
 	je.nextRetryAt = time.Now().Add(delay)
 }

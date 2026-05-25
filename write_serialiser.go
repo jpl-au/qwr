@@ -30,6 +30,7 @@ type workItem struct {
 	ctx        context.Context
 	queuedAt   time.Time
 	resultChan chan JobResult
+	dispatch   DispatchMode
 }
 
 // NewWorkerPool creates a new worker pool for database jobs
@@ -98,6 +99,7 @@ func (wp *WriteSerialiser) SubmitWait(ctx context.Context, job Job) (JobResult, 
 		ctx:        ctx,
 		queuedAt:   time.Now(),
 		resultChan: resultChan,
+		dispatch:   DispatchSync,
 	}
 
 	select {
@@ -130,6 +132,7 @@ func (wp *WriteSerialiser) SubmitNoWait(ctx context.Context, job Job) (int64, er
 		ctx:        ctx,
 		queuedAt:   time.Now(),
 		resultChan: nil,
+		dispatch:   DispatchAsync,
 	}
 
 	select {
@@ -156,6 +159,7 @@ func (wp *WriteSerialiser) SubmitWaitNoContext(job Job) (JobResult, error) {
 		ctx:        nil,
 		queuedAt:   time.Now(),
 		resultChan: resultChan,
+		dispatch:   DispatchSync,
 	}
 
 	// Submit to queue with timeout to prevent deadlock when queue is full
@@ -185,6 +189,7 @@ func (wp *WriteSerialiser) SubmitNoWaitNoContext(job Job) (int64, error) {
 		ctx:        nil,
 		queuedAt:   time.Now(),
 		resultChan: nil,
+		dispatch:   DispatchAsync,
 	}
 
 	// Submit to queue with timeout to prevent deadlock when queue is full
@@ -222,6 +227,7 @@ func (wp *WriteSerialiser) processJob(item workItem) {
 		Type:      EventJobStarted,
 		JobID:     item.job.ID(),
 		JobType:   item.job.Type,
+		Dispatch:  item.dispatch,
 		QueueWait: queueWait,
 	})
 
@@ -265,6 +271,7 @@ func (wp *WriteSerialiser) processJob(item workItem) {
 			Type:      EventJobFailed,
 			JobID:     item.job.ID(),
 			JobType:   item.job.Type,
+			Dispatch:  item.dispatch,
 			SQL:       jobSQL,
 			QueueWait: queueWait,
 			ExecTime:  execTime,
@@ -276,6 +283,7 @@ func (wp *WriteSerialiser) processJob(item workItem) {
 			Type:      EventJobCompleted,
 			JobID:     item.job.ID(),
 			JobType:   item.job.Type,
+			Dispatch:  item.dispatch,
 			SQL:       jobSQL,
 			QueueWait: queueWait,
 			ExecTime:  execTime,

@@ -285,6 +285,10 @@ type Event struct {
 	JobID   int64
 	JobType JobType
 	SQL     string
+	// Dispatch records how the job was submitted (sync, async, or direct).
+	// Set by job lifecycle events. Only async failures are captured in the
+	// error queue and eligible for retry.
+	Dispatch DispatchMode
 
 	// --- Timing ---
 	// Set by: EventJobStarted (QueueWait only), EventJobCompleted, EventJobFailed,

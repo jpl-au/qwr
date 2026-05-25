@@ -11,7 +11,11 @@ import (
 	"github.com/jpl-au/qwr/profile"
 )
 
-// ErrorQueue maintains a simple registry of failed async operations
+// ErrorQueue is a bounded, in-memory registry of failed async operations with
+// optional persistence to a SQLite file. The Manager runs two: one for
+// retriable failures (the retry backlog) and one for terminal failures (the
+// dead-letter queue). Routing between them happens in the Manager; the queue
+// itself just holds what it is given.
 type ErrorQueue struct {
 	mu        sync.RWMutex
 	errors    map[int64]*list.Element
@@ -19,45 +23,56 @@ type ErrorQueue struct {
 	db        *sql.DB
 
 	events  *EventBus
-	options Options // Store options by value since they're immutable
-	dbPath  string  // Database path for logging context
+	name    string // "retry" or "error", for event and log context
+	maxSize int    // in-memory bound; oldest entries are evicted beyond it
+	dbPath  string // database path for logging context
 }
 
-// NewErrorQueue creates a new error queue
-func NewErrorQueue(events *EventBus, opts Options, dbPath string) *ErrorQueue {
+// NewErrorQueue creates a bounded error queue. name identifies it in events and
+// logs ("retry" or "error"). maxSize bounds the in-memory entries. dbPath, when
+// non-empty and not :memory:, persists evicted and shutdown entries to a SQLite
+// file; :memory: is rejected to avoid unbounded growth.
+func NewErrorQueue(events *EventBus, name string, maxSize int, dbPath string) *ErrorQueue {
 	eq := &ErrorQueue{
 		errors:    make(map[int64]*list.Element),
 		errorList: list.New(),
 		events:    events,
-		options:   opts, // Store by value
+		name:      name,
+		maxSize:   maxSize,
 		dbPath:    dbPath,
 	}
 
-	// Only initialize error log DB if ErrorLogPath is set and is not :memory:
-	// We reject :memory: to prevent unbounded memory growth in long-running apps
-	if opts.ErrorLogPath != "" && opts.ErrorLogPath != ":memory:" {
-		eq.initErrorLogDb(opts.ErrorLogPath)
+	if dbPath != "" && dbPath != ":memory:" {
+		eq.initErrorLogDb(dbPath)
 	}
 
 	return eq
 }
 
-// Close shuts down the error queue
+// Close flushes any errors still held in memory to the error log database
+// (when one was configured via WithErrorDB) so retriable failures captured
+// before shutdown survive, then closes the database. Without a configured
+// error DB the in-memory queue is simply discarded: that is the caller's
+// explicit opt-out from persistence, not a loss we paper over.
+//
+// Entries evicted on overflow or removed after retry exhaustion were already
+// persisted and dropped from memory, so this flush does not double-write them.
 func (eq *ErrorQueue) Close() {
-	if eq.db != nil {
-		eq.db.Close()
-	}
-}
-
-// Store adds or overwrites an error in the queue, or immediately persists non-retriable errors
-func (eq *ErrorQueue) Store(jobErr JobError) {
-	// Non-retriable errors are immediately persisted to DB and not queued for retry
-	if jobErr.errType == nil || !jobErr.errType.IsRetriable() {
-		eq.PersistError(jobErr, "non_retriable")
-		eq.events.Emit(Event{Type: EventErrorPersisted, JobID: jobErr.Query.ID(), Err: jobErr.err})
+	if eq.db == nil {
 		return
 	}
 
+	for _, jobErr := range eq.GetAll() {
+		eq.PersistError(jobErr, "shutdown_flush")
+	}
+
+	eq.db.Close()
+}
+
+// Store adds a failure to the queue, or refreshes it if the job ID is already
+// present. The Manager decides which queue a failure belongs in; the queue
+// just retains it, bounded by maxSize.
+func (eq *ErrorQueue) Store(jobErr JobError) {
 	eq.mu.Lock()
 	defer eq.mu.Unlock()
 
@@ -138,11 +153,11 @@ func (eq *ErrorQueue) Clear() {
 
 // enforceMaxSize removes oldest entries when queue exceeds max size
 func (eq *ErrorQueue) enforceMaxSize() {
-	if eq.options.ErrorQueueMaxSize <= 0 {
+	if eq.maxSize <= 0 {
 		return
 	}
 
-	excess := eq.errorList.Len() - eq.options.ErrorQueueMaxSize
+	excess := eq.errorList.Len() - eq.maxSize
 	if excess <= 0 {
 		return
 	}
@@ -246,6 +261,7 @@ func (eq *ErrorQueue) initErrorLogDb(errorLogPath string) {
 	if err := p.Apply(eq.db); err != nil {
 		slog.Error("Failed to apply profile to error log database", "error", err)
 		eq.db.Close()
+		eq.db = nil // degrade to in-memory; persistence is best-effort
 		return
 	}
 
@@ -267,6 +283,7 @@ func (eq *ErrorQueue) initErrorLogDb(errorLogPath string) {
 	if _, err := eq.db.Exec(createTableSQL); err != nil {
 		slog.Error("Failed to create error log table", "error", err)
 		eq.db.Close()
+		eq.db = nil // degrade to in-memory; persistence is best-effort
 		return
 	}
 }

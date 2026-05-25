@@ -67,34 +67,6 @@ type Options struct {
 	// Default: 1000.
 	StmtCacheMaxSize int
 
-	// ErrorQueueMaxSize caps the number of errors retained in memory
-	// for inspection via ErrorByID. When full, oldest errors are
-	// evicted. If ErrorLogPath is set, evicted errors are persisted
-	// to disk first.
-	// Default: 1000.
-	ErrorQueueMaxSize int
-
-	// EnableAutoRetry automatically resubmits failed async jobs that
-	// hit retriable errors (SQLITE_BUSY, SQLITE_LOCKED, timeouts).
-	// Retries use exponential backoff governed by BaseRetryDelay and
-	// MaxRetries. Disable for applications that need manual control
-	// over retry logic.
-	// Default: false.
-	EnableAutoRetry bool
-
-	// MaxRetries is the maximum retry attempts for a failed async job
-	// before it is marked permanently failed and added to the error
-	// queue. Only applies when EnableAutoRetry is true.
-	// Default: 3.
-	MaxRetries int
-
-	// BaseRetryDelay is the base for exponential backoff between retries.
-	// Actual delay is BaseRetryDelay * 2^(attempt-1) with jitter. Longer
-	// delays reduce pressure on a contended database but increase the
-	// time before a transient failure resolves.
-	// Default: 30s.
-	BaseRetryDelay time.Duration
-
 	// JobTimeout is the deadline applied to individual query execution
 	// when context is available. Does not apply to transactions (see
 	// TransactionTimeout).
@@ -127,13 +99,6 @@ type Options struct {
 	// the same queries execute repeatedly with different parameters.
 	// Default: false.
 	UsePreparedStatements bool
-
-	// ErrorLogPath is the file path for persistent error logging. When
-	// set, errors evicted from the in-memory queue are written to a
-	// SQLite database at this path for post-mortem inspection. Leave
-	// empty to keep error logging in-memory only.
-	// Default: "" (disabled).
-	ErrorLogPath string
 }
 
 // Validate validates and sets defaults for all options.
@@ -146,14 +111,6 @@ func (o *Options) Validate() error {
 
 	if o.BatchSize < 0 {
 		o.BatchSize = 200
-	}
-
-	if o.ErrorQueueMaxSize < 0 {
-		o.ErrorQueueMaxSize = 1000
-	}
-
-	if o.MaxRetries < 0 {
-		o.MaxRetries = 3
 	}
 
 	return nil
@@ -175,17 +132,6 @@ func (o *Options) SetDefaults() {
 	}
 	if o.BatchTimeout <= 0 {
 		o.BatchTimeout = 1 * time.Second
-	}
-
-	if o.ErrorQueueMaxSize <= 0 {
-		o.ErrorQueueMaxSize = o.WorkerQueueDepth
-	}
-
-	if o.MaxRetries <= 0 {
-		o.MaxRetries = 3
-	}
-	if o.BaseRetryDelay <= 0 {
-		o.BaseRetryDelay = 30 * time.Second
 	}
 
 	if o.JobTimeout <= 0 {
@@ -218,10 +164,6 @@ var DefaultOptions = Options{
 	InlineInserts:      false,
 	UseContexts:        false,
 	StmtCacheMaxSize:   1000,
-	ErrorQueueMaxSize:  1000,
-	EnableAutoRetry:    false,
-	MaxRetries:         3,
-	BaseRetryDelay:     30 * time.Second,
 	JobTimeout:         30 * time.Second,
 	TransactionTimeout: 30 * time.Second,
 	RetrySubmitTimeout: 5 * time.Second,
