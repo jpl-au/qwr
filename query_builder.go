@@ -81,8 +81,13 @@ func (qb *QueryBuilder) GenID() *QueryBuilder {
 	return qb
 }
 
-// Write executes the query directly on the writer connection, bypassing the worker queue.
-// This provides immediate execution and error feedback but may block the caller.
+// Write is the explicit escape hatch from the serialisation queue: it runs the
+// query directly on the writer connection instead of handing it to the worker.
+// Because it does not pass through the queue, its execution is NOT ordered
+// relative to queued writes (Execute, Async, Batch); a Write can commit before
+// work already waiting in the queue. It still shares the single writer
+// connection, so it may block while the worker finishes an in-flight job.
+// Use it when you want the result now and deliberately do not need serialisation.
 // Returns a QueryResult containing SQL result, error, duration, and query ID.
 func (qb *QueryBuilder) Write() (*QueryResult, error) {
 	if err := qb.validate(); err != nil {
