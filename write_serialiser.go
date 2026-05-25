@@ -3,6 +3,9 @@ package qwr
 import (
 	"context"
 	"database/sql"
+	"fmt"
+	"log/slog"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -231,28 +234,10 @@ func (wp *WriteSerialiser) processJob(item workItem) {
 		QueueWait: queueWait,
 	})
 
-	var result JobResult
-
-	// Execute jobs directly without wrapper methods
-	switch item.job.Type {
-	case JobTypeQuery:
-		result = wp.executeQuery(item.ctx, item.job.Query)
-
-	case JobTypeBatch:
-		result = item.job.BatchJob.ExecuteWithContext(item.ctx, wp.db)
-
-	case JobTypeTransaction:
-		result = item.job.Transaction.ExecuteWithContext(item.ctx, wp.db)
-
-	case JobTypeTransactionFunc:
-		result = item.job.TransactionFunc.ExecuteWithContext(item.ctx, wp.db)
-
-	default:
-		result = NewQueryResult(QueryResult{
-			id:  item.job.ID(),
-			err: ErrInvalidQuery,
-		})
-	}
+	// Execute the job, recovering any panic into a failed result so a single
+	// bad job fails alone instead of crashing the worker goroutine, which would
+	// take down the whole process.
+	result := wp.runJob(item)
 
 	execTime := time.Since(start)
 
@@ -295,6 +280,39 @@ func (wp *WriteSerialiser) processJob(item workItem) {
 	if item.resultChan != nil {
 		item.resultChan <- result
 		close(item.resultChan)
+	}
+}
+
+// runJob executes a job and converts any panic into a failed result. A panic
+// during execution (e.g. a driver panic, or the re-panic from a Transaction or
+// Batch rollback) would otherwise escape the worker goroutine and crash the
+// whole process; here it fails just that one job and the worker keeps running.
+func (wp *WriteSerialiser) runJob(item workItem) (result JobResult) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("qwr: recovered panic in write worker",
+				"job_id", item.job.ID(),
+				"job_type", item.job.Type,
+				"panic", r,
+				"stack", string(debug.Stack()))
+			result = NewQueryResult(QueryResult{
+				id:  item.job.ID(),
+				err: fmt.Errorf("%w: %v", ErrJobPanicked, r),
+			})
+		}
+	}()
+
+	switch item.job.Type {
+	case JobTypeQuery:
+		return wp.executeQuery(item.ctx, item.job.Query)
+	case JobTypeBatch:
+		return item.job.BatchJob.ExecuteWithContext(item.ctx, wp.db)
+	case JobTypeTransaction:
+		return item.job.Transaction.ExecuteWithContext(item.ctx, wp.db)
+	case JobTypeTransactionFunc:
+		return item.job.TransactionFunc.ExecuteWithContext(item.ctx, wp.db)
+	default:
+		return NewQueryResult(QueryResult{id: item.job.ID(), err: ErrInvalidQuery})
 	}
 }
 

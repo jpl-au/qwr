@@ -22,6 +22,7 @@ var (
 	ErrQueueTimeout              = errors.New("timeout waiting for queue to accept submission")
 	ErrRetrySubmissionFailed     = errors.New("failed to resubmit job for retry")
 	ErrInvalidQuery              = errors.New("query is invalid")
+	ErrJobPanicked               = errors.New("job panicked during execution")
 	ErrNilPreparedStatement      = errors.New("internal error: prepared statement is nil before execution")
 	ErrNilPreparedStatementCache = errors.New("internal error: global prepared statement cache returned nil statement without error")
 	ErrFailedToPrepareStatement  = errors.New("failed to prepare statement")
