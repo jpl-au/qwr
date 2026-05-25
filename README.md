@@ -359,7 +359,7 @@ The Options struct controls various aspects of qwr's behaviour. All options have
 ```go
 options := qwr.Options{
     // Worker configuration
-    WorkerQueueDepth:  50000,         // Queue buffer size
+    WorkerQueueDepth:  1000,          // Queue buffer size
     EnableReader:      true,          // Enable read operations
     EnableWriter:      true,          // Enable write operations
 
@@ -372,14 +372,14 @@ options := qwr.Options{
     UseContexts:       false,         // Default context usage
 
     // Statement caching
-    StmtCacheMaxSize:      1000,      // Max cached prepared statements
+    StmtCacheMaxSize:      1000,      // Max cached prepared statements (0 disables the cache)
     UsePreparedStatements: false,     // Use prepared statements for all queries by default
 
     // Timeouts
     JobTimeout:         30*time.Second, // Individual job timeout
     TransactionTimeout: 30*time.Second, // Transaction timeout
     RetrySubmitTimeout: 5*time.Second,  // Retry submission timeout
-    QueueSubmitTimeout: 5*time.Minute,  // Timeout for context-free queue submissions
+    QueueSubmitTimeout: 10*time.Second, // Timeout for context-free queue submissions
 }
 ```
 
@@ -487,7 +487,7 @@ options := qwr.Options{
 ```
 
 ### Statement Caching
-Prepared statements are cached using ristretto with LRU eviction. The maximum size is controlled by `StmtCacheMaxSize` (default: 1000).
+Prepared statements are cached using ristretto with LRU eviction. The maximum size is controlled by `StmtCacheMaxSize` (default: 1000). Set `StmtCacheMaxSize` to 0 to disable caching entirely; `.Prepared()` queries then execute directly.
 
 ### Inline INSERT Optimisation (Experimental)
 Inline INSERT optimises statements with identical SQL are combined into a single multi-value INSERT:
@@ -601,7 +601,7 @@ Available checkpoint modes:
 
 ### Statement Cache
 
-The prepared statement cache uses [ristretto](https://github.com/dgraph-io/ristretto) with LRU eviction. The maximum cache size is controlled by `StmtCacheMaxSize` (default: 1000). When the cache is full, least recently used statements are evicted.
+The prepared statement cache uses [ristretto](https://github.com/dgraph-io/ristretto) with LRU eviction. The maximum cache size is controlled by `StmtCacheMaxSize` (default: 1000). When the cache is full, least recently used statements are evicted. Set `StmtCacheMaxSize` to 0 (or negative) to disable the cache entirely, in which case `.Prepared()` falls back to direct execution.
 
 - Always use parameterised queries with `?` placeholders
 - Avoid building SQL strings with dynamic values embedded

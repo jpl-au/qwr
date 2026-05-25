@@ -64,6 +64,8 @@ type Options struct {
 	// cache. Eviction is LRU. Raise this for applications with many
 	// distinct queries; lower it to reduce memory under constrained
 	// environments. Each cached statement holds a database-side resource.
+	// Set to 0 (or negative) to disable the cache entirely: .Prepared()
+	// queries then execute directly, without caching.
 	// Default: 1000.
 	StmtCacheMaxSize int
 
@@ -90,7 +92,7 @@ type Options struct {
 	// (SubmitWaitNoContext, SubmitNoWaitNoContext) wait for queue space.
 	// Prevents deadlock when the queue is saturated and no context
 	// cancellation is available.
-	// Default: 5m.
+	// Default: 10s.
 	QueueSubmitTimeout time.Duration
 
 	// UsePreparedStatements makes all queries use cached prepared
@@ -119,7 +121,7 @@ func (o *Options) Validate() error {
 // SetDefaults applies default values for any option left at its zero value.
 func (o *Options) SetDefaults() {
 	if o.WorkerQueueDepth <= 0 {
-		o.WorkerQueueDepth = 50000
+		o.WorkerQueueDepth = 1000
 	}
 
 	if !o.EnableReader && !o.EnableWriter {
@@ -144,7 +146,7 @@ func (o *Options) SetDefaults() {
 		o.RetrySubmitTimeout = 5 * time.Second
 	}
 	if o.QueueSubmitTimeout <= 0 {
-		o.QueueSubmitTimeout = 5 * time.Minute
+		o.QueueSubmitTimeout = 10 * time.Second
 	}
 
 	// Boolean defaults (InlineInserts, UseContexts, etc.) cannot be
@@ -153,8 +155,8 @@ func (o *Options) SetDefaults() {
 }
 
 // DefaultOptions provides sensible defaults suitable for most applications.
-// WorkerQueueDepth is set conservatively at 1000 (not 50000) to avoid
-// excessive memory use by default - raise it for high-throughput workloads.
+// WorkerQueueDepth is set conservatively at 1000 to avoid excessive memory use
+// by default; raise it for high-throughput workloads.
 var DefaultOptions = Options{
 	WorkerQueueDepth:   1000,
 	EnableReader:       true,
@@ -167,5 +169,5 @@ var DefaultOptions = Options{
 	JobTimeout:         30 * time.Second,
 	TransactionTimeout: 30 * time.Second,
 	RetrySubmitTimeout: 5 * time.Second,
-	QueueSubmitTimeout: 5 * time.Minute,
+	QueueSubmitTimeout: 10 * time.Second,
 }
