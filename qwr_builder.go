@@ -503,8 +503,12 @@ func buildDSN(path string, p *profile.Profile) string {
 		b.WriteString(path)
 	}
 
-	// Use & if the path already has query parameters, ? otherwise
-	if strings.Contains(path, "?") {
+	// Use & if the DSN built so far already has a query string, ? otherwise.
+	// This checks the built string, not the original path: a plain path's "?"
+	// is percent-encoded into the file URI above, so testing the original path
+	// here would wrongly append "&" and splice the rest of the path into live
+	// DSN parameters.
+	if strings.Contains(b.String(), "?") {
 		b.WriteByte('&')
 	} else {
 		b.WriteByte('?')

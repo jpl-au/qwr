@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/jpl-au/qwr/backup"
 	"modernc.org/sqlite"
@@ -116,7 +117,11 @@ func (m *Manager) backupAPI(dest string, db *sql.DB) error {
 func (m *Manager) backupVacuum(dest string, db *sql.DB) error {
 	m.events.Emit(Event{Type: EventBackupStarted, BackupMethod: "vacuum", BackupDest: dest})
 
-	_, err := db.Exec(fmt.Sprintf("VACUUM INTO '%s'", dest))
+	// SQLite has no parameter binding for VACUUM INTO, so escape single quotes
+	// by doubling them to stop a quote in the path breaking out of the string
+	// literal.
+	escaped := strings.ReplaceAll(dest, "'", "''")
+	_, err := db.Exec(fmt.Sprintf("VACUUM INTO '%s'", escaped))
 	if err != nil {
 		m.events.Emit(Event{Type: EventBackupFailed, BackupMethod: "vacuum", BackupDest: dest, Err: err})
 		return fmt.Errorf("%w: %v", ErrBackupFailed, err)
