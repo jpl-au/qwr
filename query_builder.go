@@ -308,7 +308,8 @@ func (qb *QueryBuilder) Batch() (int64, error) {
 // Uses concurrent reader connections for better read performance. Remember to call
 // rows.Close() when finished to prevent connection leaks.
 func (qb *QueryBuilder) Read() (*sql.Rows, error) {
-	if qb.manager.reader == nil {
+	reader, cache := qb.manager.readerPool()
+	if reader == nil {
 		ReleaseQueryBuilder(qb)
 		return nil, ErrReaderDisabled
 	}
@@ -324,8 +325,8 @@ func (qb *QueryBuilder) Read() (*sql.Rows, error) {
 	var stmt *sql.Stmt
 
 	// Execute read query
-	if qb.query.prepared && qb.manager.readStmtCache != nil {
-		stmt, err = qb.manager.readStmtCache.Get(qb.manager.reader, qb.query.SQL)
+	if qb.query.prepared && cache != nil {
+		stmt, err = cache.Get(reader, qb.query.SQL)
 		if err != nil {
 			duration := time.Since(start)
 			qb.manager.events.Emit(Event{
@@ -345,9 +346,9 @@ func (qb *QueryBuilder) Read() (*sql.Rows, error) {
 		}
 	} else {
 		if qb.useContexts && qb.ctx != nil {
-			rows, err = qb.manager.reader.QueryContext(qb.ctx, qb.query.SQL, qb.query.Args...)
+			rows, err = reader.QueryContext(qb.ctx, qb.query.SQL, qb.query.Args...)
 		} else {
-			rows, err = qb.manager.reader.Query(qb.query.SQL, qb.query.Args...)
+			rows, err = reader.Query(qb.query.SQL, qb.query.Args...)
 		}
 	}
 
@@ -411,7 +412,8 @@ func (qb *QueryBuilder) ReadClose(fn func(*sql.Rows) error) error {
 // Convenient for queries expected to return exactly one row. Use row.Scan() to extract
 // values. sql.ErrNoRows is returned when no rows match the query.
 func (qb *QueryBuilder) ReadRow() (*sql.Row, error) {
-	if qb.manager.reader == nil {
+	reader, cache := qb.manager.readerPool()
+	if reader == nil {
 		ReleaseQueryBuilder(qb)
 		return nil, ErrReaderDisabled
 	}
@@ -426,9 +428,9 @@ func (qb *QueryBuilder) ReadRow() (*sql.Row, error) {
 	var err error
 
 	// Execute read query
-	if qb.query.prepared && qb.manager.readStmtCache != nil {
+	if qb.query.prepared && cache != nil {
 		var stmt *sql.Stmt
-		stmt, err = qb.manager.readStmtCache.Get(qb.manager.reader, qb.query.SQL)
+		stmt, err = cache.Get(reader, qb.query.SQL)
 		if err != nil {
 			duration := time.Since(start)
 			qb.manager.events.Emit(Event{
@@ -448,9 +450,9 @@ func (qb *QueryBuilder) ReadRow() (*sql.Row, error) {
 		}
 	} else {
 		if qb.useContexts && qb.ctx != nil {
-			row = qb.manager.reader.QueryRowContext(qb.ctx, qb.query.SQL, qb.query.Args...)
+			row = reader.QueryRowContext(qb.ctx, qb.query.SQL, qb.query.Args...)
 		} else {
-			row = qb.manager.reader.QueryRow(qb.query.SQL, qb.query.Args...)
+			row = reader.QueryRow(qb.query.SQL, qb.query.Args...)
 		}
 	}
 

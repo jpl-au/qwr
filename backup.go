@@ -64,8 +64,8 @@ func (m *Manager) validateDest(dest string) error {
 // backupDB returns the database connection to use for backup.
 // Prefers reader (less contention), falls back to writer.
 func (m *Manager) backupDB() *sql.DB {
-	if m.reader != nil {
-		return m.reader
+	if reader, _ := m.readerPool(); reader != nil {
+		return reader
 	}
 	return m.writer
 }

@@ -43,6 +43,10 @@ type Manager struct {
 	writerConnector *connInit    // Connector for writer pool (nil for NewSQL)
 	isSQL           bool         // true when created via NewSQL
 
+	// readerMu guards reader and readStmtCache, which ResetReaderPool swaps at
+	// runtime. Reads RLock to fetch the pair; the swap takes Lock.
+	readerMu sync.RWMutex
+
 	// Shutdown coordination
 	closed      atomic.Bool    // fast check for retry callbacks and submissions
 	closeOnce   sync.Once      // ensures Close() runs exactly once
@@ -283,9 +287,13 @@ func (m *Manager) doClose() error {
 		m.errorQueue.Close()
 	}
 
+	// Fetch the swappable reader pair once under the lock; another goroutine
+	// may be mid-swap in ResetReaderPool.
+	reader, readCache := m.readerPool()
+
 	// Close statement caches
-	if m.readStmtCache != nil {
-		m.readStmtCache.Close()
+	if readCache != nil {
+		readCache.Close()
 	}
 
 	if m.writeStmtCache != nil {
@@ -323,8 +331,8 @@ func (m *Manager) doClose() error {
 	}
 
 	// Close reader
-	if m.reader != nil {
-		if err := m.reader.Close(); err != nil {
+	if reader != nil {
+		if err := reader.Close(); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -481,8 +489,8 @@ func (m *Manager) RetryJob(jobID int64) error {
 // ResetCaches clears all cached prepared statements, freeing memory.
 // The cache remains usable - new statements will be prepared on demand.
 func (m *Manager) ResetCaches() {
-	if m.readStmtCache != nil {
-		m.readStmtCache.Clear()
+	if _, cache := m.readerPool(); cache != nil {
+		cache.Clear()
 	}
 	if m.writeStmtCache != nil {
 		m.writeStmtCache.Clear()
@@ -662,6 +670,15 @@ func (m *Manager) attachOnWriter(att attachment) error {
 	return nil
 }
 
+// readerPool returns the current reader pool and its statement cache as a
+// consistent pair. ResetReaderPool can swap both at runtime, so callers must
+// fetch them together under readerMu rather than reading the fields directly.
+func (m *Manager) readerPool() (*sql.DB, *StmtCache) {
+	m.readerMu.RLock()
+	defer m.readerMu.RUnlock()
+	return m.reader, m.readStmtCache
+}
+
 // ResetReaderPool creates a new reader pool using the same connector,
 // then drains and closes the old one. New connections will include any
 // attachments added via Manager.Attach since the pool was last created.
@@ -674,7 +691,8 @@ func (m *Manager) ResetReaderPool() error {
 	if m.closed.Load() {
 		return ErrManagerClosed
 	}
-	if m.reader == nil {
+	reader, _ := m.readerPool()
+	if reader == nil {
 		return ErrReaderDisabled
 	}
 	if m.readerConnector == nil {
@@ -687,26 +705,29 @@ func (m *Manager) ResetReaderPool() error {
 	m.readerProfile.ApplyPool(newReader)
 
 	if err := newReader.Ping(); err != nil {
-		newReader.Close()
-		return fmt.Errorf("failed to verify new reader pool: %w", err)
+		return errors.Join(fmt.Errorf("failed to verify new reader pool: %w", err), newReader.Close())
 	}
 
 	newCache, err := NewStmtCache(m.events, m.options)
 	if err != nil {
-		newReader.Close()
-		return fmt.Errorf("failed to create reader statement cache: %w", err)
+		return errors.Join(fmt.Errorf("failed to create reader statement cache: %w", err), newReader.Close())
 	}
 
-	// Swap: store old references, install new ones
+	// Swap under the lock so concurrent reads observe a consistent pair.
+	m.readerMu.Lock()
 	oldReader := m.reader
 	oldCache := m.readStmtCache
 	m.reader = newReader
 	m.readStmtCache = newCache
+	m.readerMu.Unlock()
 
 	// Close the old pool first - sql.DB.Close() waits for in-flight
 	// queries to finish. Only then close the cache, so no statements
-	// are pulled out from under active readers.
-	oldReader.Close()
+	// are pulled out from under active readers. The reset has already
+	// succeeded, so a close failure here is logged rather than returned.
+	if err := oldReader.Close(); err != nil {
+		slog.Warn("failed to close old reader pool after reset", "error", err)
+	}
 	if oldCache != nil {
 		oldCache.Close()
 	}
