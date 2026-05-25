@@ -2,8 +2,8 @@ package qwr
 
 import (
 	"log/slog"
-	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -50,18 +50,33 @@ type subscription struct {
 //     from within a handler (see Emit for details).
 //   - After Close, Emit is a no-op. Close is safe to call concurrently with Emit.
 type EventBus struct {
-	mu          sync.RWMutex
-	subscribers []subscription
-	nextID      uint64
-	// closed is checked inside the RLock in Emit. Nilling subscribers alone is
-	// not sufficient because a concurrent SubscribeFiltered could re-populate
-	// the list between Close and the next Emit.
-	closed bool
+	// mu serialises writers (SubscribeFiltered, Unsubscribe, Close) and guards
+	// nextID. Emit takes no lock: it reads the subscriber snapshot atomically.
+	mu     sync.Mutex
+	nextID uint64
+
+	// subs holds an immutable snapshot of the subscriber list. Writers publish
+	// a brand-new slice via Store under mu (copy-on-write); Emit reads it with
+	// Load and never mutates it, so dispatch needs no lock and no per-emit copy.
+	subs atomic.Pointer[[]subscription]
+
+	// closed is checked by Emit. Without it, a Subscribe racing Close could
+	// re-populate subs after Close; the flag keeps Emit a no-op regardless.
+	closed atomic.Bool
 }
 
 // NewEventBus creates a ready-to-use EventBus.
 func NewEventBus() *EventBus {
 	return &EventBus{}
+}
+
+// load returns the current subscriber snapshot, or nil if none. The returned
+// slice is immutable and must not be modified.
+func (eb *EventBus) load() []subscription {
+	if p := eb.subs.Load(); p != nil {
+		return *p
+	}
+	return nil
 }
 
 // Subscribe registers a handler that receives all events.
@@ -78,11 +93,12 @@ func (eb *EventBus) SubscribeFiltered(handler EventHandler, filter EventFilter) 
 
 	eb.nextID++
 	id := eb.nextID
-	eb.subscribers = append(eb.subscribers, subscription{
-		id:      id,
-		handler: handler,
-		filter:  filter,
-	})
+
+	old := eb.load()
+	next := make([]subscription, len(old)+1)
+	copy(next, old)
+	next[len(old)] = subscription{id: id, handler: handler, filter: filter}
+	eb.subs.Store(&next)
 	return id
 }
 
@@ -91,9 +107,14 @@ func (eb *EventBus) Unsubscribe(id uint64) {
 	eb.mu.Lock()
 	defer eb.mu.Unlock()
 
-	eb.subscribers = slices.DeleteFunc(eb.subscribers, func(s subscription) bool {
-		return s.id == id
-	})
+	old := eb.load()
+	next := make([]subscription, 0, len(old))
+	for _, s := range old {
+		if s.id != id {
+			next = append(next, s)
+		}
+	}
+	eb.subs.Store(&next)
 }
 
 // Emit dispatches an event to all matching subscribers synchronously.
@@ -106,24 +127,17 @@ func (eb *EventBus) Unsubscribe(id uint64) {
 // Unsubscribe from within a handler without deadlocking. Changes to the
 // subscriber list take effect on the next Emit call, not the current one.
 func (eb *EventBus) Emit(event Event) {
+	if eb.closed.Load() {
+		return
+	}
 	if event.Timestamp.IsZero() {
 		event.Timestamp = time.Now()
 	}
 
-	eb.mu.RLock()
-	if eb.closed {
-		eb.mu.RUnlock()
-		return
-	}
-	// Clone creates an independent slice with its own backing array.
-	// Concurrent Subscribe/Unsubscribe calls modify eb.subscribers but
-	// cannot affect this snapshot, so iteration below is safe without a lock.
-	// Releasing the lock before calling handlers also prevents deadlock if
-	// a handler calls Subscribe or Unsubscribe.
-	subs := slices.Clone(eb.subscribers)
-	eb.mu.RUnlock()
-
-	for _, sub := range subs {
+	// Read the immutable snapshot without a lock and without copying it.
+	// Writers publish a new slice rather than mutating this one, so iterating
+	// here is safe even if a handler calls Subscribe or Unsubscribe.
+	for _, sub := range eb.load() {
 		if sub.filter == nil || sub.filter(event.Type) {
 			eb.invokeHandler(sub.handler, event)
 		}
@@ -157,6 +171,6 @@ func (eb *EventBus) invokeHandler(handler EventHandler, event Event) {
 func (eb *EventBus) Close() {
 	eb.mu.Lock()
 	defer eb.mu.Unlock()
-	eb.closed = true
-	eb.subscribers = nil
+	eb.closed.Store(true)
+	eb.subs.Store(nil)
 }

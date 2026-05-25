@@ -165,14 +165,22 @@ func (wp *WriteSerialiser) SubmitWaitNoContext(job Job) (JobResult, error) {
 		dispatch:   DispatchSync,
 	}
 
-	// Submit to queue with timeout to prevent deadlock when queue is full
+	// Fast path: a non-blocking send avoids allocating a timer in the common
+	// case (queue has space). Only under contention do we fall back to a timed
+	// wait, stopping the timer as soon as the send succeeds.
 	select {
 	case wp.queue <- item:
-		wp.events.Emit(Event{Type: EventJobQueued, JobID: job.ID(), JobType: job.Type})
-	case <-time.After(wp.queueSubmitTimeout):
-		// Do not close resultChan to avoid race
-		return JobResult{}, ErrQueueTimeout
+	default:
+		timer := time.NewTimer(wp.queueSubmitTimeout)
+		select {
+		case wp.queue <- item:
+			timer.Stop()
+		case <-timer.C:
+			// Do not close resultChan to avoid a race with the worker.
+			return JobResult{}, ErrQueueTimeout
+		}
 	}
+	wp.events.Emit(Event{Type: EventJobQueued, JobID: job.ID(), JobType: job.Type})
 
 	result := <-resultChan
 	return result, result.Error()
@@ -195,14 +203,22 @@ func (wp *WriteSerialiser) SubmitNoWaitNoContext(job Job) (int64, error) {
 		dispatch:   DispatchAsync,
 	}
 
-	// Submit to queue with timeout to prevent deadlock when queue is full
+	// Fast path: a non-blocking send avoids allocating a timer in the common
+	// case (queue has space). Only under contention do we fall back to a timed
+	// wait, stopping the timer as soon as the send succeeds.
 	select {
 	case wp.queue <- item:
-		wp.events.Emit(Event{Type: EventJobQueued, JobID: job.ID(), JobType: job.Type})
-		return job.ID(), nil
-	case <-time.After(wp.queueSubmitTimeout):
-		return 0, ErrQueueTimeout
+	default:
+		timer := time.NewTimer(wp.queueSubmitTimeout)
+		select {
+		case wp.queue <- item:
+			timer.Stop()
+		case <-timer.C:
+			return 0, ErrQueueTimeout
+		}
 	}
+	wp.events.Emit(Event{Type: EventJobQueued, JobID: job.ID(), JobType: job.Type})
+	return job.ID(), nil
 }
 
 func (wp *WriteSerialiser) worker(ctx context.Context) {
