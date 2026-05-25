@@ -259,7 +259,9 @@ func classifySQLiteCode(code int, err error, operation string) *QWRError {
 			WithContext("sqlite_code", code)
 
 	case sqliteInterrupt:
-		return NewQWRError(err, ErrorCategoryTimeout, RetryStrategyLinear, operation).
+		// Ambiguous outcome: an interrupted statement may already have
+		// committed, so auto-retrying it could double-apply. Not retriable.
+		return NewQWRError(err, ErrorCategoryTimeout, RetryStrategyNone, operation).
 			WithContext("sqlite_code", code)
 
 	case sqliteCorrupt, sqliteNotADB:
@@ -284,10 +286,11 @@ func classifyByMessage(err error, operation string) *QWRError {
 		return NewQWRError(err, ErrorCategoryLock, RetryStrategyExponential, operation)
 	}
 
-	// Context timeout errors
+	// Context timeout errors. Ambiguous outcome: a timed-out write may already
+	// have committed, so auto-retrying it could double-apply. Not retriable.
 	if strings.Contains(errMsg, "context") &&
 		(strings.Contains(errMsg, "deadline exceeded") || strings.Contains(errMsg, "timeout")) {
-		return NewQWRError(err, ErrorCategoryTimeout, RetryStrategyLinear, operation)
+		return NewQWRError(err, ErrorCategoryTimeout, RetryStrategyNone, operation)
 	}
 
 	// File I/O errors

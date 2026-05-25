@@ -396,7 +396,7 @@ qwr classifies errors:
 - **Constraint Violations**: Unique key, foreign key, NOT NULL → No retry (permanent failure)
 - **Schema Errors**: Missing tables/columns, syntax errors → No retry (permanent failure)  
 - **Resource Errors**: Disk full, out of memory → Linear backoff retry
-- **Timeout Errors**: Context timeouts, deadlines → Linear backoff retry
+- **Timeout Errors**: Context timeouts, deadlines → No retry (ambiguous outcome: the write may have already committed, so a blind retry could double-apply)
 - **Permission Errors**: Access denied, read-only → No retry (permanent failure)
 - **Internal Errors**: qwr-specific errors → No retry
 - **Unknown Errors**: Unclassified → No retry (safe default)
@@ -405,7 +405,7 @@ qwr classifies errors:
 
 Failed async writes are captured in two independently-configured queues:
 
-- **Retry queue** - retriable failures (database busy/locked, I/O, timeouts) awaiting retry, automatic or manual.
+- **Retry queue** - retriable failures (database busy/locked, I/O) awaiting retry, automatic or manual. Ambiguous-outcome failures like timeouts are treated as terminal instead (see retry safety below).
 - **Dead-letter queue** - terminal failures: non-retriable (constraint violations, schema errors), or retriable ones that exhausted their retries.
 
 Both are in-memory and bounded by default. Configure them on the builder:
@@ -433,6 +433,8 @@ When a config is omitted, the queue defaults to on, in-memory, bounded at 1000; 
 When persisted, each failure records its SQL, parameters (CBOR-encoded), error type and message, attempt count, timestamps, and a reason.
 
 **Retry is opt-in.** With `AutoRetry: true`, each retriable failure schedules its own resubmission using exponential backoff with jitter; no polling is needed. Without it, retriable failures are still captured for manual replay via `RetryJob`. When a failure exhausts its retries, it moves from the retry queue to the dead-letter queue.
+
+**Retry safety (at-least-once).** Most retriable failures (busy/locked) mean the statement never executed, so replaying is safe. A few are ambiguous: timeouts, whose outcome is unknown, are *not* auto-retried at all (they go to the dead-letter queue), and a mid-commit I/O error could in principle have applied. So if a duplicate apply would be harmful, write idempotent SQL (`INSERT OR IGNORE`, UPSERT, a unique constraint) when using `AutoRetry`.
 
 Only async failures enter these queues: synchronous `Execute()` and direct `Write()` return their error to the caller.
 

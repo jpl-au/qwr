@@ -32,7 +32,7 @@ func TestClassifyError_SQLiteCode(t *testing.T) {
 		{"AUTH", 23, ErrorCategoryPermission, RetryStrategyNone},
 		{"FULL", 13, ErrorCategoryResource, RetryStrategyLinear},
 		{"NOMEM", 7, ErrorCategoryResource, RetryStrategyLinear},
-		{"INTERRUPT", 9, ErrorCategoryTimeout, RetryStrategyLinear},
+		{"INTERRUPT", 9, ErrorCategoryTimeout, RetryStrategyNone},
 		{"CORRUPT", 11, ErrorCategorySchema, RetryStrategyNone},
 		{"NOTADB", 26, ErrorCategorySchema, RetryStrategyNone},
 		{"ERROR", 1, ErrorCategoryUnknown, RetryStrategyNone},
@@ -100,7 +100,7 @@ func TestClassifyError_StringFallback(t *testing.T) {
 		retry    RetryStrategy
 	}{
 		{"locked", "database is locked", ErrorCategoryLock, RetryStrategyExponential},
-		{"context timeout", "context deadline exceeded", ErrorCategoryTimeout, RetryStrategyLinear},
+		{"context timeout", "context deadline exceeded", ErrorCategoryTimeout, RetryStrategyNone},
 		{"io error", "i/o error occurred", ErrorCategoryConnection, RetryStrategyLinear},
 		{"disk full", "disk full", ErrorCategoryResource, RetryStrategyLinear},
 		{"constraint", "UNIQUE constraint failed", ErrorCategoryConstraint, RetryStrategyNone},
