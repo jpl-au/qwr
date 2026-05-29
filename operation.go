@@ -24,8 +24,10 @@ func (r *OpResult) Duration() time.Duration { return r.duration }
 // backup, attach, secure delete) through the actor for ordering. Such a job
 // emits its own event family, so the actor skips the generic EventJob*
 // lifecycle events (queued, started, completed, failed) for it: a VACUUM is not
-// a write a throughput dashboard should count as one.
+// a write a throughput dashboard should count as one. It embeds job so the
+// failure router can read its ID when capturing an op failure in the DLQ.
 type operation interface {
+	job
 	isOperation()
 }
 
@@ -43,9 +45,9 @@ type opJob struct {
 
 func (o *opJob) id() int64 { return o.jobID }
 
-// jobType is unused for operations: the actor skips the generic EventJob*
-// events for them, so this value is never read off the wire.
-func (o *opJob) jobType() JobType { return JobTypeQuery }
+// jobType reports an operation. The actor skips the generic EventJob* events
+// for operations, but the failure router uses it to tag a DLQ entry (§2.6).
+func (o *opJob) jobType() JobType { return JobTypeOperation }
 
 func (o *opJob) isOperation() {}
 

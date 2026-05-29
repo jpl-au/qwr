@@ -50,6 +50,7 @@ const (
 	JobTypeTransaction
 	JobTypeBatch
 	JobTypeTransactionFunc
+	JobTypeOperation // maintenance, backup, attach, secure-delete
 )
 
 // queryJob is implemented by the single-statement query variants (bare and

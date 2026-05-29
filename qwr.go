@@ -158,6 +158,20 @@ func (m *Manager) route(c completion) {
 			strategy:   qwrErr.Strategy,
 		}
 		m.routeClassified(jobErr, j.retry())
+
+	case operation:
+		// Maintenance and backup ops carry no statements and are not auto-retried
+		// (they are heavyweight one-shots). Capture the failure in the DLQ as the
+		// async backstop (§2.6); the op also emitted its own EventVacuumFailed /
+		// EventBackupFailed / EventCheckpointFailed.
+		m.deadLetter(JobError{
+			JobID:     j.id(),
+			JobType:   JobTypeOperation,
+			Err:       c.result.err,
+			Category:  ClassifyError(c.result.err, "async_operation").Category,
+			timestamp: time.Now(),
+			duration:  c.execTime,
+		})
 	}
 }
 

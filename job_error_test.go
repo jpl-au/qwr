@@ -1,6 +1,9 @@
 package qwr
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 // TestJobErrorCapturesStatement verifies the redesigned JobError (refactor §2.7)
 // captures the failed query's statement, type, category, and attempt count when
@@ -92,5 +95,31 @@ func TestTransactionGroupRoutesToDLQ(t *testing.T) {
 	}
 	if je.Statements[1].Args[0] != 1 {
 		t.Errorf("second statement args = %v, want the conflicting row", je.Statements[1].Args)
+	}
+}
+
+// TestOperationFailureRoutesToDLQ verifies a failed async maintenance/backup
+// operation is captured in the dead-letter queue as the async backstop (§2.6),
+// tagged JobTypeOperation and carrying no statements.
+func TestOperationFailureRoutesToDLQ(t *testing.T) {
+	mgr := newTestMgr(t, Options{})
+	defer mgr.Close()
+
+	op := &opJob{jobID: 4242, events: mgr.events}
+	mgr.route(completion{
+		job:      op,
+		result:   jobResult{id: 4242, err: errors.New("vacuum failed")},
+		dispatch: DispatchAsync,
+	})
+
+	je, found := mgr.ErrorByID(4242)
+	if !found {
+		t.Fatal("operation failure not captured in the dead-letter queue")
+	}
+	if je.JobType != JobTypeOperation {
+		t.Errorf("JobType = %v, want JobTypeOperation", je.JobType)
+	}
+	if len(je.Statements) != 0 {
+		t.Errorf("operation entry should have no statements, got %d", len(je.Statements))
 	}
 }
