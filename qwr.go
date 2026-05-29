@@ -28,7 +28,7 @@ type Manager struct {
 	events         *EventBus
 	options        Options
 	ctx            context.Context // User-facing context (can be nil)
-	internalCtx    context.Context // Internal context for batching (never nil)
+	internalCtx    context.Context // Private batcher context, never the user's ctx (never nil)
 	readerProfile  *profile.Profile
 	writerProfile  *profile.Profile
 	readStmtCache  *StmtCache
