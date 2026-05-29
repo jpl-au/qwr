@@ -101,7 +101,7 @@ func (bc *batchCollector) flushBatch(reason string) error {
 	})
 
 	// Process batch (inline inserts if enabled)
-	if bc.options.InlineInserts && batchSize > 1 {
+	if bc.options.Inline == InlineOn && batchSize > 1 {
 		if combined, ok := bc.inlineInserts(bj.Queries); ok {
 			bc.events.Emit(Event{
 				Type:          EventBatchInlineOptimised,
@@ -183,7 +183,7 @@ func (bc *batchCollector) Close() error {
 	})
 
 	// Process final batch
-	if bc.options.InlineInserts && len(bc.queries) > 1 {
+	if bc.options.Inline == InlineOn && len(bc.queries) > 1 {
 		if combined, ok := bc.inlineInserts(bj.Queries); ok {
 			bc.events.Emit(Event{
 				Type:          EventBatchInlineOptimised,
@@ -289,10 +289,11 @@ func (bc *batchCollector) inlineInserts(items []Query) ([]Query, bool) {
 			}
 			if combinedSQL, combinedArgs, ok := bc.combineInsertGroup(chunk); ok {
 				combined = append(combined, Query{
-					SQL:   combinedSQL,
-					Args:  combinedArgs,
-					id:    nextJobID(),
-					async: true,
+					SQL:     combinedSQL,
+					Args:    combinedArgs,
+					id:      nextJobID(),
+					async:   true,
+					inlined: append([]Query(nil), chunk...), // originals, for terminal-failure fallback
 				})
 				anyCombined = true
 			} else {

@@ -123,8 +123,15 @@ func (m *Manager) route(c completion) {
 
 	switch j := c.job.(type) {
 	case queryJob:
+		q := j.query()
+		// A combined inlined INSERT group (possibly mid-retry) routes through
+		// the fallback path, which keeps its originals (§2.10).
+		if len(q.inlined) > 0 {
+			m.routeInlinedFailure(q, c.result.err, c.execTime)
+			return
+		}
 		// Retry preserves the original variant (ctx-aware or bare).
-		m.routeFailure(j.query(), c.result.err, c.execTime, j.retry())
+		m.routeFailure(q, c.result.err, c.execTime, j.retry())
 
 	case batchOp:
 		br, ok := c.result.value.(*batchResult)
@@ -136,8 +143,13 @@ func (m *Manager) route(c completion) {
 			if qr == nil || qr.Error() == nil || i >= len(queries) {
 				continue
 			}
-			// A failed batch member retries as an individual bare query.
 			rq := queries[i]
+			// A failed combined inlined group falls back to per-statement
+			// resubmission; an ordinary member retries as an individual query.
+			if len(rq.inlined) > 0 {
+				m.routeInlinedFailure(rq, qr.Error(), c.execTime)
+				continue
+			}
 			rq.retries++
 			m.routeFailure(queries[i], qr.Error(), c.execTime, bareQuery{Query: rq})
 		}
@@ -226,6 +238,60 @@ func (m *Manager) routeClassified(jobErr JobError, retryJob job) {
 		jobErr:      jobErr,
 		nextRetryAt: jobErr.nextRetryAt,
 	})
+}
+
+// routeInlinedFailure handles a failed auto-inlined INSERT group (refactor
+// §2.10). A retriable failure (busy, locked) retries the combined group as-is,
+// because per-row resubmission would only produce N of the same error. A
+// terminal failure, or a retriable one that has exhausted its retries, falls
+// back to resubmitting the original statements individually so only the rows
+// that actually fail land in the dead-letter queue.
+func (m *Manager) routeInlinedFailure(combined Query, runErr error, execTime time.Duration) {
+	qwrErr := ClassifyError(runErr, "async_query")
+
+	if qwrErr.IsRetriable() && combined.retries < m.retryConfig.MaxRetries {
+		retried := combined
+		retried.retries++
+		// routeFailure schedules the retry of the combined group (which keeps
+		// its originals), and combined.retries < MaxRetries here, so it never
+		// reaches the exhaustion branch: exhaustion is handled by the fallback.
+		m.routeFailure(combined, runErr, execTime, bareQuery{Query: retried})
+		return
+	}
+
+	m.fallbackInlined(combined, runErr, qwrErr.Category)
+}
+
+// fallbackInlined resubmits an inlined group's original statements as individual
+// queries through the normal submit path, so each commits or fails on its own.
+func (m *Manager) fallbackInlined(combined Query, runErr error, category ErrorCategory) {
+	m.events.Emit(Event{
+		Type:          EventBatchInlineFallback,
+		OriginalCount: len(combined.inlined),
+		Err:           runErr,
+		ErrCategory:   category,
+	})
+
+	// Drop the combined group's backlog entry if a retry pass had stored it;
+	// the rows now resubmit individually and surface on their own.
+	if m.retryQueue != nil {
+		m.retryQueue.Remove(combined.ID())
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), m.options.QueueSubmitTimeout)
+	defer cancel()
+
+	for _, orig := range combined.inlined {
+		o := orig
+		o.async = true
+		o.retries = 0
+		o.inlined = nil
+		if _, err := m.actor.submit(ctx, bareQuery{Query: o}, DispatchAsync); err != nil {
+			// The submit step failed (saturation or shutdown): record the row so
+			// it is not silently lost.
+			m.deadLetter(queryJobError(o, err, 0))
+		}
+	}
 }
 
 // DiscardBatch drops the auto-batcher's pending buffer and returns the number

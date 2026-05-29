@@ -4,6 +4,17 @@ import (
 	"time"
 )
 
+// InlineMode controls the auto-batcher's INSERT inlining (refactor §2.10). The
+// zero value is unset, so the builder applies the InlineOn default.
+type InlineMode int
+
+const (
+	// InlineOn combines compatible INSERTs into multi-row statements. Default.
+	InlineOn InlineMode = iota + 1
+	// InlineOff disables combining; each batched statement is its own job.
+	InlineOff
+)
+
 // Options holds configuration for the qwr manager's internal behaviour.
 //
 // Options are immutable after manager startup. They can only be set
@@ -41,16 +52,13 @@ type Options struct {
 	// Default: 1s.
 	BatchTimeout time.Duration
 
-	// InlineInserts enables combining of identically-structured INSERT
-	// statements within a batch into a single multi-value INSERT. This
-	// reduces round-trips but relies on simple string parsing - it will
-	// produce incorrect results for INSERT...SELECT or VALUES clauses
-	// containing parentheses in string literals.
-	//
-	// Only enable when you control the SQL structure and all batched
-	// inserts follow the pattern INSERT INTO t (...) VALUES (?,...).
-	// Default: false.
-	InlineInserts bool
+	// Inline controls whether the auto-batcher combines identically-structured
+	// INSERT statements within a batch into a single multi-row INSERT
+	// (refactor §2.10). Combining saves round-trips on the happy path; a
+	// combined group that fails terminally falls back to per-statement
+	// resubmission, so inlining is a latency optimisation, not a change to
+	// which rows the caller sees fail. Default: InlineOn.
+	Inline InlineMode
 
 	// UseContexts makes all operations use context-aware database methods
 	// by default. When false, context methods are only used when the caller
@@ -167,9 +175,14 @@ func (o *Options) SetDefaults() {
 		o.CloseDeadline = 30 * time.Second
 	}
 
-	// Boolean defaults (InlineInserts, UseContexts, etc.) cannot be
-	// distinguished from explicitly-set false, so they are handled by
-	// DefaultOptions at construction time rather than here.
+	// Inline is an iota+1 enum, so the zero value is unset: apply the default.
+	if o.Inline == 0 {
+		o.Inline = InlineOn
+	}
+
+	// Boolean defaults (UseContexts, etc.) cannot be distinguished from
+	// explicitly-set false, so they are handled by DefaultOptions at
+	// construction time rather than here.
 }
 
 // DefaultOptions provides sensible defaults suitable for most applications.
@@ -181,7 +194,7 @@ var DefaultOptions = Options{
 	EnableWriter:           true,
 	BatchSize:              200,
 	BatchTimeout:           1 * time.Second,
-	InlineInserts:          false,
+	Inline:                 InlineOn,
 	UseContexts:            false,
 	StmtCacheMaxSize:       1000,
 	JobTimeout:             30 * time.Second,

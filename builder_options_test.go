@@ -12,7 +12,7 @@ func TestFluentOptions(t *testing.T) {
 		mgr, err := New(":memory:").
 			BatchSize(321).
 			JobTimeout(7 * time.Second).
-			InlineInserts(true).
+			Inline(InlineOff).
 			Open()
 		if err != nil {
 			t.Fatalf("open: %v", err)
@@ -25,8 +25,8 @@ func TestFluentOptions(t *testing.T) {
 		if mgr.options.JobTimeout != 7*time.Second {
 			t.Errorf("JobTimeout: got %v, want 7s", mgr.options.JobTimeout)
 		}
-		if !mgr.options.InlineInserts {
-			t.Error("InlineInserts: got false, want true")
+		if mgr.options.Inline != InlineOff {
+			t.Errorf("Inline: got %v, want InlineOff", mgr.options.Inline)
 		}
 	})
 

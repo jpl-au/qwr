@@ -141,9 +141,9 @@ func TestObserverPattern(t *testing.T) {
 	// This demonstrates how the observer pattern captures internal batching behaviour.
 	t.Run("BatchingEvents", func(t *testing.T) {
 		opts := Options{
-			BatchSize:     2,
-			BatchTimeout:  100 * time.Millisecond,
-			InlineInserts: true,
+			BatchSize:    2,
+			BatchTimeout: 100 * time.Millisecond,
+			Inline:       InlineOn,
 		}
 		mgr := newTestMgr(t, opts)
 		defer mgr.Close()

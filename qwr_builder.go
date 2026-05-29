@@ -191,10 +191,11 @@ func (mb *qwrBuilder) BatchTimeout(d time.Duration) *qwrBuilder {
 	return mb
 }
 
-// InlineInserts toggles combining identically-structured INSERTs within a batch
-// into a single multi-row INSERT.
-func (mb *qwrBuilder) InlineInserts(enable bool) *qwrBuilder {
-	mb.m.options.InlineInserts = enable
+// Inline sets whether the auto-batcher combines identically-structured INSERTs
+// within a batch into a single multi-row INSERT (InlineOn, the default, or
+// InlineOff).
+func (mb *qwrBuilder) Inline(mode InlineMode) *qwrBuilder {
+	mb.m.options.Inline = mode
 	return mb
 }
 

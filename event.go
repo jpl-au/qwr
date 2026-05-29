@@ -84,6 +84,10 @@ const (
 	// reduces the number of queries in a batch.
 	// Fields: BatchID, OriginalCount, CombinedCount.
 	EventBatchInlineOptimised
+	// EventBatchInlineFallback is emitted when an inlined INSERT group fails
+	// terminally and the router resubmits the original statements individually.
+	// Fields: OriginalCount, Err, ErrCategory.
+	EventBatchInlineFallback
 	// EventBatchSubmitted is emitted after a batch is placed on the worker queue.
 	// Fields: BatchID, BatchSize.
 	EventBatchSubmitted
@@ -252,6 +256,7 @@ var eventTypeNames = [...]string{
 	EventBatchQueryAdded:            "EventBatchQueryAdded",
 	EventBatchFlushed:               "EventBatchFlushed",
 	EventBatchInlineOptimised:       "EventBatchInlineOptimised",
+	EventBatchInlineFallback:        "EventBatchInlineFallback",
 	EventBatchSubmitted:             "EventBatchSubmitted",
 	EventBatchSubmitFailed:          "EventBatchSubmitFailed",
 	EventBatchDiscarded:             "EventBatchDiscarded",

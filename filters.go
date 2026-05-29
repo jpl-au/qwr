@@ -92,7 +92,8 @@ func BatchEvents() EventFilter {
 	return func(t EventType) bool {
 		switch t {
 		case EventBatchQueryAdded, EventBatchFlushed, EventBatchInlineOptimised,
-			EventBatchSubmitted, EventBatchSubmitFailed, EventBatchDiscarded:
+			EventBatchInlineFallback, EventBatchSubmitted, EventBatchSubmitFailed,
+			EventBatchDiscarded:
 			return true
 		}
 		return false
