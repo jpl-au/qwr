@@ -189,8 +189,17 @@ func (j ctxTxFunc) run(e execEnv) jobResult {
 	return jobResult{id: r.id, err: r.err, value: r}
 }
 
+// batchOp is implemented by the batch variants so the failure router can route
+// each failed member statement individually (best-effort, §2.7).
+type batchOp interface {
+	batchQueries() []Query
+}
+
 // bareBatch / ctxBatch wrap an auto-batcher BatchJob.
 type bareBatch struct{ batch BatchJob }
+
+func (j bareBatch) batchQueries() []Query { return j.batch.Queries }
+func (j ctxBatch) batchQueries() []Query  { return j.batch.Queries }
 
 func (j bareBatch) id() int64        { return j.batch.id }
 func (j bareBatch) jobType() JobType { return JobTypeBatch }

@@ -112,27 +112,48 @@ func (m *Manager) routeFailures() {
 	}
 }
 
-// route classifies one failed completion and sends it to the retry backlog,
-// the dead-letter queue, or the retry scheduler.
+// route classifies a failed completion and sends each failed statement to the
+// retry backlog, the dead-letter queue, or the retry scheduler. A single query
+// is routed once; a best-effort batch is routed per failed member statement
+// (§2.7). Failures the caller already owns (sync/direct) never reach here.
 func (m *Manager) route(c completion) {
-	// Only async query failures are captured here; batch and transaction jobs
-	// carry multiple statements and are not resubmitted automatically. Their
-	// failure has already surfaced via EventJobFailed.
-	if c.result.err == nil {
-		return
-	}
-	qj, ok := c.job.(queryJob)
-	if !ok || c.dispatch != DispatchAsync {
+	if c.result.err == nil || c.dispatch != DispatchAsync {
 		return
 	}
 
-	failed := qj.query() // retries == the attempt that just failed
-	qwrErr := ClassifyError(c.result.err, "async_query")
+	switch j := c.job.(type) {
+	case queryJob:
+		// Retry preserves the original variant (ctx-aware or bare).
+		m.routeFailure(j.query(), c.result.err, c.execTime, j.retry())
+
+	case batchOp:
+		br, ok := c.result.value.(*BatchResult)
+		if !ok {
+			return
+		}
+		queries := j.batchQueries()
+		for i, qr := range br.Results {
+			if qr == nil || qr.Error() == nil || i >= len(queries) {
+				continue
+			}
+			// A failed batch member retries as an individual bare query.
+			rq := queries[i]
+			rq.retries++
+			m.routeFailure(queries[i], qr.Error(), c.execTime, bareQuery{Query: rq})
+		}
+	}
+}
+
+// routeFailure routes one failed statement. Terminal failures go to the
+// dead-letter queue; retriable ones are captured in the backlog and, when
+// auto-retry is enabled, scheduled for resubmission via retryJob.
+func (m *Manager) routeFailure(failed Query, runErr error, execTime time.Duration, retryJob job) {
+	qwrErr := ClassifyError(runErr, "async_query")
 	jobErr := JobError{
 		Query:     failed,
-		err:       c.result.err,
+		err:       runErr,
 		timestamp: time.Now(),
-		duration:  c.execTime,
+		duration:  execTime,
 		errType:   qwrErr,
 	}
 
@@ -160,7 +181,7 @@ func (m *Manager) route(c completion) {
 			m.retryQueue.Remove(failed.ID())
 		}
 		m.deadLetter(jobErr)
-		m.events.Emit(Event{Type: EventRetryExhausted, JobID: failed.ID(), Err: c.result.err, Attempt: failed.retries})
+		m.events.Emit(Event{Type: EventRetryExhausted, JobID: failed.ID(), Err: runErr, Attempt: failed.retries})
 		return
 	}
 
@@ -173,7 +194,7 @@ func (m *Manager) route(c completion) {
 	m.events.Emit(Event{Type: EventRetryScheduled, JobID: failed.ID(), Attempt: failed.retries + 1, NextRetry: jobErr.nextRetryAt})
 
 	m.scheduler.schedule(&retryEntry{
-		job:         qj.retry(),
+		job:         retryJob,
 		jobErr:      jobErr,
 		nextRetryAt: jobErr.nextRetryAt,
 	})

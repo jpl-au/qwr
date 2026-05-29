@@ -13,22 +13,25 @@ type BatchJob struct {
 	stmtCache *StmtCache // optional cache for prepared statement reuse within the batch
 }
 
-// execute runs each query in the batch within a single transaction. If a
-// statement cache is available, prepared queries reuse cached statements via
-// tx.Stmt() to avoid re-parsing SQL on every execution. A non-nil ctx switches
-// on the context-aware database methods.
+// execute runs each query in the batch on a best-effort basis (refactor §2.7):
+// every statement runs in its own implicit transaction, so a failure isolates
+// to that statement and the others still commit. There is no atomic batch mode;
+// callers who need all-or-nothing across N statements choose Transaction, where
+// they own the grouping. Per-statement outcomes are collected in Results, and
+// the overall err is set to the first failure so the failure router sees the
+// completion and routes each failed statement individually.
 func (b BatchJob) execute(ctx context.Context, db *sql.DB) *BatchResult {
 	start := time.Now()
 	result := &BatchResult{
-		id: b.id,
+		id:      b.id,
+		Results: make([]*QueryResult, len(b.Queries)),
 	}
 
-	// Handle nil context
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
-	// Pre-fetch prepared statements from cache before starting transaction
+	// Pre-fetch prepared statements from the cache once.
 	var preparedStmts map[string]*sql.Stmt
 	if b.stmtCache != nil {
 		preparedStmts = make(map[string]*sql.Stmt)
@@ -43,64 +46,29 @@ func (b BatchJob) execute(ctx context.Context, db *sql.DB) *BatchResult {
 		}
 	}
 
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		result.err = err
-		result.duration = time.Since(start)
-		return result
-	}
-
-	// Prepare for rollback in case of panic
-	defer func() {
-		if p := recover(); p != nil {
-			if tx != nil {
-				_ = tx.Rollback()
-			}
-			panic(p)
-		}
-	}()
-
-	results := make([]*QueryResult, len(b.Queries))
-
-	// Execute each query in the batch
 	for i, q := range b.Queries {
 		qStart := time.Now()
 		qr := &QueryResult{id: q.id}
 
 		var sqlResult sql.Result
+		var err error
 
-		if q.prepared {
-			if stmt, exists := preparedStmts[q.SQL]; exists {
-				txStmt := tx.StmtContext(ctx, stmt)
-				sqlResult, err = txStmt.ExecContext(ctx, q.Args...)
-				txStmt.Close()
-			} else {
-				sqlResult, err = tx.ExecContext(ctx, q.SQL, q.Args...)
-			}
+		if stmt, ok := preparedStmts[q.SQL]; q.prepared && ok {
+			sqlResult, err = stmt.ExecContext(ctx, q.Args...)
 		} else {
-			sqlResult, err = tx.ExecContext(ctx, q.SQL, q.Args...)
-		}
-
-		if err != nil {
-			_ = tx.Rollback()
-			qr.err = err
-			results[i] = qr
-			result.err = err
-			result.Results = results
-			result.duration = time.Since(start)
-			return result
+			sqlResult, err = db.ExecContext(ctx, q.SQL, q.Args...)
 		}
 
 		qr.SQLResult = sqlResult
+		qr.err = err
 		qr.duration = time.Since(qStart)
-		results[i] = qr
+		result.Results[i] = qr
+
+		if err != nil && result.err == nil {
+			result.err = err
+		}
 	}
 
-	// Commit transaction
-	if err := tx.Commit(); err != nil {
-		result.err = err
-	}
-	result.Results = results
 	result.duration = time.Since(start)
 	return result
 }
