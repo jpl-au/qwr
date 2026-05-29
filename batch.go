@@ -136,12 +136,16 @@ func (bc *BatchCollector) submitBatch(batchJob BatchJob) error {
 		queuedAt: time.Now(),
 	}
 
+	// Acquire before the send (and under the collector's mutex, where this runs)
+	// so a waiter never sees both the batcher empty and the job not yet counted.
+	bc.ws.acquire()
 	select {
 	case bc.ws.queue <- item:
 		bc.events.Emit(Event{Type: EventJobQueued, JobID: batchJob.id, JobType: JobTypeBatch})
 		bc.events.Emit(Event{Type: EventBatchSubmitted, BatchID: batchJob.id, BatchSize: len(batchJob.Queries)})
 		return nil
 	default:
+		bc.ws.release()
 		bc.events.Emit(Event{Type: EventBatchSubmitFailed, BatchID: batchJob.id, BatchReason: "queue_full"})
 		return ErrQueueFull
 	}

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -26,6 +27,16 @@ type WriteSerialiser struct {
 	events       *EventBus
 	writeCache   *StmtCache
 	shutdownOnce sync.Once
+
+	// inFlight counts jobs that have been accepted but not yet completed: those
+	// still queued plus the one executing. It is incremented just before a job is
+	// enqueued and decremented when processJob finishes, so a waiter never sees an
+	// executing job as idle (the gap QueueLen alone would miss). idleCh is closed
+	// and replaced on every inFlight -> 0 transition, broadcasting to all waiters
+	// in WaitForIdle; idleMu guards that swap.
+	inFlight atomic.Int64
+	idleMu   sync.Mutex
+	idleCh   chan struct{}
 
 	// Store timeout values directly
 	jobTimeout         time.Duration
@@ -47,6 +58,7 @@ func NewWorkerPool(db *sql.DB, queueDepth int, events *EventBus, writeCache *Stm
 		db:                 db,
 		queue:              make(chan workItem, queueDepth),
 		quit:               make(chan struct{}),
+		idleCh:             make(chan struct{}),
 		events:             events,
 		writeCache:         writeCache,
 		jobTimeout:         options.JobTimeout,
@@ -55,11 +67,6 @@ func NewWorkerPool(db *sql.DB, queueDepth int, events *EventBus, writeCache *Stm
 	}
 
 	return wp
-}
-
-// QueueLen returns the current number of items in the work queue.
-func (wp *WriteSerialiser) QueueLen() int {
-	return len(wp.queue)
 }
 
 // Start begins the worker processing loop.
@@ -91,6 +98,34 @@ func (wp *WriteSerialiser) Stop() error {
 	return nil
 }
 
+// acquire records one more accepted-but-incomplete job. Call it immediately
+// before enqueuing so a waiter can never observe the queue as empty while a job
+// is about to be sent.
+func (wp *WriteSerialiser) acquire() {
+	wp.inFlight.Add(1)
+}
+
+// release records that a job has completed (or that an acquired job was never
+// enqueued, e.g. the submit was cancelled). On the transition back to zero it
+// closes and replaces idleCh, waking every waiter in WaitForIdle.
+func (wp *WriteSerialiser) release() {
+	if wp.inFlight.Add(-1) == 0 {
+		wp.idleMu.Lock()
+		close(wp.idleCh)
+		wp.idleCh = make(chan struct{})
+		wp.idleMu.Unlock()
+	}
+}
+
+// idleSignal returns the channel that closes on the next inFlight -> 0
+// transition. Callers must capture it before checking inFlight so a completion
+// racing the check cannot be missed.
+func (wp *WriteSerialiser) idleSignal() <-chan struct{} {
+	wp.idleMu.Lock()
+	defer wp.idleMu.Unlock()
+	return wp.idleCh
+}
+
 // running reports whether the worker is still accepting work; it returns false
 // once Stop has closed quit. The check is advisory: a caller may observe true and
 // still race a concurrent Stop, in which case the submit paths select on quit and
@@ -115,16 +150,21 @@ func (wp *WriteSerialiser) SubmitWait(ctx context.Context, job Job) (JobResult, 
 		dispatch:   DispatchSync,
 	}
 
+	wp.acquire()
 	select {
 	case wp.queue <- item:
 		wp.events.Emit(Event{Type: EventJobQueued, JobID: job.ID(), JobType: job.Type})
 	case <-ctx.Done():
 		// Do not close resultChan here as the worker might be about to write to it
+		wp.release()
 		return JobResult{}, ctx.Err()
 	case <-wp.quit:
+		wp.release()
 		return JobResult{}, ErrWorkerNotRunning
 	}
 
+	// The job is enqueued; processJob now owns its release. These branches just
+	// stop waiting for the result, they do not undo the in-flight accounting.
 	select {
 	case result := <-resultChan:
 		return result, result.Error()
@@ -145,13 +185,16 @@ func (wp *WriteSerialiser) SubmitNoWait(ctx context.Context, job Job) (int64, er
 		dispatch:   DispatchAsync,
 	}
 
+	wp.acquire()
 	select {
 	case wp.queue <- item:
 		wp.events.Emit(Event{Type: EventJobQueued, JobID: job.ID(), JobType: job.Type})
 		return job.ID(), nil
 	case <-ctx.Done():
+		wp.release()
 		return job.ID(), ctx.Err()
 	case <-wp.quit:
+		wp.release()
 		return job.ID(), ErrWorkerNotRunning
 	}
 }
@@ -170,9 +213,11 @@ func (wp *WriteSerialiser) SubmitWaitNoContext(job Job) (JobResult, error) {
 	// Fast path: a non-blocking send avoids allocating a timer in the common
 	// case (queue has space). Only under contention do we fall back to a timed
 	// wait, stopping the timer as soon as the send succeeds.
+	wp.acquire()
 	select {
 	case wp.queue <- item:
 	case <-wp.quit:
+		wp.release()
 		return JobResult{}, ErrWorkerNotRunning
 	default:
 		timer := time.NewTimer(wp.queueSubmitTimeout)
@@ -181,14 +226,17 @@ func (wp *WriteSerialiser) SubmitWaitNoContext(job Job) (JobResult, error) {
 			timer.Stop()
 		case <-timer.C:
 			// Do not close resultChan to avoid a race with the worker.
+			wp.release()
 			return JobResult{}, ErrQueueTimeout
 		case <-wp.quit:
 			timer.Stop()
+			wp.release()
 			return JobResult{}, ErrWorkerNotRunning
 		}
 	}
 	wp.events.Emit(Event{Type: EventJobQueued, JobID: job.ID(), JobType: job.Type})
 
+	// The job is enqueued; processJob owns its release from here.
 	select {
 	case result := <-resultChan:
 		return result, result.Error()
@@ -210,9 +258,11 @@ func (wp *WriteSerialiser) SubmitNoWaitNoContext(job Job) (int64, error) {
 	// Fast path: a non-blocking send avoids allocating a timer in the common
 	// case (queue has space). Only under contention do we fall back to a timed
 	// wait, stopping the timer as soon as the send succeeds.
+	wp.acquire()
 	select {
 	case wp.queue <- item:
 	case <-wp.quit:
+		wp.release()
 		return 0, ErrWorkerNotRunning
 	default:
 		timer := time.NewTimer(wp.queueSubmitTimeout)
@@ -220,9 +270,11 @@ func (wp *WriteSerialiser) SubmitNoWaitNoContext(job Job) (int64, error) {
 		case wp.queue <- item:
 			timer.Stop()
 		case <-timer.C:
+			wp.release()
 			return 0, ErrQueueTimeout
 		case <-wp.quit:
 			timer.Stop()
+			wp.release()
 			return 0, ErrWorkerNotRunning
 		}
 	}
@@ -256,6 +308,10 @@ func (wp *WriteSerialiser) worker() {
 
 // processJob handles the execution of a single job
 func (wp *WriteSerialiser) processJob(item workItem) {
+	// Every enqueued item was acquired at submit time; release it here so the
+	// in-flight count drops (and WaitForIdle is signalled) once the job is done.
+	defer wp.release()
+
 	queueWait := time.Since(item.queuedAt)
 	start := time.Now()
 

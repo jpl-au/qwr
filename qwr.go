@@ -343,51 +343,50 @@ func (m *Manager) doClose() error {
 	return errors.Join(errs...)
 }
 
-// WaitForIdle waits until all operations are processed
+// WaitForIdle blocks until no work is queued, executing, or pending in the
+// auto-batcher, or until ctx is cancelled. It is event-driven: each job
+// completion that returns the in-flight count to zero wakes every waiter, so
+// there is no polling. Work submitted concurrently with WaitForIdle is raced by
+// definition and may or may not be observed.
 func (m *Manager) WaitForIdle(ctx context.Context) error {
-	// Start with shorter intervals, back off as we wait longer
-	intervals := []time.Duration{
-		50 * time.Millisecond,  // First few checks
-		100 * time.Millisecond, // Short-term waiting
-		250 * time.Millisecond, // Medium-term waiting
-		500 * time.Millisecond, // Long-term waiting
+	if m.serialiser == nil {
+		return nil
 	}
 
-	intervalIndex := 0
-	checkCount := 0
-
 	for {
+		// Capture the wakeup channel before checking idleness so a completion
+		// racing the check cannot be lost: if it fires between here and the
+		// select, the captured channel is already closed.
+		signal := m.serialiser.idleSignal()
+
+		if m.isIdle() {
+			return nil
+		}
+
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		default:
-			// Check if queue is empty and batch collector is idle
-			queueLen := 0
-			if m.serialiser != nil {
-				queueLen = m.serialiser.QueueLen()
-			}
-			batchSize := 0
-			if m.batcher != nil {
-				m.batcher.mutex.Lock()
-				batchSize = len(m.batcher.queries)
-				m.batcher.mutex.Unlock()
-			}
-
-			if queueLen == 0 && batchSize == 0 {
-				return nil
-			}
-
-			// Progressive backoff
-			currentInterval := intervals[intervalIndex]
-			if checkCount > 10 && intervalIndex < len(intervals)-1 {
-				intervalIndex++
-				checkCount = 0
-			}
-
-			time.Sleep(currentInterval)
-			checkCount++
+		case <-signal:
+			// A job completed (or the count otherwise reached zero); re-check.
 		}
 	}
+}
+
+// isIdle reports whether there is no outstanding write work. It checks the
+// batcher's pending count first, under the batcher's mutex, then the serialiser's
+// in-flight count. That order matters: a flush clears the batcher and bumps the
+// in-flight count under the same mutex, so checking the batcher first guarantees
+// a waiter never sees both as zero across the handoff.
+func (m *Manager) isIdle() bool {
+	if m.batcher != nil {
+		m.batcher.mutex.Lock()
+		pending := len(m.batcher.queries)
+		m.batcher.mutex.Unlock()
+		if pending > 0 {
+			return false
+		}
+	}
+	return m.serialiser.inFlight.Load() == 0
 }
 
 // ReaderProfile returns the current reader profile
