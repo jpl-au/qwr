@@ -17,8 +17,10 @@ import (
 
 // qwrBuilder provides a fluent API for building a Manager
 type qwrBuilder struct {
-	// Embedding the Manager eliminates duplication
-	*Manager
+	// m is the Manager under construction. The builder holds it as a named field
+	// rather than embedding it, so the builder is a distinct type that does not
+	// expose the Manager's runtime methods on itself.
+	m *Manager
 
 	// Builder-specific fields
 	path             string
@@ -58,10 +60,10 @@ func New(path string, opts ...Options) *qwrBuilder {
 	// Validate and set defaults for options
 	manager.options.Validate()
 
-	// Create the builder with the embedded manager
+	// Create the builder holding the manager under construction
 	return &qwrBuilder{
-		Manager: manager,
-		path:    path,
+		m:    manager,
+		path: path,
 	}
 }
 
@@ -120,10 +122,10 @@ func NewSQL(reader, writer *sql.DB, opts ...Options) *qwrBuilder {
 	// Validate and set defaults for options
 	manager.options.Validate()
 
-	// Create the builder with the embedded manager
+	// Create the builder holding the manager under construction
 	return &qwrBuilder{
-		Manager: manager,
-		isSQL:   true,
+		m:     manager,
+		isSQL: true,
 	}
 }
 
@@ -134,20 +136,20 @@ func NewSQL(reader, writer *sql.DB, opts ...Options) *qwrBuilder {
 // mid-write. The user's context governs only the work they submit, never qwr's
 // own housekeeping.
 func (mb *qwrBuilder) WithContext(ctx context.Context) *qwrBuilder {
-	mb.ctx = ctx
-	mb.options.UseContexts = true
+	mb.m.ctx = ctx
+	mb.m.options.UseContexts = true
 	return mb
 }
 
 // Reader sets the reader profile
 func (mb *qwrBuilder) Reader(p *profile.Profile) *qwrBuilder {
-	mb.readerProfile = p
+	mb.m.readerProfile = p
 	return mb
 }
 
 // Writer sets the writer profile
 func (mb *qwrBuilder) Writer(p *profile.Profile) *qwrBuilder {
-	mb.writerProfile = p
+	mb.m.writerProfile = p
 	return mb
 }
 
@@ -159,89 +161,89 @@ func (mb *qwrBuilder) Writer(p *profile.Profile) *qwrBuilder {
 
 // WorkerQueueDepth sets the buffer size for the serialised write queue.
 func (mb *qwrBuilder) WorkerQueueDepth(depth int) *qwrBuilder {
-	mb.options.WorkerQueueDepth = depth
+	mb.m.options.WorkerQueueDepth = depth
 	return mb
 }
 
 // EnableReader toggles creation of the reader connection pool.
 func (mb *qwrBuilder) EnableReader(enable bool) *qwrBuilder {
-	mb.options.EnableReader = enable
+	mb.m.options.EnableReader = enable
 	return mb
 }
 
 // EnableWriter toggles creation of the writer connection and serialised worker.
 func (mb *qwrBuilder) EnableWriter(enable bool) *qwrBuilder {
-	mb.options.EnableWriter = enable
+	mb.m.options.EnableWriter = enable
 	return mb
 }
 
 // BatchSize sets the number of queries the auto-batcher collects before it
 // flushes automatically.
 func (mb *qwrBuilder) BatchSize(size int) *qwrBuilder {
-	mb.options.BatchSize = size
+	mb.m.options.BatchSize = size
 	return mb
 }
 
 // BatchTimeout sets the maximum time the auto-batcher waits before flushing a
 // partial batch.
 func (mb *qwrBuilder) BatchTimeout(d time.Duration) *qwrBuilder {
-	mb.options.BatchTimeout = d
+	mb.m.options.BatchTimeout = d
 	return mb
 }
 
 // InlineInserts toggles combining identically-structured INSERTs within a batch
 // into a single multi-row INSERT.
 func (mb *qwrBuilder) InlineInserts(enable bool) *qwrBuilder {
-	mb.options.InlineInserts = enable
+	mb.m.options.InlineInserts = enable
 	return mb
 }
 
 // UseContexts toggles using context-aware database methods by default. Setting a
 // manager-level context via Context/WithContext enables this implicitly.
 func (mb *qwrBuilder) UseContexts(enable bool) *qwrBuilder {
-	mb.options.UseContexts = enable
+	mb.m.options.UseContexts = enable
 	return mb
 }
 
 // StmtCacheMaxSize caps the number of prepared statements held in cache. Zero or
 // negative disables the cache.
 func (mb *qwrBuilder) StmtCacheMaxSize(size int) *qwrBuilder {
-	mb.options.StmtCacheMaxSize = size
+	mb.m.options.StmtCacheMaxSize = size
 	return mb
 }
 
 // JobTimeout sets the deadline applied to individual query execution when a
 // context is in use.
 func (mb *qwrBuilder) JobTimeout(d time.Duration) *qwrBuilder {
-	mb.options.JobTimeout = d
+	mb.m.options.JobTimeout = d
 	return mb
 }
 
 // TransactionTimeout sets the deadline applied to the whole transaction
 // lifecycle when a context is in use.
 func (mb *qwrBuilder) TransactionTimeout(d time.Duration) *qwrBuilder {
-	mb.options.TransactionTimeout = d
+	mb.m.options.TransactionTimeout = d
 	return mb
 }
 
 // RetrySubmitTimeout caps how long the retry handler waits to resubmit a job to
 // the worker queue.
 func (mb *qwrBuilder) RetrySubmitTimeout(d time.Duration) *qwrBuilder {
-	mb.options.RetrySubmitTimeout = d
+	mb.m.options.RetrySubmitTimeout = d
 	return mb
 }
 
 // QueueSubmitTimeout caps how long a context-free submission waits for queue
 // space before returning ErrQueueTimeout.
 func (mb *qwrBuilder) QueueSubmitTimeout(d time.Duration) *qwrBuilder {
-	mb.options.QueueSubmitTimeout = d
+	mb.m.options.QueueSubmitTimeout = d
 	return mb
 }
 
 // UsePreparedStatements toggles using cached prepared statements for all queries
 // by default.
 func (mb *qwrBuilder) UsePreparedStatements(enable bool) *qwrBuilder {
-	mb.options.UsePreparedStatements = enable
+	mb.m.options.UsePreparedStatements = enable
 	return mb
 }
 
@@ -326,12 +328,12 @@ func (mb *qwrBuilder) initFailureQueues() {
 	}
 
 	if retry.MaxSize > 0 {
-		mb.retryQueue = NewErrorQueue(mb.events, "retry", retry.MaxSize, retry.DBPath)
+		mb.m.retryQueue = NewErrorQueue(mb.m.events, "retry", retry.MaxSize, retry.DBPath)
 	}
 	if errQ.MaxSize > 0 {
-		mb.errorQueue = NewErrorQueue(mb.events, "error", errQ.MaxSize, errQ.DBPath)
+		mb.m.errorQueue = NewErrorQueue(mb.m.events, "error", errQ.MaxSize, errQ.DBPath)
 	}
-	mb.retryConfig = retry
+	mb.m.retryConfig = retry
 }
 
 // WithObserver registers an event handler that will receive events from the
@@ -351,7 +353,7 @@ func (mb *qwrBuilder) WithObserver(handler EventHandler) *qwrBuilder {
 //   - checkpoint.Restart: Full + restart WAL from beginning
 //   - checkpoint.Truncate: Restart + truncate WAL to zero bytes
 func (mb *qwrBuilder) Checkpoint(mode checkpoint.Mode) *qwrBuilder {
-	mb.checkpoint = mode
+	mb.m.checkpoint = mode
 	return mb
 }
 
@@ -362,7 +364,7 @@ func (mb *qwrBuilder) Checkpoint(mode checkpoint.Mode) *qwrBuilder {
 func (mb *qwrBuilder) Open() (*Manager, error) {
 	// Re-validate: the fluent setters may have changed option fields since New
 	// applied defaults, so normalise the final set before anything reads it.
-	mb.options.Validate()
+	mb.m.options.Validate()
 
 	// Reject Attach with NewSQL
 	if mb.isSQL && (len(mb.attachments) > 0 || len(mb.attachErrs) > 0) {
@@ -370,12 +372,12 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 	}
 
 	// Validate checkpoint mode
-	if !mb.checkpoint.Valid() {
-		return nil, fmt.Errorf("%w: %q", checkpoint.ErrInvalidMode, mb.checkpoint)
+	if !mb.m.checkpoint.Valid() {
+		return nil, fmt.Errorf("%w: %q", checkpoint.ErrInvalidMode, mb.m.checkpoint)
 	}
 
 	// Validate path only if we need to open databases ourselves
-	if mb.reader == nil && mb.writer == nil && mb.path == "" {
+	if mb.m.reader == nil && mb.m.writer == nil && mb.path == "" {
 		return nil, errors.New("database path cannot be empty when not using NewSQL()")
 	}
 
@@ -394,8 +396,8 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 	}
 
 	// Ensure internalCtx is never nil - required by BatchCollector
-	if mb.internalCtx == nil {
-		mb.internalCtx = context.Background()
+	if mb.m.internalCtx == nil {
+		mb.m.internalCtx = context.Background()
 	}
 
 	// Create directory for database file if it doesn't exist (only if using file-based constructor)
@@ -409,53 +411,53 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 	}
 
 	// Create EventBus early so it's available for all components
-	mb.events = NewEventBus()
+	mb.m.events = NewEventBus()
 
 	// Register any pending observers from WithObserver()
 	for _, handler := range mb.pendingObservers {
-		mb.events.Subscribe(handler)
+		mb.m.events.Subscribe(handler)
 	}
 
 	// Store attachments and SQL flag on manager for runtime access
-	mb.Manager.attachments = mb.attachments
-	mb.Manager.isSQL = mb.isSQL
+	mb.m.attachments = mb.attachments
+	mb.m.isSQL = mb.isSQL
 
 	// cleanup closes all resources allocated so far during Open.
 	cleanup := func() {
-		if mb.readStmtCache != nil {
-			mb.readStmtCache.Close()
+		if mb.m.readStmtCache != nil {
+			mb.m.readStmtCache.Close()
 		}
-		if mb.reader != nil {
-			_ = mb.reader.Close()
+		if mb.m.reader != nil {
+			_ = mb.m.reader.Close()
 		}
-		if mb.writeStmtCache != nil {
-			mb.writeStmtCache.Close()
+		if mb.m.writeStmtCache != nil {
+			mb.m.writeStmtCache.Close()
 		}
-		if mb.writer != nil {
-			_ = mb.writer.Close()
+		if mb.m.writer != nil {
+			_ = mb.m.writer.Close()
 		}
-		if mb.events != nil {
-			mb.events.Close()
+		if mb.m.events != nil {
+			mb.m.events.Close()
 		}
 	}
 
 	// Initialise reader if enabled
-	if mb.options.EnableReader {
-		if mb.readerProfile == nil {
-			mb.readerProfile = profile.ReadBalanced()
+	if mb.m.options.EnableReader {
+		if mb.m.readerProfile == nil {
+			mb.m.readerProfile = profile.ReadBalanced()
 		}
 
 		// Open database if not already provided by user
-		if mb.reader == nil {
+		if mb.m.reader == nil {
 			var err error
-			mb.reader, mb.readerConnector, err = openWithConnector(mb.path, mb.readerProfile, mb.attachments)
+			mb.m.reader, mb.m.readerConnector, err = openWithConnector(mb.path, mb.m.readerProfile, mb.attachments)
 			if err != nil {
 				cleanup()
 				return nil, err
 			}
 		} else {
 			// Apply profile to user-provided database
-			if err := mb.readerProfile.Apply(mb.reader); err != nil {
+			if err := mb.m.readerProfile.Apply(mb.m.reader); err != nil {
 				cleanup()
 				return nil, fmt.Errorf("failed to apply reader profile: %w", err)
 			}
@@ -463,7 +465,7 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 
 		// Initialise reader statement cache
 		var err error
-		mb.readStmtCache, err = NewStmtCache(mb.events, mb.options)
+		mb.m.readStmtCache, err = NewStmtCache(mb.m.events, mb.m.options)
 		if err != nil {
 			cleanup()
 			return nil, fmt.Errorf("failed to create reader statement cache: %w", err)
@@ -471,23 +473,23 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 	}
 
 	// Initialise writer if enabled
-	if mb.options.EnableWriter {
+	if mb.m.options.EnableWriter {
 		var err error
 
-		if mb.writerProfile == nil {
-			mb.writerProfile = profile.WriteBalanced()
+		if mb.m.writerProfile == nil {
+			mb.m.writerProfile = profile.WriteBalanced()
 		}
 
 		// Open database if not already provided by user
-		if mb.writer == nil {
-			mb.writer, mb.writerConnector, err = openWithConnector(mb.path, mb.writerProfile, mb.attachments)
+		if mb.m.writer == nil {
+			mb.m.writer, mb.m.writerConnector, err = openWithConnector(mb.path, mb.m.writerProfile, mb.attachments)
 			if err != nil {
 				cleanup()
 				return nil, err
 			}
 		} else {
 			// Apply profile to user-provided database
-			if err := mb.writerProfile.Apply(mb.writer); err != nil {
+			if err := mb.m.writerProfile.Apply(mb.m.writer); err != nil {
 				cleanup()
 				return nil, fmt.Errorf("failed to apply writer profile: %w", err)
 			}
@@ -496,52 +498,52 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 		// SQLite only supports one concurrent writer per database file.
 		// The write serialiser depends on this - enforce it regardless
 		// of what the profile requests.
-		mb.writer.SetMaxOpenConns(1)
+		mb.m.writer.SetMaxOpenConns(1)
 
 		// Initialise writer statement cache
-		mb.writeStmtCache, err = NewStmtCache(mb.events, mb.options)
+		mb.m.writeStmtCache, err = NewStmtCache(mb.m.events, mb.m.options)
 		if err != nil {
 			cleanup()
 			return nil, fmt.Errorf("failed to create writer statement cache: %w", err)
 		}
 
 		// Create worker pool
-		mb.serialiser = NewWorkerPool(
-			mb.writer,
-			mb.options.WorkerQueueDepth,
-			mb.events,
-			mb.writeStmtCache,
-			mb.options,
+		mb.m.serialiser = NewWorkerPool(
+			mb.m.writer,
+			mb.m.options.WorkerQueueDepth,
+			mb.m.events,
+			mb.m.writeStmtCache,
+			mb.m.options,
 		)
 
 		// Initialise the retry and dead-letter queues from their configs.
 		mb.initFailureQueues()
 
 		// Start the worker pool
-		if mb.ctx != nil {
-			mb.serialiser.Start(mb.ctx)
+		if mb.m.ctx != nil {
+			mb.m.serialiser.Start(mb.m.ctx)
 		} else {
-			mb.serialiser.Start(context.Background())
+			mb.m.serialiser.Start(context.Background())
 		}
 
 		// Capture failed async jobs regardless of retry configuration; the
 		// handler routes them and schedules retries only when AutoRetry is set.
-		mb.events.SubscribeFiltered(func(e Event) {
-			mb.handleJobFailed(e)
+		mb.m.events.SubscribeFiltered(func(e Event) {
+			mb.m.handleJobFailed(e)
 		}, func(t EventType) bool { return t == EventJobFailed })
 
 		// Initialise batch collector
-		mb.batcher = NewBatchCollector(
-			mb.internalCtx,
-			mb.serialiser,
-			mb.events,
-			mb.options,
+		mb.m.batcher = NewBatchCollector(
+			mb.m.internalCtx,
+			mb.m.serialiser,
+			mb.m.events,
+			mb.m.options,
 			mb.path,
 		)
 	}
 
-	mb.events.Emit(Event{Type: EventManagerOpened})
-	return mb.Manager, nil
+	mb.m.events.Emit(Event{Type: EventManagerOpened})
+	return mb.m, nil
 }
 
 // openWithConnector opens a database using a custom connector that handles
