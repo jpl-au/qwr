@@ -261,7 +261,7 @@ func TestObserverVacuumEvents(t *testing.T) {
 	getEvents := collectEvents(mgr)
 	defer mgr.Close()
 
-	if err := mgr.RunVacuum(); err != nil {
+	if err := mgr.Vacuum().Exec(); err != nil {
 		t.Fatalf("vacuum failed: %v", err)
 	}
 

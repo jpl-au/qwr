@@ -197,6 +197,47 @@ func (m *Manager) Close() error {
 	return m.closeErr
 }
 
+// runCloseCheckpoint runs the configured WAL checkpoint (main database and each
+// attached database) through the actor, so it is ordered after all queued
+// writes. It returns the joined checkpoint errors.
+func (m *Manager) runCloseCheckpoint() error {
+	mode := m.checkpoint
+
+	m.attachMu.Lock()
+	atts := m.attachments
+	m.attachMu.Unlock()
+
+	j := &opJob{
+		jobID:  nextJobID(),
+		events: m.events,
+		exec: func(e execEnv) error {
+			var errs []error
+
+			m.events.Emit(Event{Type: EventCheckpointStarted, CheckpointMode: string(mode)})
+			if _, err := e.db.Exec(fmt.Sprintf("PRAGMA wal_checkpoint(%s)", mode)); err != nil {
+				m.events.Emit(Event{Type: EventCheckpointFailed, CheckpointMode: string(mode), Err: err})
+				errs = append(errs, err)
+			} else {
+				m.events.Emit(Event{Type: EventCheckpointCompleted, CheckpointMode: string(mode)})
+			}
+
+			for _, att := range atts {
+				stmt := fmt.Sprintf("PRAGMA %s.wal_checkpoint(%s)", att.alias, mode)
+				if _, err := e.db.Exec(stmt); err != nil {
+					errs = append(errs, fmt.Errorf("checkpoint %s: %w", att.alias, err))
+				}
+			}
+			return errors.Join(errs...)
+		},
+	}
+
+	res, err := m.actor.submitWait(nil, j, DispatchSync)
+	if err != nil {
+		return err
+	}
+	return res.err
+}
+
 func (m *Manager) doClose() error {
 	var errs []error
 
@@ -210,6 +251,14 @@ func (m *Manager) doClose() error {
 	// buffered job, and hands any failures to the router.
 	if m.batcher != nil {
 		if err := m.batcher.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+
+	// Run the close-time checkpoint through the actor while it is still alive,
+	// so it is ordered after every queued write (refactor §2.6).
+	if m.actor != nil && m.checkpoint != checkpoint.None {
+		if err := m.runCloseCheckpoint(); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -250,29 +299,6 @@ func (m *Manager) doClose() error {
 
 	if m.writeStmtCache != nil {
 		m.writeStmtCache.Close()
-	}
-
-	// Run WAL checkpoint if configured (before closing writer)
-	if m.checkpoint != checkpoint.None && m.writer != nil {
-		// Checkpoint main database
-		m.events.Emit(Event{Type: EventCheckpointStarted, CheckpointMode: string(m.checkpoint)})
-		if _, err := m.writer.Exec(fmt.Sprintf("PRAGMA wal_checkpoint(%s)", m.checkpoint)); err != nil {
-			m.events.Emit(Event{Type: EventCheckpointFailed, CheckpointMode: string(m.checkpoint), Err: err})
-			errs = append(errs, err)
-		} else {
-			m.events.Emit(Event{Type: EventCheckpointCompleted, CheckpointMode: string(m.checkpoint)})
-		}
-
-		// Checkpoint each attached database
-		m.attachMu.Lock()
-		atts := m.attachments
-		m.attachMu.Unlock()
-		for _, att := range atts {
-			stmt := fmt.Sprintf("PRAGMA %s.wal_checkpoint(%s)", att.alias, m.checkpoint)
-			if _, err := m.writer.Exec(stmt); err != nil {
-				errs = append(errs, fmt.Errorf("checkpoint %s: %w", att.alias, err))
-			}
-		}
 	}
 
 	// Close writer
@@ -448,93 +474,6 @@ func (m *Manager) ResetCaches() {
 	}
 }
 
-// RunVacuum performs a VACUUM operation on the main database or an
-// attached database if a schema name is provided.
-func (m *Manager) RunVacuum(schema ...string) error {
-	if m.closed.Load() {
-		return ErrManagerClosed
-	}
-	if m.writer == nil {
-		return ErrWriterDisabled
-	}
-	stmt := "VACUUM"
-	if len(schema) > 0 && schema[0] != "" {
-		if err := validSchema(schema[0]); err != nil {
-			return err
-		}
-		stmt = fmt.Sprintf("VACUUM %s", schema[0])
-	}
-	m.events.Emit(Event{Type: EventVacuumStarted})
-	_, err := m.writer.Exec(stmt)
-	if err != nil {
-		m.events.Emit(Event{Type: EventVacuumFailed, Err: err})
-	} else {
-		m.events.Emit(Event{Type: EventVacuumCompleted})
-	}
-	return err
-}
-
-// RunIncrementalVacuum performs incremental vacuum on the main database
-// or an attached database if a schema name is provided.
-func (m *Manager) RunIncrementalVacuum(pages int, schema ...string) error {
-	if m.closed.Load() {
-		return ErrManagerClosed
-	}
-	if m.writer == nil {
-		return ErrWriterDisabled
-	}
-	if pages < 0 {
-		return fmt.Errorf("invalid pages value: must be non-negative, got %d", pages)
-	}
-	prefix := "PRAGMA"
-	if len(schema) > 0 && schema[0] != "" {
-		if err := validSchema(schema[0]); err != nil {
-			return err
-		}
-		prefix = fmt.Sprintf("PRAGMA %s.", schema[0])
-	}
-	m.events.Emit(Event{Type: EventVacuumStarted})
-	_, err := m.writer.Exec(fmt.Sprintf("%sincremental_vacuum(%d)", prefix, pages))
-	if err != nil {
-		m.events.Emit(Event{Type: EventVacuumFailed, Err: err})
-	} else {
-		m.events.Emit(Event{Type: EventVacuumCompleted})
-	}
-	return err
-}
-
-// RunCheckpoint triggers a WAL checkpoint on the main database or an
-// attached database if a schema name is provided.
-func (m *Manager) RunCheckpoint(mode checkpoint.Mode, schema ...string) error {
-	if m.closed.Load() {
-		return ErrManagerClosed
-	}
-	if m.writer == nil {
-		return ErrWriterDisabled
-	}
-	if mode == checkpoint.None {
-		return nil
-	}
-	if !mode.Valid() {
-		return fmt.Errorf("%w: %q", checkpoint.ErrInvalidMode, mode)
-	}
-	prefix := "PRAGMA"
-	if len(schema) > 0 && schema[0] != "" {
-		if err := validSchema(schema[0]); err != nil {
-			return err
-		}
-		prefix = fmt.Sprintf("PRAGMA %s.", schema[0])
-	}
-	m.events.Emit(Event{Type: EventCheckpointStarted, CheckpointMode: string(mode)})
-	_, err := m.writer.Exec(fmt.Sprintf("%swal_checkpoint(%s)", prefix, mode))
-	if err != nil {
-		m.events.Emit(Event{Type: EventCheckpointFailed, CheckpointMode: string(mode), Err: err})
-	} else {
-		m.events.Emit(Event{Type: EventCheckpointCompleted, CheckpointMode: string(mode)})
-	}
-	return err
-}
-
 // Attach attaches a database at runtime. The ATTACH statement runs immediately
 // on the writer connection. The reader connector is updated so new reader
 // connections get the attachment automatically as the pool recycles them.
@@ -597,28 +536,41 @@ func (m *Manager) Attach(alias, path string, p ...*profile.Profile) error {
 	return nil
 }
 
-// attachOnWriter runs ATTACH + per-schema PRAGMAs on a single raw connection,
-// preventing the write worker from interleaving between statements.
+// attachOnWriter runs ATTACH + per-schema PRAGMAs through the actor so the
+// runtime attachment is ordered against in-flight writes (refactor §2.6). The
+// job pins a single writer connection for the duration so the worker cannot
+// interleave between the ATTACH and its per-schema PRAGMAs.
 func (m *Manager) attachOnWriter(att attachment) error {
-	conn, err := m.writer.Conn(context.Background())
+	j := &opJob{
+		jobID:  nextJobID(),
+		events: m.events,
+		exec: func(e execEnv) error {
+			conn, err := e.db.Conn(context.Background())
+			if err != nil {
+				return fmt.Errorf("failed to acquire writer connection for attach: %w", err)
+			}
+			defer conn.Close()
+
+			if _, err := conn.ExecContext(context.Background(), att.attachSQL, att.path); err != nil {
+				return fmt.Errorf("failed to attach %q on writer: %w", att.alias, err)
+			}
+
+			for _, stmt := range att.schemaStatements {
+				if _, err := conn.ExecContext(context.Background(), stmt); err != nil {
+					// Roll back the ATTACH to avoid a phantom attachment.
+					conn.ExecContext(context.Background(), fmt.Sprintf("DETACH DATABASE %s", att.alias)) //nolint:errcheck
+					return fmt.Errorf("failed to apply pragma for %q on writer: %w", att.alias, err)
+				}
+			}
+			return nil
+		},
+	}
+
+	res, err := m.actor.submitWait(nil, j, DispatchSync)
 	if err != nil {
-		return fmt.Errorf("failed to acquire writer connection for attach: %w", err)
+		return err
 	}
-	defer conn.Close()
-
-	if _, err := conn.ExecContext(context.Background(), att.attachSQL, att.path); err != nil {
-		return fmt.Errorf("failed to attach %q on writer: %w", att.alias, err)
-	}
-
-	for _, stmt := range att.schemaStatements {
-		if _, err := conn.ExecContext(context.Background(), stmt); err != nil {
-			// Rollback the ATTACH to avoid a phantom attachment
-			conn.ExecContext(context.Background(), fmt.Sprintf("DETACH DATABASE %s", att.alias)) //nolint:errcheck
-			return fmt.Errorf("failed to apply pragma for %q on writer: %w", att.alias, err)
-		}
-	}
-
-	return nil
+	return res.err
 }
 
 // readerPool returns the current reader pool and its statement cache as a
@@ -735,17 +687,32 @@ func (m *Manager) ResetReaderPool() error {
 	return nil
 }
 
-// SetSecureDelete enables or disables secure_delete
+// SetSecureDelete enables or disables secure_delete. It runs through the actor
+// so it is ordered against in-flight writes (refactor §2.6).
 func (m *Manager) SetSecureDelete(enabled bool) error {
-	if m.writer == nil {
+	if m.writer == nil || m.actor == nil {
 		return ErrWriterDisabled
 	}
 	val := "OFF"
 	if enabled {
 		val = "ON"
 	}
-	_, err := m.writer.Exec(fmt.Sprintf("PRAGMA secure_delete = %s", val))
-	return err
+	sql := fmt.Sprintf("PRAGMA secure_delete = %s", val)
+
+	j := &opJob{
+		jobID:  nextJobID(),
+		events: m.events,
+		exec: func(e execEnv) error {
+			_, err := e.db.Exec(sql)
+			return err
+		},
+	}
+
+	res, err := m.actor.submitWait(nil, j, DispatchSync)
+	if err != nil {
+		return err
+	}
+	return res.err
 }
 
 // JobStatus reports an async job's state from the failure queues: "retrying"

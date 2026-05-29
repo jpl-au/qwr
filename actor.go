@@ -193,7 +193,9 @@ func (a *actor) submit(ctx context.Context, j job, dispatch DispatchMode) (int64
 	if err := a.enqueue(ctx, item); err != nil {
 		return j.id(), err
 	}
-	a.events.Emit(Event{Type: EventJobQueued, JobID: j.id(), JobType: j.jobType()})
+	if _, op := j.(operation); !op {
+		a.events.Emit(Event{Type: EventJobQueued, JobID: j.id(), JobType: j.jobType()})
+	}
 	return j.id(), nil
 }
 
@@ -207,7 +209,9 @@ func (a *actor) submitWait(ctx context.Context, j job, dispatch DispatchMode) (j
 	if err := a.enqueue(ctx, item); err != nil {
 		return jobResult{}, err
 	}
-	a.events.Emit(Event{Type: EventJobQueued, JobID: j.id(), JobType: j.jobType()})
+	if _, op := j.(operation); !op {
+		a.events.Emit(Event{Type: EventJobQueued, JobID: j.id(), JobType: j.jobType()})
+	}
 
 	var ctxDone <-chan struct{}
 	if ctx != nil {
@@ -258,13 +262,19 @@ func (a *actor) processJob(item workItem) {
 	queueWait := time.Since(item.queuedAt)
 	start := time.Now()
 
-	a.events.Emit(Event{
-		Type:      EventJobStarted,
-		JobID:     item.job.id(),
-		JobType:   item.job.jobType(),
-		Dispatch:  item.dispatch,
-		QueueWait: queueWait,
-	})
+	// Operations (maintenance, backup, ...) emit their own event family, so the
+	// actor skips the generic job lifecycle events for them.
+	_, isOp := item.job.(operation)
+
+	if !isOp {
+		a.events.Emit(Event{
+			Type:      EventJobStarted,
+			JobID:     item.job.id(),
+			JobType:   item.job.jobType(),
+			Dispatch:  item.dispatch,
+			QueueWait: queueWait,
+		})
+	}
 
 	// Run the job, recovering any panic into a failed result so a single bad job
 	// fails alone instead of crashing the actor goroutine.
@@ -272,7 +282,9 @@ func (a *actor) processJob(item workItem) {
 
 	execTime := time.Since(start)
 
-	if result.err != nil {
+	if isOp {
+		// Operation lifecycle events were emitted inside the job's run.
+	} else if result.err != nil {
 		a.events.Emit(Event{
 			Type:        EventJobFailed,
 			JobID:       item.job.id(),

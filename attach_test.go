@@ -327,7 +327,7 @@ func TestAttachPerSchemaCheckpoint(t *testing.T) {
 	}
 
 	// Per-schema checkpoint should not error
-	if err := mgr.RunCheckpoint("PASSIVE", "ckpt"); err != nil {
+	if err := mgr.Checkpoint("PASSIVE", "ckpt").Exec(); err != nil {
 		t.Fatalf("per-schema checkpoint: %v", err)
 	}
 }
@@ -513,14 +513,14 @@ func TestMethodsAfterCloseReturnError(t *testing.T) {
 	if err := mgr.ResetReaderPool(); err != ErrManagerClosed {
 		t.Errorf("ResetReaderPool after Close: got %v, want ErrManagerClosed", err)
 	}
-	if err := mgr.RunVacuum(); err != ErrManagerClosed {
-		t.Errorf("RunVacuum after Close: got %v, want ErrManagerClosed", err)
+	if err := mgr.Vacuum().Exec(); err != ErrManagerClosed {
+		t.Errorf("Vacuum after Close: got %v, want ErrManagerClosed", err)
 	}
-	if err := mgr.RunIncrementalVacuum(0); err != ErrManagerClosed {
-		t.Errorf("RunIncrementalVacuum after Close: got %v, want ErrManagerClosed", err)
+	if err := mgr.IncrementalVacuum(0).Exec(); err != ErrManagerClosed {
+		t.Errorf("IncrementalVacuum after Close: got %v, want ErrManagerClosed", err)
 	}
-	if err := mgr.RunCheckpoint("PASSIVE"); err != ErrManagerClosed {
-		t.Errorf("RunCheckpoint after Close: got %v, want ErrManagerClosed", err)
+	if err := mgr.Checkpoint("PASSIVE").Exec(); err != ErrManagerClosed {
+		t.Errorf("Checkpoint after Close: got %v, want ErrManagerClosed", err)
 	}
 }
 
@@ -538,7 +538,7 @@ func TestInvalidCheckpointModeRejected(t *testing.T) {
 		t.Fatal("expected error for invalid checkpoint mode at Open, got nil")
 	}
 
-	// Invalid mode at RunCheckpoint() time
+	// Invalid mode at Checkpoint() time
 	mgr, err := New(mainDB).
 		Writer(profile.WriteBalanced()).
 		Open()
@@ -547,8 +547,8 @@ func TestInvalidCheckpointModeRejected(t *testing.T) {
 	}
 	defer mgr.Close()
 
-	if err := mgr.RunCheckpoint("INVALID; DROP TABLE x"); err == nil {
-		t.Fatal("expected error for invalid checkpoint mode at RunCheckpoint, got nil")
+	if err := mgr.Checkpoint("INVALID; DROP TABLE x").Exec(); err == nil {
+		t.Fatal("expected error for invalid checkpoint mode at Checkpoint, got nil")
 	}
 }
 
@@ -676,14 +676,14 @@ func TestInvalidSchemaRejected(t *testing.T) {
 	}
 
 	for _, s := range badSchemas {
-		if err := mgr.RunVacuum(s); err == nil {
-			t.Errorf("RunVacuum(%q): expected error, got nil", s)
+		if err := mgr.Vacuum(s).Exec(); err == nil {
+			t.Errorf("Vacuum(%q): expected error, got nil", s)
 		}
-		if err := mgr.RunIncrementalVacuum(0, s); err == nil {
-			t.Errorf("RunIncrementalVacuum(%q): expected error, got nil", s)
+		if err := mgr.IncrementalVacuum(0, s).Exec(); err == nil {
+			t.Errorf("IncrementalVacuum(%q): expected error, got nil", s)
 		}
-		if err := mgr.RunCheckpoint("PASSIVE", s); err == nil {
-			t.Errorf("RunCheckpoint(%q): expected error, got nil", s)
+		if err := mgr.Checkpoint("PASSIVE", s).Exec(); err == nil {
+			t.Errorf("Checkpoint(%q): expected error, got nil", s)
 		}
 	}
 }
