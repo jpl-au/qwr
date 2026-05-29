@@ -678,6 +678,55 @@ func (m *Manager) readerPool() (*sql.DB, *StmtCache) {
 	return m.reader, m.readStmtCache
 }
 
+// Ping reports whether each pool can produce a working connection right now,
+// returning one error per pool because the writer and reader are independent and
+// callers often treat them differently (a down writer is usually critical, a down
+// reader only degraded). Each error is the driver's *sql.DB.Ping result.
+//
+// readerErr is ErrNoReaderConfigured when no reader pool exists. Both errors are
+// ErrManagerClosed once the manager is closed. Ping checks reachability only;
+// for pool saturation use ReaderStats / WriterStats.
+func (m *Manager) Ping() (writerErr, readerErr error) {
+	if m.closed.Load() {
+		return ErrManagerClosed, ErrManagerClosed
+	}
+
+	if m.writer != nil {
+		writerErr = m.writer.Ping()
+	} else {
+		writerErr = ErrWriterDisabled
+	}
+
+	if reader, _ := m.readerPool(); reader != nil {
+		readerErr = reader.Ping()
+	} else {
+		readerErr = ErrNoReaderConfigured
+	}
+
+	return writerErr, readerErr
+}
+
+// ReaderStats returns the reader pool's sql.DBStats (connection counts, wait
+// counts and durations) for saturation monitoring. It returns the zero value
+// when no reader pool is configured.
+func (m *Manager) ReaderStats() sql.DBStats {
+	reader, _ := m.readerPool()
+	if reader == nil {
+		return sql.DBStats{}
+	}
+	return reader.Stats()
+}
+
+// WriterStats returns the writer pool's sql.DBStats. WaitCount and WaitDuration
+// reveal when callers are blocked at the writer pool behind the worker or an
+// in-flight Write(). It returns the zero value when the writer is disabled.
+func (m *Manager) WriterStats() sql.DBStats {
+	if m.writer == nil {
+		return sql.DBStats{}
+	}
+	return m.writer.Stats()
+}
+
 // ResetReaderPool creates a new reader pool using the same connector,
 // then drains and closes the old one. New connections will include any
 // attachments added via Manager.Attach since the pool was last created.
