@@ -130,14 +130,22 @@ func (eb *EventBus) Emit(event Event) {
 	if eb.closed.Load() {
 		return
 	}
-	if event.Timestamp.IsZero() {
-		event.Timestamp = time.Now()
-	}
 
 	// Read the immutable snapshot without a lock and without copying it.
 	// Writers publish a new slice rather than mutating this one, so iterating
 	// here is safe even if a handler calls Subscribe or Unsubscribe.
-	for _, sub := range eb.load() {
+	subs := eb.load()
+	if len(subs) == 0 {
+		// Fast path: with no subscribers the event is discarded anyway, so
+		// skip the timestamp work and the dispatch loop entirely.
+		return
+	}
+
+	if event.Timestamp.IsZero() {
+		event.Timestamp = time.Now()
+	}
+
+	for _, sub := range subs {
 		if sub.filter == nil || sub.filter(event.Type) {
 			eb.invokeHandler(sub.handler, event)
 		}
