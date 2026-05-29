@@ -76,16 +76,16 @@ func (eq *ErrorQueue) Store(jobErr JobError) {
 	eq.mu.Lock()
 	defer eq.mu.Unlock()
 
-	if elem, exists := eq.errors[jobErr.Query.ID()]; exists {
+	if elem, exists := eq.errors[jobErr.JobID]; exists {
 		elem.Value = jobErr
 		eq.errorList.MoveToBack(elem)
 		return
 	}
 
 	elem := eq.errorList.PushBack(jobErr)
-	eq.errors[jobErr.Query.ID()] = elem
+	eq.errors[jobErr.JobID] = elem
 
-	eq.events.Emit(Event{Type: EventErrorStored, JobID: jobErr.Query.ID(), Err: jobErr.err})
+	eq.events.Emit(Event{Type: EventErrorStored, JobID: jobErr.JobID, Err: jobErr.Err})
 
 	eq.enforceMaxSize()
 }
@@ -175,51 +175,61 @@ func (eq *ErrorQueue) enforceMaxSize() {
 
 		eq.PersistError(jobErr, "queue_overflow")
 		eq.errorList.Remove(oldest)
-		delete(eq.errors, jobErr.Query.ID())
+		delete(eq.errors, jobErr.JobID)
 	}
 }
 
-// PersistError logs an error to the database
+// PersistError logs a failure to the database. The full statement slice is
+// stored CBOR-encoded in statements_cbor; the first statement is also written
+// to sql_statement / args_cbor so simple single-query failures stay readable
+// without decoding the blob (refactor §2.7).
 func (eq *ErrorQueue) PersistError(jobErr JobError, reason string) error {
 	if eq.db == nil {
 		return nil
 	}
 
-	var argsCbor []byte
+	var statementsCbor []byte
+	if len(jobErr.Statements) > 0 {
+		if encoded, err := cbor.Marshal(jobErr.Statements); err == nil {
+			statementsCbor = encoded
+		}
+	}
 
-	if len(jobErr.Query.Args) > 0 {
-		if encoded, err := cbor.Marshal(jobErr.Query.Args); err == nil {
-			argsCbor = encoded
+	var firstSQL string
+	var firstArgsCbor []byte
+	if len(jobErr.Statements) > 0 {
+		first := jobErr.Statements[0]
+		firstSQL = first.SQL
+		if len(first.Args) > 0 {
+			if encoded, err := cbor.Marshal(first.Args); err == nil {
+				firstArgsCbor = encoded
+			}
 		}
 	}
 
 	insertSQL := `
 		INSERT INTO error_log (
 			job_id, error_message, error_type, sql_statement,
-			args_cbor, attempts, first_error_at, last_error_at, reason
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			args_cbor, statements_cbor, attempts, first_error_at, last_error_at, reason
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`
 
 	_, err := eq.db.Exec(insertSQL,
-		jobErr.Query.ID(),
-		jobErr.err.Error(),
-		func() string {
-			if jobErr.errType != nil {
-				return jobErr.errType.Strategy.String()
-			}
-			return "unknown"
-		}(),
-		jobErr.Query.SQL,
-		argsCbor,
-		jobErr.Query.retries,
+		jobErr.JobID,
+		jobErr.Err.Error(),
+		jobErr.strategy.String(),
+		firstSQL,
+		firstArgsCbor,
+		statementsCbor,
+		jobErr.Attempt,
 		jobErr.timestamp,
 		time.Now(),
 		reason)
 
 	if err != nil {
-		eq.events.Emit(Event{Type: EventErrorPersistFailed, Err: err, JobID: jobErr.Query.ID()})
+		eq.events.Emit(Event{Type: EventErrorPersistFailed, Err: err, JobID: jobErr.JobID})
 	} else {
-		eq.events.Emit(Event{Type: EventErrorPersisted, JobID: jobErr.Query.ID()})
+		eq.events.Emit(Event{Type: EventErrorPersisted, JobID: jobErr.JobID})
 	}
 
 	return err
@@ -252,6 +262,7 @@ func (eq *ErrorQueue) initErrorLogDb(errorLogPath string) {
 			error_type TEXT NOT NULL,
 			sql_statement TEXT,
 			args_cbor BLOB,
+			statements_cbor BLOB,
 			attempts INTEGER DEFAULT 1,
 			first_error_at DATETIME,
 			last_error_at DATETIME DEFAULT CURRENT_TIMESTAMP,

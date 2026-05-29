@@ -141,8 +141,8 @@ func (s *scheduler) run() {
 // attempt) until MaxSubmitStallDuration is exceeded, at which point it routes to
 // the DLQ with ErrSubmitStalled (refactor §2.12).
 func (s *scheduler) resubmit(e *retryEntry) {
-	attempt := e.jobErr.Query.retries + 1
-	s.events.Emit(Event{Type: EventRetryStarted, JobID: e.jobErr.ID(), Attempt: attempt})
+	attempt := e.jobErr.Attempt + 1
+	s.events.Emit(Event{Type: EventRetryStarted, JobID: e.jobErr.JobID, Attempt: attempt})
 
 	ctx, cancel := context.WithTimeout(context.Background(), s.submitTimeout)
 	_, err := s.actor.submit(ctx, e.job, DispatchAsync)
@@ -153,7 +153,7 @@ func (s *scheduler) resubmit(e *retryEntry) {
 		// backlog; if the retry fails again the router re-stores it with the
 		// incremented attempt.
 		if s.retryQueue != nil {
-			s.retryQueue.Remove(e.jobErr.ID())
+			s.retryQueue.Remove(e.jobErr.JobID)
 		}
 		return
 	}
@@ -166,19 +166,19 @@ func (s *scheduler) resubmit(e *retryEntry) {
 
 	if s.maxStall > 0 && time.Since(e.firstSubmitFailureAt) > s.maxStall {
 		je := e.jobErr
-		je.err = ErrSubmitStalled
+		je.Err = ErrSubmitStalled
 		if s.retryQueue != nil {
-			s.retryQueue.Remove(je.ID())
+			s.retryQueue.Remove(je.JobID)
 		}
 		s.deadLetter(je)
-		s.events.Emit(Event{Type: EventRetrySubmitFailed, JobID: je.ID(), Err: ErrSubmitStalled})
+		s.events.Emit(Event{Type: EventRetrySubmitFailed, JobID: je.JobID, Err: ErrSubmitStalled})
 		return
 	}
 
 	e.jobErr.CalculateNextRetry(s.config.BaseDelay)
 	e.nextRetryAt = e.jobErr.nextRetryAt
 	heap.Push(&s.h, e)
-	s.events.Emit(Event{Type: EventRetrySubmitFailed, JobID: e.jobErr.ID(), Err: err})
+	s.events.Emit(Event{Type: EventRetrySubmitFailed, JobID: e.jobErr.JobID, Err: err})
 }
 
 // drain routes every pending entry to the DLQ on shutdown: those on the heap

@@ -28,13 +28,13 @@ func TestSchedulerStallRoutesToDLQ(t *testing.T) {
 
 	s.schedule(&retryEntry{
 		job:         bareQuery{Query: Query{id: 1}},
-		jobErr:      JobError{Query: Query{id: 1}},
+		jobErr:      JobError{JobID: 1},
 		nextRetryAt: time.Now(),
 	})
 
 	if !eventually(func() bool {
 		je, found := errorQueue.Get(1)
-		return found && errors.Is(je.Err(), ErrSubmitStalled)
+		return found && errors.Is(je.Err, ErrSubmitStalled)
 	}) {
 		t.Fatal("stalled retry was not routed to the dead-letter queue with ErrSubmitStalled")
 	}
@@ -77,7 +77,7 @@ func TestCloseCancelsPendingRetry(t *testing.T) {
 // TestCalculateNextRetryCaps verifies the backoff is capped and neither
 // overflows nor panics at a high retry count.
 func TestCalculateNextRetryCaps(t *testing.T) {
-	je := JobError{Query: Query{retries: 100}}
+	je := JobError{Attempt: 100}
 
 	je.CalculateNextRetry(30 * time.Second) // must not panic
 

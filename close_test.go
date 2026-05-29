@@ -71,8 +71,8 @@ func TestAbortRoutesQueuedToDLQ(t *testing.T) {
 		t.Errorf("dead-letter count = %d, want %d", got, n)
 	}
 	for _, je := range mgr.errorQueue.GetAll() {
-		if !errors.Is(je.Err(), ErrManagerClosed) {
-			t.Errorf("dead-letter entry err = %v, want ErrManagerClosed", je.Err())
+		if !errors.Is(je.Err, ErrManagerClosed) {
+			t.Errorf("dead-letter entry err = %v, want ErrManagerClosed", je.Err)
 		}
 	}
 

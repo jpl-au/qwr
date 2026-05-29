@@ -113,8 +113,8 @@ func TestDiscardBatch(t *testing.T) {
 		t.Fatalf("dead-letter queue has %d entries, want 3", len(errs))
 	}
 	for _, je := range errs {
-		if !errors.Is(je.Err(), ErrDiscarded) {
-			t.Errorf("dead-letter entry err = %v, want ErrDiscarded", je.Err())
+		if !errors.Is(je.Err, ErrDiscarded) {
+			t.Errorf("dead-letter entry err = %v, want ErrDiscarded", je.Err)
 		}
 	}
 }

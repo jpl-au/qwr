@@ -564,7 +564,7 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 		manager := mb.m
 		mb.m.batcher.dropToDLQ = func(queries []Query, err error) {
 			for _, q := range queries {
-				manager.deadLetter(JobError{Query: q, err: err, timestamp: time.Now()})
+				manager.deadLetter(queryJobError(q, err, 0))
 			}
 		}
 	}

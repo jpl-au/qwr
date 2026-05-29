@@ -148,17 +148,10 @@ func (m *Manager) route(c completion) {
 // dead-letter queue; retriable ones are captured in the backlog and, when
 // auto-retry is enabled, scheduled for resubmission via retryJob.
 func (m *Manager) routeFailure(failed Query, runErr error, execTime time.Duration, retryJob job) {
-	qwrErr := ClassifyError(runErr, "async_query")
-	jobErr := JobError{
-		Query:     failed,
-		err:       runErr,
-		timestamp: time.Now(),
-		duration:  execTime,
-		errType:   qwrErr,
-	}
+	jobErr := queryJobError(failed, runErr, execTime)
 
 	// Terminal failures go straight to the dead-letter queue.
-	if !qwrErr.IsRetriable() {
+	if !jobErr.Retriable() {
 		m.deadLetter(jobErr)
 		return
 	}
@@ -217,11 +210,7 @@ func (m *Manager) DiscardBatch() int {
 	}
 
 	for _, q := range dropped {
-		m.deadLetter(JobError{
-			Query:     q,
-			err:       ErrDiscarded,
-			timestamp: time.Now(),
-		})
+		m.deadLetter(queryJobError(q, ErrDiscarded, 0))
 	}
 	m.events.Emit(Event{Type: EventBatchDiscarded, DiscardedCount: len(dropped)})
 	return len(dropped)
@@ -435,11 +424,23 @@ func (m *Manager) routeAbandoned(items []workItem) {
 
 // shutdownJobError builds a dead-letter entry for a query abandoned at shutdown.
 func shutdownJobError(q Query) JobError {
+	return queryJobError(q, ErrManagerClosed, 0)
+}
+
+// queryJobError builds a single-statement JobError for a failed query, with the
+// error classified for routing (Retriable, Strategy) and inspection (Category).
+func queryJobError(q Query, runErr error, execTime time.Duration) JobError {
+	qwrErr := ClassifyError(runErr, "async_query")
 	return JobError{
-		Query:     q,
-		err:       ErrManagerClosed,
-		timestamp: time.Now(),
-		errType:   ClassifyError(ErrManagerClosed, "shutdown"),
+		JobID:      q.ID(),
+		JobType:    JobTypeQuery,
+		Statements: []Statement{{SQL: q.SQL, Args: q.Args}},
+		Err:        runErr,
+		Category:   qwrErr.Category,
+		Attempt:    q.retries,
+		timestamp:  time.Now(),
+		duration:   execTime,
+		strategy:   qwrErr.Strategy,
 	}
 }
 

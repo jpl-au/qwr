@@ -222,63 +222,52 @@ func (j ctxBatch) run(e execEnv) jobResult {
 	return jobResult{id: br.id, err: br.err, value: br}
 }
 
-// JobError represents an error that occurred during async job execution
+// Statement is one SQL statement and its arguments, as captured in a JobError.
+// A single-query failure records one statement; a batch or declarative-
+// transaction failure records one per member; a callback-transaction failure
+// records none, because qwr never sees the closure's statements.
+type Statement struct {
+	SQL  string
+	Args []any
+}
+
+// JobError is the record of a failed async job, held in the retry backlog or
+// the dead-letter queue (refactor §2.7). One record shape serves every job
+// shape: Statements carries the job's own statements, so a consumer inspects a
+// single-query, batch, or transaction failure the same way.
 type JobError struct {
-	Query       Query         // The query that failed
-	err         error         // The error that occurred
-	timestamp   time.Time     // When the error occurred
-	duration    time.Duration // How long the job took before failing
-	errType     *QWRError     // Classification of the error
-	nextRetryAt time.Time     // When to attempt next retry
+	JobID      int64         // the failed job's ID
+	JobType    JobType       // query, batch, transaction, transactionFunc
+	Statements []Statement   // the job's statements; empty for callback-tx failures
+	Err        error         // the error that occurred
+	Category   ErrorCategory // classification of Err
+	Attempt    int           // prior retries; 0 on the first failure
+
+	timestamp   time.Time     // when the failure occurred
+	duration    time.Duration // how long the job ran before failing
+	strategy    RetryStrategy // retry strategy classified for Err
+	nextRetryAt time.Time     // when the scheduler will next attempt it
 }
 
-func (je JobError) ID() int64 {
-	return je.Query.ID()
-}
-
-// String returns a string representation of the error
+// String returns a readable summary of the failure.
 func (je JobError) String() string {
-	return fmt.Sprintf("JobError{ID:%d, Error:%v, Timestamp:%v, Retries:%d}",
-		je.Query.ID(), je.err, je.timestamp.Format(time.RFC3339), je.Query.retries)
+	return fmt.Sprintf("JobError{ID:%d, Type:%v, Error:%v, Timestamp:%v, Attempt:%d}",
+		je.JobID, je.JobType, je.Err, je.timestamp.Format(time.RFC3339), je.Attempt)
 }
 
-// SQL returns the SQL statement and arguments
-func (je JobError) SQL() (string, []any) {
-	return je.Query.SQL, je.Query.Args
-}
-
-// Age returns how long ago the error occurred
+// Age returns how long ago the failure occurred.
 func (je JobError) Age() time.Duration {
 	return time.Since(je.timestamp)
 }
 
-// Err returns the underlying error that caused the failure. Use it with
-// errors.Is / errors.As to match against specific causes.
-func (je JobError) Err() error {
-	return je.err
-}
-
 // Retriable reports whether the failure was classified as retriable.
 func (je JobError) Retriable() bool {
-	return je.errType != nil && je.errType.IsRetriable()
+	return je.strategy != RetryStrategyNone
 }
 
-// Category returns the classified category of the failure, or
-// ErrorCategoryUnknown if it was not classified.
-func (je JobError) Category() ErrorCategory {
-	if je.errType == nil {
-		return ErrorCategoryUnknown
-	}
-	return je.errType.Category
-}
-
-// Strategy returns the retry strategy classified for the failure, or
-// RetryStrategyNone if it was not classified.
+// Strategy returns the retry strategy classified for the failure.
 func (je JobError) Strategy() RetryStrategy {
-	if je.errType == nil {
-		return RetryStrategyNone
-	}
-	return je.errType.Strategy
+	return je.strategy
 }
 
 // maxRetryDelay caps the exponential backoff. It stops the computed delay from
@@ -288,11 +277,11 @@ const maxRetryDelay = time.Hour
 
 // CalculateNextRetry sets the next retry time using exponential backoff with
 // jitter to prevent synchronised retry storms. The delay is baseDelay doubled
-// once per prior attempt, capped at maxRetryDelay so it cannot overflow
-// regardless of the retry count.
+// once per prior attempt (Attempt), capped at maxRetryDelay so it cannot
+// overflow regardless of the retry count.
 func (je *JobError) CalculateNextRetry(baseDelay time.Duration) {
 	delay := baseDelay
-	for range je.Query.retries {
+	for range je.Attempt {
 		// Cap before doubling so delay*2 can never overflow.
 		if delay >= maxRetryDelay/2 {
 			delay = maxRetryDelay
@@ -310,14 +299,13 @@ func (je *JobError) CalculateNextRetry(baseDelay time.Duration) {
 	je.nextRetryAt = time.Now().Add(delay)
 }
 
-// ShouldRetry determines if this error should be retried based on error type and retry count
-func (je JobError) ShouldRetry(maxRetries int) bool {
-	return je.errType != nil && je.errType.IsRetriable() && je.Query.retries < maxRetries
-}
-
-// CreateRetryQuery creates a new query for retry with incremented retry count
+// CreateRetryQuery rebuilds a single-statement query for manual resubmission via
+// RetryJob, with the attempt count advanced. Retry-backlog entries are always
+// single-statement, so the first statement is the one to replay.
 func (je JobError) CreateRetryQuery() Query {
-	retryQuery := je.Query
-	retryQuery.retries++
-	return retryQuery
+	var s Statement
+	if len(je.Statements) > 0 {
+		s = je.Statements[0]
+	}
+	return Query{SQL: s.SQL, Args: s.Args, id: je.JobID, retries: je.Attempt + 1}
 }

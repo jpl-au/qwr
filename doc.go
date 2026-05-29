@@ -128,7 +128,7 @@
 // by default, with optional per-queue persistence via DBPath.
 //
 //	if jobErr, found := manager.ErrorByID(jobID); found {
-//		log.Printf("job %d failed: %v", jobID, jobErr.Err())
+//		log.Printf("job %d failed: %v", jobID, jobErr.Err)
 //	}
 //
 // # Custom SQLite Drivers
