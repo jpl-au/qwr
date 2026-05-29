@@ -151,6 +151,100 @@ func (mb *qwrBuilder) Writer(p *profile.Profile) *qwrBuilder {
 	return mb
 }
 
+// The methods below set individual Options fields fluently, as an alternative
+// to passing an Options struct to New/NewSQL. They override whatever the struct
+// (or the defaults) provided, so the two styles can be mixed: pass a struct for
+// bulk configuration, then tweak individual fields by chaining. Open validates
+// the final set of options.
+
+// WorkerQueueDepth sets the buffer size for the serialised write queue.
+func (mb *qwrBuilder) WorkerQueueDepth(depth int) *qwrBuilder {
+	mb.options.WorkerQueueDepth = depth
+	return mb
+}
+
+// EnableReader toggles creation of the reader connection pool.
+func (mb *qwrBuilder) EnableReader(enable bool) *qwrBuilder {
+	mb.options.EnableReader = enable
+	return mb
+}
+
+// EnableWriter toggles creation of the writer connection and serialised worker.
+func (mb *qwrBuilder) EnableWriter(enable bool) *qwrBuilder {
+	mb.options.EnableWriter = enable
+	return mb
+}
+
+// BatchSize sets the number of queries the auto-batcher collects before it
+// flushes automatically.
+func (mb *qwrBuilder) BatchSize(size int) *qwrBuilder {
+	mb.options.BatchSize = size
+	return mb
+}
+
+// BatchTimeout sets the maximum time the auto-batcher waits before flushing a
+// partial batch.
+func (mb *qwrBuilder) BatchTimeout(d time.Duration) *qwrBuilder {
+	mb.options.BatchTimeout = d
+	return mb
+}
+
+// InlineInserts toggles combining identically-structured INSERTs within a batch
+// into a single multi-row INSERT.
+func (mb *qwrBuilder) InlineInserts(enable bool) *qwrBuilder {
+	mb.options.InlineInserts = enable
+	return mb
+}
+
+// UseContexts toggles using context-aware database methods by default. Setting a
+// manager-level context via Context/WithContext enables this implicitly.
+func (mb *qwrBuilder) UseContexts(enable bool) *qwrBuilder {
+	mb.options.UseContexts = enable
+	return mb
+}
+
+// StmtCacheMaxSize caps the number of prepared statements held in cache. Zero or
+// negative disables the cache.
+func (mb *qwrBuilder) StmtCacheMaxSize(size int) *qwrBuilder {
+	mb.options.StmtCacheMaxSize = size
+	return mb
+}
+
+// JobTimeout sets the deadline applied to individual query execution when a
+// context is in use.
+func (mb *qwrBuilder) JobTimeout(d time.Duration) *qwrBuilder {
+	mb.options.JobTimeout = d
+	return mb
+}
+
+// TransactionTimeout sets the deadline applied to the whole transaction
+// lifecycle when a context is in use.
+func (mb *qwrBuilder) TransactionTimeout(d time.Duration) *qwrBuilder {
+	mb.options.TransactionTimeout = d
+	return mb
+}
+
+// RetrySubmitTimeout caps how long the retry handler waits to resubmit a job to
+// the worker queue.
+func (mb *qwrBuilder) RetrySubmitTimeout(d time.Duration) *qwrBuilder {
+	mb.options.RetrySubmitTimeout = d
+	return mb
+}
+
+// QueueSubmitTimeout caps how long a context-free submission waits for queue
+// space before returning ErrQueueTimeout.
+func (mb *qwrBuilder) QueueSubmitTimeout(d time.Duration) *qwrBuilder {
+	mb.options.QueueSubmitTimeout = d
+	return mb
+}
+
+// UsePreparedStatements toggles using cached prepared statements for all queries
+// by default.
+func (mb *qwrBuilder) UsePreparedStatements(enable bool) *qwrBuilder {
+	mb.options.UsePreparedStatements = enable
+	return mb
+}
+
 // Attach registers a database to be attached on every connection. The alias
 // is the schema name used to reference the attached database in SQL queries
 // (e.g. SELECT * FROM analytics.events). The path is the database file path,
@@ -266,6 +360,10 @@ func (mb *qwrBuilder) Checkpoint(mode checkpoint.Mode) *qwrBuilder {
 // After Open() is called, all options become immutable and cannot be changed.
 // The manager must be closed and recreated to modify configuration.
 func (mb *qwrBuilder) Open() (*Manager, error) {
+	// Re-validate: the fluent setters may have changed option fields since New
+	// applied defaults, so normalise the final set before anything reads it.
+	mb.options.Validate()
+
 	// Reject Attach with NewSQL
 	if mb.isSQL && (len(mb.attachments) > 0 || len(mb.attachErrs) > 0) {
 		return nil, ErrAttachNotSupported
