@@ -26,10 +26,12 @@ type actor struct {
 	db           *sql.DB
 	queue        chan workItem
 	quit         chan struct{}
+	abandon      chan struct{}
 	workerWg     sync.WaitGroup
 	events       *EventBus
 	writeCache   *stmtCache
 	shutdownOnce sync.Once
+	abandonOnce  sync.Once
 
 	// inFlight counts jobs that have been accepted but not yet completed: those
 	// still queued plus the one executing. It is incremented just before a job is
@@ -77,6 +79,7 @@ func newActor(db *sql.DB, queueDepth int, events *EventBus, writeCache *stmtCach
 		db:                 db,
 		queue:              make(chan workItem, queueDepth),
 		quit:               make(chan struct{}),
+		abandon:            make(chan struct{}),
 		idleCh:             make(chan struct{}),
 		done:               make(chan completion, queueDepth*2),
 		events:             events,
@@ -93,17 +96,66 @@ func (a *actor) Start() {
 	a.events.Emit(Event{Type: EventWorkerStarted})
 }
 
-// Stop shuts the actor down. Closing quit rejects new submissions and tells the
-// actor to drain whatever is already buffered before exiting. Safe to call more
-// than once; only the first call takes effect.
-func (a *actor) Stop() error {
-	a.shutdownOnce.Do(func() {
-		close(a.quit)
-		a.workerWg.Wait()
-		a.events.Emit(Event{Type: EventWorkerStopped})
-	})
+// shutdownDrainTick is how often EventShutdownDraining fires while the actor's
+// queue is draining at shutdown. It only matters for drains long enough to span
+// a tick; a fast clean drain emits no draining events.
+const shutdownDrainTick = time.Second
 
-	return nil
+// drainAndStop shuts the actor down and returns the jobs that were still queued
+// but did not run. Closing quit rejects new submissions and tells the worker to
+// drain whatever is buffered before exiting. The wait for that drain is bounded
+// by drainCtx (nil waits indefinitely); when drainCtx expires, or when abort is
+// true, the worker is told to abandon the rest of the queue (a job already
+// executing always runs to completion), and the leftover items are returned for
+// the caller to route to the dead-letter queue (refactor §2.3). Safe to call
+// more than once; only the first call drives the shutdown.
+func (a *actor) drainAndStop(drainCtx context.Context, abort bool) []workItem {
+	a.shutdownOnce.Do(func() { close(a.quit) })
+
+	if abort {
+		a.abandonOnce.Do(func() { close(a.abandon) })
+	}
+
+	waited := make(chan struct{})
+	go func() {
+		a.workerWg.Wait()
+		close(waited)
+	}()
+
+	var ctxDone <-chan struct{}
+	if drainCtx != nil {
+		ctxDone = drainCtx.Done()
+	}
+
+	ticker := time.NewTicker(shutdownDrainTick)
+	defer ticker.Stop()
+
+	for draining := true; draining; {
+		select {
+		case <-waited:
+			draining = false
+		case <-ctxDone:
+			// Deadline expired: stop draining and leave the rest for routing.
+			a.abandonOnce.Do(func() { close(a.abandon) })
+			<-waited
+			draining = false
+		case <-ticker.C:
+			a.events.Emit(Event{Type: EventShutdownDraining, PendingCount: len(a.queue)})
+		}
+	}
+
+	a.events.Emit(Event{Type: EventWorkerStopped})
+
+	// Collect whatever is still buffered; these jobs never ran.
+	var remaining []workItem
+	for {
+		select {
+		case item := <-a.queue:
+			remaining = append(remaining, item)
+		default:
+			return remaining
+		}
+	}
 }
 
 // acquire records one more accepted-but-incomplete job. Call it immediately
@@ -220,15 +272,16 @@ func (a *actor) submitWait(ctx context.Context, j job, dispatch DispatchMode) (j
 		ctxDone = ctx.Done()
 	}
 
-	// The job is enqueued; processJob now owns its release. These branches just
-	// stop waiting for the result, they do not undo the in-flight accounting.
+	// The job is enqueued, so it is guaranteed to resolve: the worker either
+	// runs it (closing sink.done) or, at shutdown, the closer abandons it and
+	// resolves the sink with ErrManagerClosed. Waiting on sink.done (not quit)
+	// is what closes the sync false-failure window: a job that actually ran is
+	// never reported as ErrWorkerNotRunning just because shutdown raced it.
 	select {
 	case <-sink.done:
 		return sink.res, nil
 	case <-ctxDone:
 		return jobResult{}, ctx.Err()
-	case <-a.quit:
-		return jobResult{}, ErrWorkerNotRunning
 	}
 }
 
@@ -256,19 +309,46 @@ func (a *actor) submitHandle(ctx context.Context, j job, dispatch DispatchMode) 
 // then returns, so work submitted just before shutdown still runs.
 func (a *actor) run() {
 	for {
+		// Abandon takes priority over everything: once signalled (Abort, or an
+		// expired drain deadline), the actor stops at once and leaves queued
+		// jobs for the closer to route to the dead-letter queue. Checked first
+		// so a ready queue item cannot win the race after shutdown begins.
+		select {
+		case <-a.abandon:
+			return
+		default:
+		}
+
 		select {
 		case item := <-a.queue:
 			a.processJob(item)
-
+		case <-a.abandon:
+			return
 		case <-a.quit:
-			for {
-				select {
-				case item := <-a.queue:
-					a.processJob(item)
-				default:
-					return
-				}
-			}
+			a.drainQueue()
+			return
+		}
+	}
+}
+
+// drainQueue runs whatever is buffered after quit closes, stopping early if
+// abandon fires. Items left on the queue are routed to the dead-letter queue by
+// the closer; a clean drain (abandon never fires) runs every buffered job.
+func (a *actor) drainQueue() {
+	for {
+		select {
+		case <-a.abandon:
+			return
+		default:
+		}
+
+		select {
+		case <-a.abandon:
+			return
+		case item := <-a.queue:
+			a.processJob(item)
+		default:
+			return
 		}
 	}
 }

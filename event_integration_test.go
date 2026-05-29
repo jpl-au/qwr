@@ -232,9 +232,9 @@ func TestObserverManagerLifecycle(t *testing.T) {
 		switch et {
 		case EventManagerOpened:
 			openedIdx = i
-		case EventManagerClosing:
+		case EventShutdownStarted:
 			closingIdx = i
-		case EventManagerClosed:
+		case EventShutdownComplete:
 			closedIdx = i
 		}
 	}
@@ -243,16 +243,16 @@ func TestObserverManagerLifecycle(t *testing.T) {
 		t.Fatal("missing EventManagerOpened")
 	}
 	if closingIdx == -1 {
-		t.Fatal("missing EventManagerClosing")
+		t.Fatal("missing EventShutdownStarted")
 	}
 	if closedIdx == -1 {
-		t.Fatal("missing EventManagerClosed")
+		t.Fatal("missing EventShutdownComplete")
 	}
 	if closingIdx >= closedIdx {
-		t.Errorf("EventManagerClosing (idx=%d) should come before EventManagerClosed (idx=%d)", closingIdx, closedIdx)
+		t.Errorf("EventShutdownStarted (idx=%d) should come before EventShutdownComplete (idx=%d)", closingIdx, closedIdx)
 	}
 	if openedIdx >= closingIdx {
-		t.Errorf("EventManagerOpened (idx=%d) should come before EventManagerClosing (idx=%d)", openedIdx, closingIdx)
+		t.Errorf("EventManagerOpened (idx=%d) should come before EventShutdownStarted (idx=%d)", openedIdx, closingIdx)
 	}
 }
 

@@ -236,11 +236,43 @@ func (m *Manager) deadLetter(jobErr JobError) {
 	}
 }
 
-// Close closes all database connections and stops the worker pool.
-// Safe to call multiple times - subsequent calls return the same result.
+// Close drains the actor's queue and closes all connections. The drain is
+// bounded by the configured CloseDeadline (default 30s); jobs still queued when
+// it expires are routed to the dead-letter queue rather than run. A job already
+// executing always runs to completion. Safe to call multiple times - subsequent
+// calls return the same result. Close, CloseContext, and Abort share one
+// sync.Once: whichever is called first drives the shutdown (refactor §2.3).
 func (m *Manager) Close() error {
 	m.closeOnce.Do(func() {
-		m.closeErr = m.doClose()
+		var drainCtx context.Context
+		var cancel context.CancelFunc
+		if m.options.CloseDeadline > 0 {
+			drainCtx, cancel = context.WithTimeout(context.Background(), m.options.CloseDeadline)
+			defer cancel()
+		}
+		m.closeErr = m.doClose(drainCtx, false)
+	})
+	return m.closeErr
+}
+
+// CloseContext drains and closes like Close, but bounds the drain wait by ctx
+// instead of CloseDeadline. When ctx is cancelled, the jobs still queued route
+// to the dead-letter queue; a job already mid-statement still runs to
+// completion (ctx never interrupts a running job, only the drain wait).
+func (m *Manager) CloseContext(ctx context.Context) error {
+	m.closeOnce.Do(func() {
+		m.closeErr = m.doClose(ctx, false)
+	})
+	return m.closeErr
+}
+
+// Abort closes the manager without draining: every queued job (and every
+// pending retry) routes straight to the dead-letter queue. A job already
+// executing still runs to completion, since interrupting mid-statement risks a
+// partial write. Use it when a clean drain is not worth the wait.
+func (m *Manager) Abort() error {
+	m.closeOnce.Do(func() {
+		m.closeErr = m.doClose(nil, true)
 	})
 	return m.closeErr
 }
@@ -286,17 +318,16 @@ func (m *Manager) runCloseCheckpoint() error {
 	return res.err
 }
 
-func (m *Manager) doClose() error {
+func (m *Manager) doClose(drainCtx context.Context, abort bool) error {
 	var errs []error
 
-	m.events.Emit(Event{Type: EventManagerClosing})
+	m.events.Emit(Event{Type: EventShutdownStarted})
 
 	// Reject new external submissions and stop the retry scheduler from
 	// scheduling fresh work.
 	m.closed.Store(true)
 
-	// Final batch flush, then stop the actor: it drains its queue, runs every
-	// buffered job, and hands any failures to the router.
+	// Final batch flush so the pending buffer makes it onto the queue.
 	if m.batcher != nil {
 		if err := m.batcher.Close(); err != nil {
 			errs = append(errs, err)
@@ -304,16 +335,21 @@ func (m *Manager) doClose() error {
 	}
 
 	// Run the close-time checkpoint through the actor while it is still alive,
-	// so it is ordered after every queued write (refactor §2.6).
-	if m.actor != nil && m.checkpoint != checkpoint.None {
+	// so it is ordered after every queued write (refactor §2.6). Abort skips it:
+	// an emergency close does not wait on a checkpoint.
+	if !abort && m.actor != nil && m.checkpoint != checkpoint.None {
 		if err := m.runCloseCheckpoint(); err != nil {
 			errs = append(errs, err)
 		}
 	}
 
 	if m.actor != nil {
-		if err := m.actor.Stop(); err != nil {
-			errs = append(errs, err)
+		// Drain the queue (bounded by drainCtx, or immediately on abort). Jobs
+		// that did not run route to the dead-letter queue (refactor §2.3).
+		remaining := m.actor.drainAndStop(drainCtx, abort)
+		if len(remaining) > 0 {
+			m.routeAbandoned(remaining)
+			m.events.Emit(Event{Type: EventShutdownItemsRouted, RoutedCount: len(remaining)})
 		}
 
 		// The actor has stopped sending; close its done channel so the router
@@ -363,10 +399,48 @@ func (m *Manager) doClose() error {
 		}
 	}
 
-	m.events.Emit(Event{Type: EventManagerClosed})
+	if abort {
+		m.events.Emit(Event{Type: EventShutdownAborted})
+	} else {
+		m.events.Emit(Event{Type: EventShutdownComplete})
+	}
 	m.events.Close()
 
 	return errors.Join(errs...)
+}
+
+// routeAbandoned sends jobs that were still queued at shutdown to the
+// dead-letter queue and resolves any waiting Exec/Submit handle so it does not
+// block forever. Each abandoned job carries ErrManagerClosed: it never ran.
+// Query and batch jobs record their statements; callback transactions have no
+// statements to record (consistent with the current multi-statement DLQ
+// limitation) and surface only through their handle.
+func (m *Manager) routeAbandoned(items []workItem) {
+	for _, item := range items {
+		if item.sink != nil {
+			item.sink.res = jobResult{id: item.job.id(), err: ErrManagerClosed}
+			close(item.sink.done)
+		}
+
+		switch j := item.job.(type) {
+		case queryJob:
+			m.deadLetter(shutdownJobError(j.query()))
+		case batchOp:
+			for _, q := range j.batchQueries() {
+				m.deadLetter(shutdownJobError(q))
+			}
+		}
+	}
+}
+
+// shutdownJobError builds a dead-letter entry for a query abandoned at shutdown.
+func shutdownJobError(q Query) JobError {
+	return JobError{
+		Query:     q,
+		err:       ErrManagerClosed,
+		timestamp: time.Now(),
+		errType:   ClassifyError(ErrManagerClosed, "shutdown"),
+	}
 }
 
 // WaitForIdle blocks until no work is queued, executing, or pending in the

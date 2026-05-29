@@ -22,12 +22,24 @@ const (
 
 	// EventManagerOpened is emitted after Open() completes successfully.
 	EventManagerOpened EventType = iota
-	// EventManagerClosing is emitted at the start of Close().
-	EventManagerClosing
-	// EventManagerClosed is emitted at the end of Close(), just before
-	// the EventBus itself is closed. This is the last event emitted by
-	// a Manager; no events will follow it.
-	EventManagerClosed
+	// EventShutdownStarted is emitted at the start of the shutdown sequence
+	// (Close, CloseContext, or Abort), once new submissions are rejected.
+	EventShutdownStarted
+	// EventShutdownDraining is emitted while the actor's queue is draining,
+	// carrying the count of jobs still pending.
+	// Fields: PendingCount.
+	EventShutdownDraining
+	// EventShutdownItemsRouted is emitted when the drain deadline expires (or on
+	// Abort) and the remaining queued jobs are routed to the dead-letter queue.
+	// Fields: RoutedCount.
+	EventShutdownItemsRouted
+	// EventShutdownComplete is emitted at the end of a clean shutdown, just
+	// before the EventBus itself is closed. This is the last event emitted by a
+	// Manager that drained cleanly; no events will follow it.
+	EventShutdownComplete
+	// EventShutdownAborted is emitted at the end of an Abort(), just before the
+	// EventBus is closed. It is the last event on the Abort path.
+	EventShutdownAborted
 
 	// --- Job lifecycle (worker queue) ---
 	// Filters: JobEvents(), WriteEvents(). EventJobFailed is also in ErrorEvents().
@@ -226,8 +238,11 @@ func (t EventType) String() string {
 // match the iota declaration above.
 var eventTypeNames = [...]string{
 	EventManagerOpened:              "EventManagerOpened",
-	EventManagerClosing:             "EventManagerClosing",
-	EventManagerClosed:              "EventManagerClosed",
+	EventShutdownStarted:            "EventShutdownStarted",
+	EventShutdownDraining:           "EventShutdownDraining",
+	EventShutdownItemsRouted:        "EventShutdownItemsRouted",
+	EventShutdownComplete:           "EventShutdownComplete",
+	EventShutdownAborted:            "EventShutdownAborted",
 	EventJobQueued:                  "EventJobQueued",
 	EventJobStarted:                 "EventJobStarted",
 	EventJobCompleted:               "EventJobCompleted",
@@ -322,6 +337,13 @@ type Event struct {
 	// EvictedCount is set by EventErrorQueueOverflow: the number of oldest
 	// entries removed to bring the queue back within its max size.
 	EvictedCount int
+
+	// --- Shutdown context ---
+	// PendingCount is set by EventShutdownDraining: jobs still on the actor's
+	// queue. RoutedCount is set by EventShutdownItemsRouted: jobs routed to the
+	// dead-letter queue because the drain deadline expired or Abort was called.
+	PendingCount int
+	RoutedCount  int
 
 	// --- Retry context ---
 	// Set by: EventJobCompleted, EventJobFailed (query jobs only),

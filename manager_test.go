@@ -74,9 +74,9 @@ func TestEventsEmitted(t *testing.T) {
 		switch et {
 		case EventManagerOpened:
 			hasOpened = true
-		case EventManagerClosing:
+		case EventShutdownStarted:
 			hasClosing = true
-		case EventManagerClosed:
+		case EventShutdownComplete:
 			hasClosed = true
 		}
 	}
@@ -85,10 +85,10 @@ func TestEventsEmitted(t *testing.T) {
 		t.Error("expected EventManagerOpened to be emitted")
 	}
 	if !hasClosing {
-		t.Error("expected EventManagerClosing to be emitted")
+		t.Error("expected EventShutdownStarted to be emitted")
 	}
 	if !hasClosed {
-		t.Error("expected EventManagerClosed to be emitted")
+		t.Error("expected EventShutdownComplete to be emitted")
 	}
 }
 

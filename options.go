@@ -97,6 +97,13 @@ type Options struct {
 	// Default: 5m.
 	MaxSubmitStallDuration time.Duration
 
+	// CloseDeadline bounds how long Close() waits for the actor's queue to
+	// drain. When it expires, the jobs still queued are routed to the
+	// dead-letter queue rather than run, and Close returns. A job already
+	// executing always runs to completion. Set negative to wait indefinitely.
+	// Default: 30s.
+	CloseDeadline time.Duration
+
 	// UsePreparedStatements makes all queries use cached prepared
 	// statements by default, avoiding repeated SQL parsing. Individual
 	// queries can still override via Prepared(). Most beneficial when
@@ -154,6 +161,11 @@ func (o *Options) SetDefaults() {
 	} else if o.MaxSubmitStallDuration == 0 {
 		o.MaxSubmitStallDuration = 5 * time.Minute
 	}
+	// CloseDeadline defaults to 30s; a negative value means "wait indefinitely"
+	// and is preserved, so only the unset (zero) case is normalised.
+	if o.CloseDeadline == 0 {
+		o.CloseDeadline = 30 * time.Second
+	}
 
 	// Boolean defaults (InlineInserts, UseContexts, etc.) cannot be
 	// distinguished from explicitly-set false, so they are handled by
@@ -176,4 +188,5 @@ var DefaultOptions = Options{
 	TransactionTimeout:     30 * time.Second,
 	QueueSubmitTimeout:     10 * time.Second,
 	MaxSubmitStallDuration: 5 * time.Minute,
+	CloseDeadline:          30 * time.Second,
 }

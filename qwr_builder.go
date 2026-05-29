@@ -241,6 +241,14 @@ func (mb *qwrBuilder) MaxSubmitStallDuration(d time.Duration) *qwrBuilder {
 	return mb
 }
 
+// CloseDeadline bounds how long Close() waits for the actor's queue to drain
+// before routing the remaining jobs to the dead-letter queue. Set negative to
+// wait indefinitely.
+func (mb *qwrBuilder) CloseDeadline(d time.Duration) *qwrBuilder {
+	mb.m.options.CloseDeadline = d
+	return mb
+}
+
 // UsePreparedStatements toggles using cached prepared statements for all queries
 // by default.
 func (mb *qwrBuilder) UsePreparedStatements(enable bool) *qwrBuilder {

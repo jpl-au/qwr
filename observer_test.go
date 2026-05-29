@@ -197,9 +197,9 @@ func TestObserverPattern(t *testing.T) {
 			switch e.Type {
 			case EventManagerOpened:
 				opened = true
-			case EventManagerClosing:
+			case EventShutdownStarted:
 				closing = true
-			case EventManagerClosed:
+			case EventShutdownComplete:
 				closed = true
 			}
 		}
@@ -220,10 +220,10 @@ func TestObserverPattern(t *testing.T) {
 			t.Error("EventManagerOpened not received")
 		}
 		if !closing {
-			t.Error("EventManagerClosing not received")
+			t.Error("EventShutdownStarted not received")
 		}
 		if !closed {
-			t.Error("EventManagerClosed not received")
+			t.Error("EventShutdownComplete not received")
 		}
 		mu.Unlock()
 	})

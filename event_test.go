@@ -24,7 +24,7 @@ func TestEventBusSubscribeEmit(t *testing.T) {
 	})
 
 	eb.Emit(Event{Type: EventManagerOpened})
-	eb.Emit(Event{Type: EventManagerClosed})
+	eb.Emit(Event{Type: EventShutdownComplete})
 
 	if len(received) != 2 {
 		t.Fatalf("expected 2 events, got %d", len(received))
@@ -32,8 +32,8 @@ func TestEventBusSubscribeEmit(t *testing.T) {
 	if received[0].Type != EventManagerOpened {
 		t.Errorf("expected EventManagerOpened, got %v", received[0].Type)
 	}
-	if received[1].Type != EventManagerClosed {
-		t.Errorf("expected EventManagerClosed, got %v", received[1].Type)
+	if received[1].Type != EventShutdownComplete {
+		t.Errorf("expected EventShutdownComplete, got %v", received[1].Type)
 	}
 }
 
