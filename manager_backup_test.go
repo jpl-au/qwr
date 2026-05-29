@@ -1,6 +1,7 @@
 package qwr
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -63,7 +64,7 @@ func TestBackup(t *testing.T) {
 			}
 
 			// Create backup
-			err = mgr.Backup(dest, tt.method)
+			err = mgr.Backup(dest, tt.method).Write()
 			if err != nil {
 				t.Fatalf("backup failed: %v", err)
 			}
@@ -105,6 +106,49 @@ func TestBackup(t *testing.T) {
 				t.Errorf("backup has %d rows, want 100", count)
 			}
 		})
+	}
+}
+
+// TestBackupAsync verifies a queued backup runs through the actor and produces
+// a valid file. WaitForIdle blocks until the actor's backup job completes.
+func TestBackupAsync(t *testing.T) {
+	tmpDir := t.TempDir()
+	src := filepath.Join(tmpDir, "source.db")
+	dest := filepath.Join(tmpDir, "backup.db")
+
+	mgr, err := New(src).Open()
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	if _, err := mgr.Query("CREATE TABLE t (id INTEGER PRIMARY KEY)").Execute(); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+	for range 10 {
+		if _, err := mgr.Query("INSERT INTO t DEFAULT VALUES").Execute(); err != nil {
+			t.Fatalf("insert: %v", err)
+		}
+	}
+
+	id, err := mgr.Backup(dest, backup.Vacuum).Async()
+	if err != nil {
+		t.Fatalf("async backup submit: %v", err)
+	}
+	if id == 0 {
+		t.Error("expected a non-zero job id")
+	}
+
+	if err := mgr.WaitForIdle(context.Background()); err != nil {
+		t.Fatalf("wait for idle: %v", err)
+	}
+	mgr.Close()
+
+	info, err := os.Stat(dest)
+	if err != nil {
+		t.Fatalf("backup file not found: %v", err)
+	}
+	if info.Size() == 0 {
+		t.Fatal("backup file is empty")
 	}
 }
 
@@ -179,7 +223,7 @@ func TestBackupDestinationExists(t *testing.T) {
 	}
 
 	// Backup should fail
-	err = mgr.Backup(dest, backup.Default)
+	err = mgr.Backup(dest, backup.Default).Write()
 	if err == nil {
 		t.Error("expected error when backup destination exists, got nil")
 	}

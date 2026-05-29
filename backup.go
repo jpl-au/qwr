@@ -16,39 +16,110 @@ type backuper interface {
 	NewBackup(string) (*sqlite.Backup, error)
 }
 
-// Backup creates a backup of the database to the specified destination path.
+// backupOp is the fluent builder for a database backup (refactor §2.6).
+//
+//	err     := db.Backup(dest, backup.API).Write()  // direct, blocks
+//	id, err := db.Backup(dest, backup.API).Async()  // queued, fire-and-forget
+//	err     := db.Backup(dest, backup.Vacuum).WithContext(ctx).Write()
 //
 // Available methods:
-//   - backup.Default: Uses backup API if available, falls back to Vacuum
-//   - backup.API: Uses SQLite's online backup API (less locking)
-//   - backup.Vacuum: Uses VACUUM INTO (creates optimized copy)
+//   - backup.Default: backup API if available, falling back to VACUUM INTO
+//   - backup.API: SQLite's online backup API (less locking)
+//   - backup.Vacuum: VACUUM INTO (creates an optimised copy)
 //
 // The destination file must not already exist.
-func (m *Manager) Backup(dest string, method backup.Method) error {
-	if err := m.validateDest(dest); err != nil {
+type backupOp struct {
+	manager *Manager
+	dest    string
+	method  backup.Method
+	ctx     context.Context
+}
+
+// Backup builds a backup of the database to the destination path. Run it with a
+// terminal verb: Write (direct) or Async (queued through the actor).
+func (m *Manager) Backup(dest string, method backup.Method) *backupOp {
+	return &backupOp{manager: m, dest: dest, method: method}
+}
+
+// WithContext supplies a per-call context. On cancellation the API backup's
+// Step loop stops between steps and VACUUM INTO is interrupted; the partial
+// destination file is left for the caller to clean up (refactor §2.6).
+func (b *backupOp) WithContext(ctx context.Context) *backupOp {
+	b.ctx = ctx
+	return b
+}
+
+// Write runs the backup directly, blocking until it completes. For backup.API
+// it prefers a reader-pool connection (falling back to the writer); for
+// backup.Vacuum it uses the writer pool, which VACUUM INTO requires.
+func (b *backupOp) Write() error {
+	m := b.manager
+	if err := m.validateDest(b.dest); err != nil {
 		return err
 	}
 
-	db := m.backupDB()
-	if db == nil {
+	apiDB := m.backupDB()
+	if apiDB == nil {
 		return ErrWriterDisabled
 	}
+	vacuumDB := m.writer
+	if vacuumDB == nil {
+		vacuumDB = apiDB
+	}
 
-	switch method {
+	return b.dispatch(b.effectiveCtx(), apiDB, vacuumDB)
+}
+
+// Async queues the backup through the actor and returns its job ID. It runs on
+// the writer-pool connection the actor holds; for backup.API this trades the
+// reader-pool optimisation for ordering against other writes (refactor §2.6).
+func (b *backupOp) Async() (int64, error) {
+	m := b.manager
+	if m.writer == nil || m.actor == nil {
+		return 0, ErrWriterDisabled
+	}
+	if err := m.validateDest(b.dest); err != nil {
+		return 0, err
+	}
+
+	ctx := b.effectiveCtx()
+	j := &opJob{
+		jobID:  nextJobID(),
+		events: m.events,
+		exec: func(e execEnv) error {
+			return b.dispatch(ctx, e.db, e.db)
+		},
+	}
+	return m.actor.submit(ctx, j, DispatchAsync)
+}
+
+// dispatch runs the configured method, using apiDB for the online backup API
+// and vacuumDB for VACUUM INTO.
+func (b *backupOp) dispatch(ctx context.Context, apiDB, vacuumDB *sql.DB) error {
+	switch b.method {
 	case backup.API:
-		return m.backupAPI(dest, db)
+		return b.manager.backupAPI(ctx, b.dest, apiDB)
 	case backup.Vacuum:
-		return m.backupVacuum(dest, db)
+		return b.manager.backupVacuum(ctx, b.dest, vacuumDB)
 	case backup.Default:
-		err := m.backupAPI(dest, db)
+		err := b.manager.backupAPI(ctx, b.dest, apiDB)
 		if err == ErrBackupDriverUnsupported {
-			m.events.Emit(Event{Type: EventBackupFallback, BackupDest: dest})
-			return m.backupVacuum(dest, db)
+			b.manager.events.Emit(Event{Type: EventBackupFallback, BackupDest: b.dest})
+			return b.manager.backupVacuum(ctx, b.dest, vacuumDB)
 		}
 		return err
 	default:
-		return fmt.Errorf("%w: %d", ErrBackupInvalidMethod, method)
+		return fmt.Errorf("%w: %d", ErrBackupInvalidMethod, b.method)
 	}
+}
+
+// effectiveCtx resolves the backup context: the per-call ctx if set, otherwise
+// the manager-level default, otherwise nil.
+func (b *backupOp) effectiveCtx() context.Context {
+	if b.ctx != nil {
+		return b.ctx
+	}
+	return b.manager.ctx
 }
 
 // validateDest checks if the backup destination is valid.
@@ -61,8 +132,8 @@ func (m *Manager) validateDest(dest string) error {
 	return nil
 }
 
-// backupDB returns the database connection to use for backup.
-// Prefers reader (less contention), falls back to writer.
+// backupDB returns the database connection to use for an API backup.
+// Prefers the reader (less contention), falls back to the writer.
 func (m *Manager) backupDB() *sql.DB {
 	if reader, _ := m.readerPool(); reader != nil {
 		return reader
@@ -70,11 +141,16 @@ func (m *Manager) backupDB() *sql.DB {
 	return m.writer
 }
 
-// backupAPI performs backup using SQLite's online backup API.
-func (m *Manager) backupAPI(dest string, db *sql.DB) error {
+// backupAPI performs a backup using SQLite's online backup API. The Step loop
+// checks ctx between steps so a cancelled backup stops promptly.
+func (m *Manager) backupAPI(ctx context.Context, dest string, db *sql.DB) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
 	m.events.Emit(Event{Type: EventBackupStarted, BackupMethod: "api", BackupDest: dest})
 
-	conn, err := db.Conn(context.Background())
+	conn, err := db.Conn(ctx)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrBackupConnection, err)
 	}
@@ -92,6 +168,10 @@ func (m *Manager) backupAPI(dest string, db *sql.DB) error {
 		}
 
 		for more := true; more; {
+			if err := ctx.Err(); err != nil {
+				bck.Finish()
+				return err
+			}
 			more, err = bck.Step(-1)
 			if err != nil {
 				bck.Finish()
@@ -113,15 +193,19 @@ func (m *Manager) backupAPI(dest string, db *sql.DB) error {
 	return nil
 }
 
-// backupVacuum performs backup using SQLite's VACUUM INTO command.
-func (m *Manager) backupVacuum(dest string, db *sql.DB) error {
+// backupVacuum performs a backup using SQLite's VACUUM INTO command.
+func (m *Manager) backupVacuum(ctx context.Context, dest string, db *sql.DB) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
 	m.events.Emit(Event{Type: EventBackupStarted, BackupMethod: "vacuum", BackupDest: dest})
 
 	// SQLite has no parameter binding for VACUUM INTO, so escape single quotes
 	// by doubling them to stop a quote in the path breaking out of the string
 	// literal.
 	escaped := strings.ReplaceAll(dest, "'", "''")
-	_, err := db.Exec(fmt.Sprintf("VACUUM INTO '%s'", escaped))
+	_, err := db.ExecContext(ctx, fmt.Sprintf("VACUUM INTO '%s'", escaped))
 	if err != nil {
 		m.events.Emit(Event{Type: EventBackupFailed, BackupMethod: "vacuum", BackupDest: dest, Err: err})
 		return fmt.Errorf("%w: %v", ErrBackupFailed, err)

@@ -49,7 +49,7 @@ func TestBackupVacuumQuoteInPath(t *testing.T) {
 	}
 
 	dest := filepath.Join(t.TempDir(), "we'ird.db")
-	if err := mgr.Backup(dest, backup.Vacuum); err != nil {
+	if err := mgr.Backup(dest, backup.Vacuum).Write(); err != nil {
 		t.Fatalf("backup to a quoted path failed (quote not escaped?): %v", err)
 	}
 	if _, err := os.Stat(dest); err != nil {

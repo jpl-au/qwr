@@ -184,7 +184,7 @@ func TestObserverBackupEvents(t *testing.T) {
 	setupTable(t, mgr)
 
 	destPath := filepath.Join(tmpDir, "backup.db")
-	if err := mgr.Backup(destPath, backup.Default); err != nil {
+	if err := mgr.Backup(destPath, backup.Default).Write(); err != nil {
 		t.Fatalf("backup failed: %v", err)
 	}
 
