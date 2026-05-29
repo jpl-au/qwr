@@ -1,5 +1,25 @@
 package qwr
 
+import "time"
+
+// OpResult is the outcome of a one-shot writer operation (backup, vacuum,
+// checkpoint) observed through a Submit handle: how long it ran and whether it
+// failed.
+type OpResult struct {
+	err      error
+	id       int64
+	duration time.Duration
+}
+
+// ID returns the job ID of the operation.
+func (r *OpResult) ID() int64 { return r.id }
+
+// Error returns any error the operation produced.
+func (r *OpResult) Error() error { return r.err }
+
+// Duration returns how long the operation took.
+func (r *OpResult) Duration() time.Duration { return r.duration }
+
 // operation marks a job that runs a one-shot writer operation (maintenance,
 // backup, attach, secure delete) through the actor for ordering. Such a job
 // emits its own event family, so the actor skips the generic EventJob*
@@ -30,6 +50,8 @@ func (o *opJob) jobType() JobType { return JobTypeQuery }
 func (o *opJob) isOperation() {}
 
 func (o *opJob) run(e execEnv) jobResult {
+	start := time.Now()
+
 	if o.started != nil {
 		o.events.Emit(*o.started)
 	}
@@ -46,5 +68,9 @@ func (o *opJob) run(e execEnv) jobResult {
 		o.events.Emit(*o.completed)
 	}
 
-	return jobResult{id: o.jobID, err: err}
+	return jobResult{
+		id:    o.jobID,
+		err:   err,
+		value: &OpResult{id: o.jobID, err: err, duration: time.Since(start)},
+	}
 }

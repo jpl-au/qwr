@@ -119,6 +119,27 @@ func (t *Transaction) Exec() (*TransactionResult, error) {
 	return tr, tr.err
 }
 
+// Submit queues the transaction and returns a handle to observe its outcome
+// (refactor §2.2). It is dispatched async; the handle resolves with the
+// transaction's result or error.
+func (t *Transaction) Submit() *AsyncResult[*TransactionResult] {
+	if t.manager.writer == nil || t.manager.actor == nil {
+		return newAsyncResult[*TransactionResult](resolvedResult(jobResult{err: ErrWriterDisabled}))
+	}
+
+	ctx := t.effectiveCtx()
+
+	var j job
+	if ctx != nil {
+		j = ctxTx{tx: t, ctx: ctx}
+	} else {
+		j = bareTx{tx: t}
+	}
+
+	sink := t.manager.actor.submitHandle(ctx, j, DispatchAsync)
+	return newAsyncResult[*TransactionResult](sink)
+}
+
 // effectiveCtx resolves the context for this transaction: the per-call ctx if
 // set, otherwise the manager-level default, otherwise nil (the bare path).
 func (t *Transaction) effectiveCtx() context.Context {

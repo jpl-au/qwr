@@ -198,19 +198,19 @@ func (bc *BatchCollector) Close() error {
 		return ErrWorkerNotRunning
 	}
 
-	resultChan := make(chan jobResult, 1)
+	sink := newPendingResult()
 	item := workItem{
-		job:        bareBatch{batch: batchJob},
-		dispatch:   DispatchAsync,
-		queuedAt:   time.Now(),
-		resultChan: resultChan,
+		job:      bareBatch{batch: batchJob},
+		dispatch: DispatchAsync,
+		queuedAt: time.Now(),
+		sink:     sink,
 	}
 
 	bc.actor.acquire()
 	select {
 	case bc.actor.queue <- item:
 		bc.events.Emit(Event{Type: EventJobQueued, JobID: batchJob.id, JobType: JobTypeBatch})
-		<-resultChan // Wait for completion during close
+		<-sink.done // Wait for completion during close
 		return nil
 	default:
 		bc.actor.release()

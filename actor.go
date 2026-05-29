@@ -63,10 +63,12 @@ type completion struct {
 // actor needs (submit time, optional result channel for blocking callers, and
 // the dispatch mode that decides how a failure is routed).
 type workItem struct {
-	job        job
-	dispatch   DispatchMode
-	queuedAt   time.Time
-	resultChan chan jobResult
+	job      job
+	dispatch DispatchMode
+	queuedAt time.Time
+	// sink receives the result for callers that observe it (Exec via
+	// submitWait, Submit via the AsyncResult handle). nil for fire-and-forget.
+	sink *pendingResult
 }
 
 // newActor creates an actor bound to the writer pool and its statement cache.
@@ -203,8 +205,8 @@ func (a *actor) submit(ctx context.Context, j job, dispatch DispatchMode) (int64
 // returned error is the submit-step or wait error only; the job's own execution
 // error travels in the jobResult and is surfaced by the caller.
 func (a *actor) submitWait(ctx context.Context, j job, dispatch DispatchMode) (jobResult, error) {
-	resultChan := make(chan jobResult, 1)
-	item := workItem{job: j, dispatch: dispatch, queuedAt: time.Now(), resultChan: resultChan}
+	sink := newPendingResult()
+	item := workItem{job: j, dispatch: dispatch, queuedAt: time.Now(), sink: sink}
 
 	if err := a.enqueue(ctx, item); err != nil {
 		return jobResult{}, err
@@ -221,13 +223,31 @@ func (a *actor) submitWait(ctx context.Context, j job, dispatch DispatchMode) (j
 	// The job is enqueued; processJob now owns its release. These branches just
 	// stop waiting for the result, they do not undo the in-flight accounting.
 	select {
-	case result := <-resultChan:
-		return result, nil
+	case <-sink.done:
+		return sink.res, nil
 	case <-ctxDone:
 		return jobResult{}, ctx.Err()
 	case <-a.quit:
 		return jobResult{}, ErrWorkerNotRunning
 	}
+}
+
+// submitHandle queues a job and returns a sink that resolves when the job
+// completes, without blocking (the Submit path). On a submit-step failure the
+// sink is returned already resolved with that error, so the caller's handle
+// surfaces it from Wait. The job is dispatched async, so a failure also routes
+// to retry/DLQ exactly as Async would (refactor §2.2).
+func (a *actor) submitHandle(ctx context.Context, j job, dispatch DispatchMode) *pendingResult {
+	sink := newPendingResult()
+	item := workItem{job: j, dispatch: dispatch, queuedAt: time.Now(), sink: sink}
+
+	if err := a.enqueue(ctx, item); err != nil {
+		return resolvedResult(jobResult{id: j.id(), err: err})
+	}
+	if _, op := j.(operation); !op {
+		a.events.Emit(Event{Type: EventJobQueued, JobID: j.id(), JobType: j.jobType()})
+	}
+	return sink
 }
 
 // run pulls jobs off the queue until shutdown. Quit is the sole stop signal: a
@@ -310,10 +330,10 @@ func (a *actor) processJob(item workItem) {
 		})
 	}
 
-	// Deliver result if someone is waiting.
-	if item.resultChan != nil {
-		item.resultChan <- result
-		close(item.resultChan)
+	// Deliver result to a waiting Exec / Submit handle.
+	if item.sink != nil {
+		item.sink.res = result
+		close(item.sink.done)
 	}
 
 	// Hand async failures to the router for classification and retry/DLQ

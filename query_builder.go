@@ -224,6 +224,36 @@ func (qb *QueryBuilder) Execute() (*QueryResult, error) {
 	return qr, qr.err
 }
 
+// Submit queues the query and returns a handle to observe its outcome
+// (refactor §2.2). The query is dispatched async, so a failure also lands in
+// the error queue and is eligible for retry; the handle is a read-only overlay
+// on top of that routing. Async stays the lean fire-and-forget verb; Submit is
+// the opt-in observed one, paying for a handle only where a caller wants it.
+func (qb *QueryBuilder) Submit() *AsyncResult[*QueryResult] {
+	if err := qb.validate(); err != nil {
+		ReleaseQueryBuilder(qb)
+		return newAsyncResult[*QueryResult](resolvedResult(jobResult{err: err}))
+	}
+	if qb.manager.writer == nil || qb.manager.actor == nil {
+		ReleaseQueryBuilder(qb)
+		return newAsyncResult[*QueryResult](resolvedResult(jobResult{err: ErrWriterDisabled}))
+	}
+	if !qb.manager.actor.running() {
+		ReleaseQueryBuilder(qb)
+		return newAsyncResult[*QueryResult](resolvedResult(jobResult{err: ErrWorkerNotRunning}))
+	}
+
+	qb.GenID()
+	qb.query.async = true
+
+	ctx := qb.effectiveCtx()
+	j := qb.queryJob(ctx)
+	sink := qb.manager.actor.submitHandle(ctx, j, DispatchAsync)
+
+	ReleaseQueryBuilder(qb)
+	return newAsyncResult[*QueryResult](sink)
+}
+
 // effectiveCtx resolves the context for this query: nil when contexts are off,
 // otherwise the per-call ctx if set, otherwise the manager-level default. A
 // non-nil result selects the ctx-aware job variant (refactor §2.1).

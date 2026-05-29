@@ -1,0 +1,82 @@
+package qwr
+
+import (
+	"testing"
+
+	"github.com/jpl-au/qwr/backup"
+)
+
+// TestSubmitQuerySuccess verifies the Submit handle resolves with the query's
+// result and that Done is closed once it has.
+func TestSubmitQuerySuccess(t *testing.T) {
+	mgr := newTestMgr(t, DefaultOptions)
+	defer mgr.Close()
+	setupTable(t, mgr)
+
+	h := mgr.Query("INSERT INTO users (name) VALUES (?)", "alice").Submit()
+
+	res, err := h.Wait()
+	if err != nil {
+		t.Fatalf("submit query failed: %v", err)
+	}
+	if res == nil {
+		t.Fatal("expected a non-nil QueryResult")
+	}
+
+	select {
+	case <-h.Done():
+	default:
+		t.Error("Done() should be closed after Wait() returns")
+	}
+}
+
+// TestSubmitQueryFailureSurfacesTwice verifies a failed Submit job surfaces in
+// both places §2.2 promises: the handle's Wait, and the dead-letter queue (the
+// universal backstop), since Submit does not change failure routing.
+func TestSubmitQueryFailureSurfacesTwice(t *testing.T) {
+	mgr, err := New(testDSN(t)).
+		ErrorQueue(QueueConfig{MaxSize: 100}).
+		Open()
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer mgr.Close()
+	setupTable(t, mgr)
+
+	// Seed id 1, then submit a duplicate primary key: a terminal constraint
+	// failure that routes to the dead-letter queue.
+	if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", 1, "alice").Execute(); err != nil {
+		t.Fatalf("seed insert: %v", err)
+	}
+
+	h := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", 1, "dup").Submit()
+
+	_, err = h.Wait()
+	if err == nil {
+		t.Fatal("expected the duplicate insert to fail via the handle")
+	}
+
+	// The same failure is the backstop in the dead-letter queue.
+	if !eventually(func() bool { return len(mgr.Errors()) == 1 }) {
+		t.Errorf("failed Submit job did not reach the dead-letter queue (got %d)", len(mgr.Errors()))
+	}
+}
+
+// TestSubmitBackup verifies the Submit handle works for a one-shot operation,
+// resolving with an OpResult.
+func TestSubmitBackup(t *testing.T) {
+	mgr := newTestMgr(t, DefaultOptions)
+	defer mgr.Close()
+	setupTable(t, mgr)
+
+	dest := t.TempDir() + "/backup.db"
+	h := mgr.Backup(dest, backup.Vacuum).Submit()
+
+	res, err := h.Wait()
+	if err != nil {
+		t.Fatalf("submit backup failed: %v", err)
+	}
+	if res == nil {
+		t.Fatal("expected a non-nil OpResult")
+	}
+}

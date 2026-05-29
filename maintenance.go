@@ -141,6 +141,20 @@ func (op *maintenanceOp) Async() (int64, error) {
 	return op.manager.actor.submit(ctx, op.job(ctx), DispatchAsync)
 }
 
+// Submit queues the operation and returns a handle to observe its outcome
+// (refactor §2.2).
+func (op *maintenanceOp) Submit() *AsyncResult[*OpResult] {
+	if err := op.precheck(); err != nil {
+		return newAsyncResult[*OpResult](resolvedResult(jobResult{err: err}))
+	}
+	if op.noop {
+		return newAsyncResult[*OpResult](resolvedResult(jobResult{value: &OpResult{}}))
+	}
+	ctx := op.effectiveCtx()
+	sink := op.manager.actor.submitHandle(ctx, op.job(ctx), DispatchAsync)
+	return newAsyncResult[*OpResult](sink)
+}
+
 // precheck validates build-time state and the manager's readiness.
 func (op *maintenanceOp) precheck() error {
 	if op.buildErr != nil {

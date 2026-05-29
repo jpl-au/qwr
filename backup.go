@@ -83,14 +83,35 @@ func (b *backupOp) Async() (int64, error) {
 	}
 
 	ctx := b.effectiveCtx()
-	j := &opJob{
+	return m.actor.submit(ctx, b.job(ctx), DispatchAsync)
+}
+
+// Submit queues the backup through the actor and returns a handle to observe
+// its outcome (refactor §2.2). Like Async it runs on the writer connection.
+func (b *backupOp) Submit() *AsyncResult[*OpResult] {
+	m := b.manager
+	if m.writer == nil || m.actor == nil {
+		return newAsyncResult[*OpResult](resolvedResult(jobResult{err: ErrWriterDisabled}))
+	}
+	if err := m.validateDest(b.dest); err != nil {
+		return newAsyncResult[*OpResult](resolvedResult(jobResult{err: err}))
+	}
+
+	ctx := b.effectiveCtx()
+	sink := m.actor.submitHandle(ctx, b.job(ctx), DispatchAsync)
+	return newAsyncResult[*OpResult](sink)
+}
+
+// job builds the actor op job for the queued backup paths. It runs on the
+// writer connection the actor holds (e.db for both API and VACUUM INTO).
+func (b *backupOp) job(ctx context.Context) *opJob {
+	return &opJob{
 		jobID:  nextJobID(),
-		events: m.events,
+		events: b.manager.events,
 		exec: func(e execEnv) error {
 			return b.dispatch(ctx, e.db, e.db)
 		},
 	}
-	return m.actor.submit(ctx, j, DispatchAsync)
 }
 
 // dispatch runs the configured method, using apiDB for the online backup API
