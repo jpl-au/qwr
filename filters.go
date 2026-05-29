@@ -18,14 +18,14 @@ func JobEvents() EventFilter {
 // retry exhaustion events.
 //
 // Matches: EventJobFailed, EventDirectWriteFailed, EventReaderQueryFailed,
-// EventRetrySubmitFailed, EventErrorStored, EventErrorPersisted,
-// EventErrorQueueOverflow, EventRetryExhausted.
+// EventReaderTransactionFailed, EventRetrySubmitFailed, EventErrorStored,
+// EventErrorPersisted, EventErrorQueueOverflow, EventRetryExhausted.
 func ErrorEvents() EventFilter {
 	return func(t EventType) bool {
 		switch t {
 		case EventJobFailed, EventDirectWriteFailed, EventReaderQueryFailed,
-			EventRetrySubmitFailed, EventErrorStored, EventErrorPersisted,
-			EventErrorQueueOverflow, EventRetryExhausted:
+			EventReaderTransactionFailed, EventRetrySubmitFailed, EventErrorStored,
+			EventErrorPersisted, EventErrorQueueOverflow, EventRetryExhausted:
 			return true
 		}
 		return false
@@ -33,11 +33,13 @@ func ErrorEvents() EventFilter {
 }
 
 // ReadEvents returns a filter matching reader-side events:
-// EventReaderQueryCompleted, EventReaderQueryFailed.
+// EventReaderQueryCompleted, EventReaderQueryFailed,
+// EventReaderTransactionCompleted, EventReaderTransactionFailed.
 func ReadEvents() EventFilter {
 	return func(t EventType) bool {
 		switch t {
-		case EventReaderQueryCompleted, EventReaderQueryFailed:
+		case EventReaderQueryCompleted, EventReaderQueryFailed,
+			EventReaderTransactionCompleted, EventReaderTransactionFailed:
 			return true
 		}
 		return false

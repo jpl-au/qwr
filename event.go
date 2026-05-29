@@ -190,11 +190,19 @@ const (
 
 	// EventReaderQueryCompleted is emitted after a synchronous Read(), ReadRow(),
 	// or ReadClose() succeeds.
-	// Fields: ExecTime. Query reads also set SQL.
+	// Fields: SQL, ExecTime.
 	EventReaderQueryCompleted
 	// EventReaderQueryFailed is emitted when a reader operation fails.
-	// Fields: ExecTime, Err. Query reads also set SQL.
+	// Fields: SQL, ExecTime, Err, ErrCategory.
 	EventReaderQueryFailed
+	// EventReaderTransactionCompleted is emitted after a ReadTransaction
+	// callback returns successfully.
+	// Fields: ExecTime. (No SQL: a transaction has no single statement.)
+	EventReaderTransactionCompleted
+	// EventReaderTransactionFailed is emitted when a ReadTransaction callback
+	// returns an error (or the connection cannot be acquired).
+	// Fields: ExecTime, Err, ErrCategory.
+	EventReaderTransactionFailed
 
 	// EventRetrySubmitFailed is emitted when a background retry cannot be
 	// placed on the worker queue.
@@ -214,48 +222,50 @@ func (t EventType) String() string {
 // eventTypeNames maps each EventType to its constant name. The order must
 // match the iota declaration above.
 var eventTypeNames = [...]string{
-	EventManagerOpened:        "EventManagerOpened",
-	EventManagerClosing:       "EventManagerClosing",
-	EventManagerClosed:        "EventManagerClosed",
-	EventJobQueued:            "EventJobQueued",
-	EventJobStarted:           "EventJobStarted",
-	EventJobCompleted:         "EventJobCompleted",
-	EventJobFailed:            "EventJobFailed",
-	EventDirectWriteCompleted: "EventDirectWriteCompleted",
-	EventDirectWriteFailed:    "EventDirectWriteFailed",
-	EventBatchQueryAdded:      "EventBatchQueryAdded",
-	EventBatchFlushed:         "EventBatchFlushed",
-	EventBatchInlineOptimised: "EventBatchInlineOptimised",
-	EventBatchSubmitted:       "EventBatchSubmitted",
-	EventBatchSubmitFailed:    "EventBatchSubmitFailed",
-	EventErrorStored:          "EventErrorStored",
-	EventErrorRemoved:         "EventErrorRemoved",
-	EventErrorQueueCleared:    "EventErrorQueueCleared",
-	EventErrorQueueOverflow:   "EventErrorQueueOverflow",
-	EventErrorPersisted:       "EventErrorPersisted",
-	EventErrorPersistFailed:   "EventErrorPersistFailed",
-	EventRetryScheduled:       "EventRetryScheduled",
-	EventRetryStarted:         "EventRetryStarted",
-	EventRetryExhausted:       "EventRetryExhausted",
-	EventCacheHit:             "EventCacheHit",
-	EventCacheMiss:            "EventCacheMiss",
-	EventCacheEvicted:         "EventCacheEvicted",
-	EventCachePrepError:       "EventCachePrepError",
-	EventBackupStarted:        "EventBackupStarted",
-	EventBackupCompleted:      "EventBackupCompleted",
-	EventBackupFailed:         "EventBackupFailed",
-	EventBackupFallback:       "EventBackupFallback",
-	EventVacuumStarted:        "EventVacuumStarted",
-	EventVacuumCompleted:      "EventVacuumCompleted",
-	EventVacuumFailed:         "EventVacuumFailed",
-	EventCheckpointStarted:    "EventCheckpointStarted",
-	EventCheckpointCompleted:  "EventCheckpointCompleted",
-	EventCheckpointFailed:     "EventCheckpointFailed",
-	EventWorkerStarted:        "EventWorkerStarted",
-	EventWorkerStopped:        "EventWorkerStopped",
-	EventReaderQueryCompleted: "EventReaderQueryCompleted",
-	EventReaderQueryFailed:    "EventReaderQueryFailed",
-	EventRetrySubmitFailed:    "EventRetrySubmitFailed",
+	EventManagerOpened:              "EventManagerOpened",
+	EventManagerClosing:             "EventManagerClosing",
+	EventManagerClosed:              "EventManagerClosed",
+	EventJobQueued:                  "EventJobQueued",
+	EventJobStarted:                 "EventJobStarted",
+	EventJobCompleted:               "EventJobCompleted",
+	EventJobFailed:                  "EventJobFailed",
+	EventDirectWriteCompleted:       "EventDirectWriteCompleted",
+	EventDirectWriteFailed:          "EventDirectWriteFailed",
+	EventBatchQueryAdded:            "EventBatchQueryAdded",
+	EventBatchFlushed:               "EventBatchFlushed",
+	EventBatchInlineOptimised:       "EventBatchInlineOptimised",
+	EventBatchSubmitted:             "EventBatchSubmitted",
+	EventBatchSubmitFailed:          "EventBatchSubmitFailed",
+	EventErrorStored:                "EventErrorStored",
+	EventErrorRemoved:               "EventErrorRemoved",
+	EventErrorQueueCleared:          "EventErrorQueueCleared",
+	EventErrorQueueOverflow:         "EventErrorQueueOverflow",
+	EventErrorPersisted:             "EventErrorPersisted",
+	EventErrorPersistFailed:         "EventErrorPersistFailed",
+	EventRetryScheduled:             "EventRetryScheduled",
+	EventRetryStarted:               "EventRetryStarted",
+	EventRetryExhausted:             "EventRetryExhausted",
+	EventCacheHit:                   "EventCacheHit",
+	EventCacheMiss:                  "EventCacheMiss",
+	EventCacheEvicted:               "EventCacheEvicted",
+	EventCachePrepError:             "EventCachePrepError",
+	EventBackupStarted:              "EventBackupStarted",
+	EventBackupCompleted:            "EventBackupCompleted",
+	EventBackupFailed:               "EventBackupFailed",
+	EventBackupFallback:             "EventBackupFallback",
+	EventVacuumStarted:              "EventVacuumStarted",
+	EventVacuumCompleted:            "EventVacuumCompleted",
+	EventVacuumFailed:               "EventVacuumFailed",
+	EventCheckpointStarted:          "EventCheckpointStarted",
+	EventCheckpointCompleted:        "EventCheckpointCompleted",
+	EventCheckpointFailed:           "EventCheckpointFailed",
+	EventWorkerStarted:              "EventWorkerStarted",
+	EventWorkerStopped:              "EventWorkerStopped",
+	EventReaderQueryCompleted:       "EventReaderQueryCompleted",
+	EventReaderQueryFailed:          "EventReaderQueryFailed",
+	EventReaderTransactionCompleted: "EventReaderTransactionCompleted",
+	EventReaderTransactionFailed:    "EventReaderTransactionFailed",
+	EventRetrySubmitFailed:          "EventRetrySubmitFailed",
 }
 
 // Event carries data for a single occurrence in the qwr system.
@@ -299,6 +309,12 @@ type Event struct {
 	// --- Error context ---
 	// Err is set by all "Failed" and error-related events.
 	Err error
+	// ErrCategory is the classified category of Err (lock, constraint, schema,
+	// connection, ...). Set alongside Err by EventJobFailed and the reader
+	// failure events so consumers can build error dashboards without
+	// re-classifying. Zero-valued (ErrorCategoryConnection) when Err is nil;
+	// always read Err first.
+	ErrCategory ErrorCategory
 	// EvictedCount is set by EventErrorQueueOverflow: the number of oldest
 	// entries removed to bring the queue back within its max size.
 	EvictedCount int

@@ -342,15 +342,16 @@ func (wp *WriteSerialiser) processJob(item workItem) {
 
 	if result.Error() != nil {
 		wp.events.Emit(Event{
-			Type:      EventJobFailed,
-			JobID:     item.job.ID(),
-			JobType:   item.job.Type,
-			Dispatch:  item.dispatch,
-			SQL:       jobSQL,
-			QueueWait: queueWait,
-			ExecTime:  execTime,
-			Err:       result.Error(),
-			Attempt:   attempt,
+			Type:        EventJobFailed,
+			JobID:       item.job.ID(),
+			JobType:     item.job.Type,
+			Dispatch:    item.dispatch,
+			SQL:         jobSQL,
+			QueueWait:   queueWait,
+			ExecTime:    execTime,
+			Err:         result.Error(),
+			ErrCategory: ClassifyError(result.Error(), "job").Category,
+			Attempt:     attempt,
 		})
 	} else {
 		wp.events.Emit(Event{

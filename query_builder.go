@@ -330,10 +330,11 @@ func (qb *QueryBuilder) Read() (*sql.Rows, error) {
 		if err != nil {
 			duration := time.Since(start)
 			qb.manager.events.Emit(Event{
-				Type:     EventReaderQueryFailed,
-				SQL:      qb.query.SQL,
-				Err:      err,
-				ExecTime: duration,
+				Type:        EventReaderQueryFailed,
+				SQL:         qb.query.SQL,
+				Err:         err,
+				ErrCategory: ClassifyError(err, "read").Category,
+				ExecTime:    duration,
 			})
 			ReleaseQueryBuilder(qb)
 			return nil, err
@@ -355,10 +356,11 @@ func (qb *QueryBuilder) Read() (*sql.Rows, error) {
 	duration := time.Since(start)
 	if err != nil {
 		qb.manager.events.Emit(Event{
-			Type:     EventReaderQueryFailed,
-			SQL:      qb.query.SQL,
-			Err:      err,
-			ExecTime: duration,
+			Type:        EventReaderQueryFailed,
+			SQL:         qb.query.SQL,
+			Err:         err,
+			ErrCategory: ClassifyError(err, "read").Category,
+			ExecTime:    duration,
 		})
 	} else {
 		qb.manager.events.Emit(Event{
@@ -434,10 +436,11 @@ func (qb *QueryBuilder) ReadRow() (*sql.Row, error) {
 		if err != nil {
 			duration := time.Since(start)
 			qb.manager.events.Emit(Event{
-				Type:     EventReaderQueryFailed,
-				SQL:      qb.query.SQL,
-				Err:      err,
-				ExecTime: duration,
+				Type:        EventReaderQueryFailed,
+				SQL:         qb.query.SQL,
+				Err:         err,
+				ErrCategory: ClassifyError(err, "read").Category,
+				ExecTime:    duration,
 			})
 			ReleaseQueryBuilder(qb)
 			return nil, err
