@@ -507,8 +507,8 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 			return nil, fmt.Errorf("failed to create writer statement cache: %w", err)
 		}
 
-		// Create worker pool
-		mb.m.serialiser = NewWorkerPool(
+		// Create the actor (the ordered write path).
+		mb.m.actor = newActor(
 			mb.m.writer,
 			mb.m.options.WorkerQueueDepth,
 			mb.m.events,
@@ -519,12 +519,9 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 		// Initialise the retry and dead-letter queues from their configs.
 		mb.initFailureQueues()
 
-		// Start the worker pool
-		if mb.m.ctx != nil {
-			mb.m.serialiser.Start(mb.m.ctx)
-		} else {
-			mb.m.serialiser.Start(context.Background())
-		}
+		// Start the actor. Quit is its sole shutdown signal; a manager-level
+		// context never governs its lifecycle (refactor §2.3).
+		mb.m.actor.Start()
 
 		// Capture failed async jobs regardless of retry configuration; the
 		// handler routes them and schedules retries only when AutoRetry is set.
@@ -535,7 +532,7 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 		// Initialise batch collector
 		mb.m.batcher = NewBatchCollector(
 			mb.m.internalCtx,
-			mb.m.serialiser,
+			mb.m.actor,
 			mb.m.events,
 			mb.m.options,
 			mb.path,

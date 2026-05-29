@@ -7,27 +7,27 @@ import (
 	"time"
 )
 
-// BatchCollector manages automatic batching of database jobs for asynchronous execution.
+// BatchCollector manages automatic batching of queries for asynchronous execution.
 type BatchCollector struct {
-	queries []Job            // Current batch of jobs awaiting execution
-	timer   *time.Timer      // Timer for timeout-based batch flushing
-	mutex   sync.Mutex       // Protects batch state during concurrent access
-	ws      *WriteSerialiser // Worker pool for async job execution
-	events  *EventBus        // Event bus for notifications
-	options Options          // Configuration options for batch behavior
-	dbPath  string           // Database path for logging context
-	ctx     context.Context  // Context for all batch operations (never nil)
+	queries []Query         // Current batch of queries awaiting execution
+	timer   *time.Timer     // Timer for timeout-based batch flushing
+	mutex   sync.Mutex      // Protects batch state during concurrent access
+	actor   *actor          // Actor for async job execution
+	events  *EventBus       // Event bus for notifications
+	options Options         // Configuration options for batch behavior
+	dbPath  string          // Database path for logging context
+	ctx     context.Context // Context for batch flush submissions (never nil)
 }
 
 // NewBatchCollector creates a new batch collector with pre-allocated capacity and context.
-func NewBatchCollector(ctx context.Context, ws *WriteSerialiser, events *EventBus, options Options, dbPath string) *BatchCollector {
+func NewBatchCollector(ctx context.Context, a *actor, events *EventBus, options Options, dbPath string) *BatchCollector {
 	if ctx == nil {
 		panic("BatchCollector requires a non-nil context")
 	}
 
 	return &BatchCollector{
-		queries: make([]Job, 0, options.BatchSize),
-		ws:      ws,
+		queries: make([]Query, 0, options.BatchSize),
+		actor:   a,
 		events:  events,
 		options: options,
 		dbPath:  dbPath,
@@ -35,13 +35,10 @@ func NewBatchCollector(ctx context.Context, ws *WriteSerialiser, events *EventBu
 	}
 }
 
-// Add adds a job to the current batch for eventual execution using the collector's context.
-// Returns ErrQueueFull if a size-triggered flush cannot submit to the worker queue.
-func (bc *BatchCollector) Add(job Job) error {
-	// Mark query as async if it's a Query type
-	if job.Type == JobTypeQuery {
-		job.Query.async = true
-	}
+// Add adds a query to the current batch for eventual execution.
+// Returns ErrQueueFull if a size-triggered flush cannot submit to the actor queue.
+func (bc *BatchCollector) Add(q Query) error {
+	q.async = true
 
 	bc.mutex.Lock()
 	defer bc.mutex.Unlock()
@@ -52,7 +49,7 @@ func (bc *BatchCollector) Add(job Job) error {
 	}
 
 	// Add to batch
-	bc.queries = append(bc.queries, job)
+	bc.queries = append(bc.queries, q)
 
 	bc.events.Emit(Event{Type: EventBatchQueryAdded, BatchSize: len(bc.queries)})
 
@@ -77,7 +74,7 @@ func (bc *BatchCollector) startBatchTimer() {
 }
 
 // flushBatch processes and submits the current batch (must be called with mutex held).
-// Returns ErrQueueFull if the worker queue cannot accept the batch.
+// Returns ErrQueueFull if the actor queue cannot accept the batch.
 func (bc *BatchCollector) flushBatch(reason string) error {
 	if len(bc.queries) == 0 {
 		return nil
@@ -85,9 +82,9 @@ func (bc *BatchCollector) flushBatch(reason string) error {
 
 	batchSize := len(bc.queries)
 	batchJob := BatchJob{
-		Queries:   make([]Job, len(bc.queries)),
+		Queries:   make([]Query, len(bc.queries)),
 		id:        nextJobID(),
-		stmtCache: bc.ws.writeCache,
+		stmtCache: bc.actor.writeCache,
 	}
 	copy(batchJob.Queries, bc.queries)
 
@@ -118,34 +115,34 @@ func (bc *BatchCollector) flushBatch(reason string) error {
 		bc.timer = nil
 	}
 
-	// Submit to worker queue
+	// Submit to actor queue
 	return bc.submitBatch(batchJob)
 }
 
-// submitBatch sends the batch to the worker queue.
+// submitBatch sends the batch to the actor queue.
 // Returns ErrWorkerNotRunning or ErrQueueFull if submission fails.
 func (bc *BatchCollector) submitBatch(batchJob BatchJob) error {
-	if !bc.ws.running() {
+	if !bc.actor.running() {
 		bc.events.Emit(Event{Type: EventBatchSubmitFailed, BatchID: batchJob.id, BatchReason: "worker_not_running"})
 		return ErrWorkerNotRunning
 	}
 
 	item := workItem{
-		job:      Job{Type: JobTypeBatch, BatchJob: batchJob},
-		ctx:      bc.ctx,
+		job:      bareBatch{batch: batchJob},
+		dispatch: DispatchAsync,
 		queuedAt: time.Now(),
 	}
 
 	// Acquire before the send (and under the collector's mutex, where this runs)
 	// so a waiter never sees both the batcher empty and the job not yet counted.
-	bc.ws.acquire()
+	bc.actor.acquire()
 	select {
-	case bc.ws.queue <- item:
+	case bc.actor.queue <- item:
 		bc.events.Emit(Event{Type: EventJobQueued, JobID: batchJob.id, JobType: JobTypeBatch})
 		bc.events.Emit(Event{Type: EventBatchSubmitted, BatchID: batchJob.id, BatchSize: len(batchJob.Queries)})
 		return nil
 	default:
-		bc.ws.release()
+		bc.actor.release()
 		bc.events.Emit(Event{Type: EventBatchSubmitFailed, BatchID: batchJob.id, BatchReason: "queue_full"})
 		return ErrQueueFull
 	}
@@ -167,9 +164,9 @@ func (bc *BatchCollector) Close() error {
 	}
 
 	batchJob := BatchJob{
-		Queries:   make([]Job, len(bc.queries)),
+		Queries:   make([]Query, len(bc.queries)),
 		id:        nextJobID(),
-		stmtCache: bc.ws.writeCache,
+		stmtCache: bc.actor.writeCache,
 	}
 	copy(batchJob.Queries, bc.queries)
 
@@ -196,86 +193,75 @@ func (bc *BatchCollector) Close() error {
 	bc.queries = bc.queries[:0]
 
 	// Synchronous submission for close
-	if !bc.ws.running() {
+	if !bc.actor.running() {
 		bc.events.Emit(Event{Type: EventBatchSubmitFailed, BatchID: batchJob.id, BatchReason: "worker_not_running"})
 		return ErrWorkerNotRunning
 	}
 
+	resultChan := make(chan jobResult, 1)
 	item := workItem{
-		job:        Job{Type: JobTypeBatch, BatchJob: batchJob},
-		ctx:        bc.ctx,
+		job:        bareBatch{batch: batchJob},
+		dispatch:   DispatchAsync,
 		queuedAt:   time.Now(),
-		resultChan: make(chan JobResult, 1),
+		resultChan: resultChan,
 	}
 
+	bc.actor.acquire()
 	select {
-	case bc.ws.queue <- item:
+	case bc.actor.queue <- item:
 		bc.events.Emit(Event{Type: EventJobQueued, JobID: batchJob.id, JobType: JobTypeBatch})
-		<-item.resultChan // Wait for completion during close
+		<-resultChan // Wait for completion during close
 		return nil
 	default:
+		bc.actor.release()
 		bc.events.Emit(Event{Type: EventBatchSubmitFailed, BatchID: batchJob.id, BatchReason: "queue_full"})
 		return ErrQueueFull
 	}
 }
 
-// inlineInserts attempts to combine multiple INSERT statements
-func (bc *BatchCollector) inlineInserts(items []Job) ([]Job, bool) {
+// inlineInserts attempts to combine multiple INSERT statements with identical
+// SQL into single multi-row INSERTs.
+func (bc *BatchCollector) inlineInserts(items []Query) ([]Query, bool) {
 	if len(items) < 2 {
 		return items, false
 	}
 
 	// Group queries by SQL to combine similar INSERTs
 	queryGroups := make(map[string][]Query)
-	nonQueryJobs := make([]Job, 0)
 	var sqlKeys []string
 
-	// Separate queries from other jobs and group by SQL
-	for _, item := range items {
-		if item.Type == JobTypeQuery {
-			sql := item.Query.SQL
-			if _, exists := queryGroups[sql]; !exists {
-				sqlKeys = append(sqlKeys, sql)
-			}
-			queryGroups[sql] = append(queryGroups[sql], item.Query)
-		} else {
-			nonQueryJobs = append(nonQueryJobs, item)
+	for _, q := range items {
+		if _, exists := queryGroups[q.SQL]; !exists {
+			sqlKeys = append(sqlKeys, q.SQL)
 		}
+		queryGroups[q.SQL] = append(queryGroups[q.SQL], q)
 	}
 
-	if len(queryGroups) == 0 {
-		return items, false
-	}
-
-	combinedJobs := make([]Job, 0, len(sqlKeys)+len(nonQueryJobs))
+	combined := make([]Query, 0, len(sqlKeys))
 	anyCombined := false
 
 	// Process each SQL group
 	for _, sql := range sqlKeys {
 		group := queryGroups[sql]
 		if len(group) == 1 {
-			combinedJobs = append(combinedJobs, Job{Type: JobTypeQuery, Query: group[0]})
+			combined = append(combined, group[0])
+			continue
+		}
+		// Try to combine this group
+		if combinedSQL, combinedArgs, ok := bc.combineInsertGroup(group); ok {
+			combined = append(combined, Query{
+				SQL:   combinedSQL,
+				Args:  combinedArgs,
+				id:    nextJobID(),
+				async: true,
+			})
+			anyCombined = true
 		} else {
-			// Try to combine this group
-			if combinedSQL, combinedArgs, ok := bc.combineInsertGroup(group); ok {
-				combinedQuery := Query{
-					SQL:   combinedSQL,
-					Args:  combinedArgs,
-					id:    nextJobID(),
-					async: true,
-				}
-				combinedJobs = append(combinedJobs, Job{Type: JobTypeQuery, Query: combinedQuery})
-				anyCombined = true
-			} else {
-				for _, q := range group {
-					combinedJobs = append(combinedJobs, Job{Type: JobTypeQuery, Query: q})
-				}
-			}
+			combined = append(combined, group...)
 		}
 	}
 
-	combinedJobs = append(combinedJobs, nonQueryJobs...)
-	return combinedJobs, anyCombined
+	return combined, anyCombined
 }
 
 // combineInsertGroup attempts to combine a group of queries with identical SQL

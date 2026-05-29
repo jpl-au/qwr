@@ -20,7 +20,7 @@ import (
 type Manager struct {
 	reader         *sql.DB
 	writer         *sql.DB
-	serialiser     *WriteSerialiser
+	actor          *actor
 	batcher        *BatchCollector
 	retryQueue     *ErrorQueue      // retriable async failures (retry backlog)
 	errorQueue     *ErrorQueue      // terminal async failures (dead-letter)
@@ -98,15 +98,6 @@ func (m *Manager) Query(sql string, args ...any) *QueryBuilder {
 	copy(qb.query.Args, args)
 
 	return qb
-}
-
-// Batch adds a job to be executed as part of a batch
-func (m *Manager) Batch(job Job) error {
-	if m.writer == nil || m.serialiser == nil || m.batcher == nil {
-		return ErrWriterDisabled
-	}
-
-	return m.batcher.Add(job)
 }
 
 // handleJobFailed records a failed async query and, when auto-retry is enabled,
@@ -189,7 +180,7 @@ func (m *Manager) handleJobFailed(e Event) {
 		retryQuery.async = true
 
 		ctx, cancel := context.WithTimeout(context.Background(), m.options.RetrySubmitTimeout)
-		_, err := m.serialiser.SubmitNoWait(ctx, NewQueryJob(retryQuery))
+		_, err := m.actor.submit(ctx, bareQuery{Query: retryQuery}, DispatchAsync)
 		cancel()
 
 		if err != nil {
@@ -229,7 +220,7 @@ func (m *Manager) deadLetter(jobErr JobError) {
 
 // cancelRetryTimers stops all pending retry timers and waits for any
 // in-flight retry callbacks to complete. Must be called before closing
-// the serialiser, error queue, or event bus.
+// the actor, error queue, or event bus.
 func (m *Manager) cancelRetryTimers() {
 	m.closed.Store(true)
 
@@ -273,8 +264,8 @@ func (m *Manager) doClose() error {
 	}
 
 	// Stop worker pool
-	if m.serialiser != nil {
-		if err := m.serialiser.Stop(); err != nil {
+	if m.actor != nil {
+		if err := m.actor.Stop(); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -349,7 +340,7 @@ func (m *Manager) doClose() error {
 // there is no polling. Work submitted concurrently with WaitForIdle is raced by
 // definition and may or may not be observed.
 func (m *Manager) WaitForIdle(ctx context.Context) error {
-	if m.serialiser == nil {
+	if m.actor == nil {
 		return nil
 	}
 
@@ -357,7 +348,7 @@ func (m *Manager) WaitForIdle(ctx context.Context) error {
 		// Capture the wakeup channel before checking idleness so a completion
 		// racing the check cannot be lost: if it fires between here and the
 		// select, the captured channel is already closed.
-		signal := m.serialiser.idleSignal()
+		signal := m.actor.idleSignal()
 
 		if m.isIdle() {
 			return nil
@@ -373,7 +364,7 @@ func (m *Manager) WaitForIdle(ctx context.Context) error {
 }
 
 // isIdle reports whether there is no outstanding write work. It checks the
-// batcher's pending count first, under the batcher's mutex, then the serialiser's
+// batcher's pending count first, under the batcher's mutex, then the actor.s
 // in-flight count. That order matters: a flush clears the batcher and bumps the
 // in-flight count under the same mutex, so checking the batcher first guarantees
 // a waiter never sees both as zero across the handoff.
@@ -386,7 +377,7 @@ func (m *Manager) isIdle() bool {
 			return false
 		}
 	}
-	return m.serialiser.inFlight.Load() == 0
+	return m.actor.inFlight.Load() == 0
 }
 
 // ReaderProfile returns the current reader profile
@@ -475,7 +466,7 @@ func (m *Manager) RetryJob(jobID int64) error {
 	ctx, cancel := context.WithTimeout(context.Background(), m.options.RetrySubmitTimeout)
 	defer cancel()
 
-	_, err := m.serialiser.SubmitNoWait(ctx, NewQueryJob(retryQuery))
+	_, err := m.actor.submit(ctx, bareQuery{Query: retryQuery}, DispatchAsync)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrRetrySubmissionFailed, err)
 	}

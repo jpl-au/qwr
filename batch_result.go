@@ -4,7 +4,7 @@ import "time"
 
 // BatchResult represents the outcome of a batch execution
 type BatchResult struct {
-	Results  []JobResult
+	Results  []*QueryResult
 	err      error
 	id       int64
 	duration time.Duration

@@ -8,15 +8,41 @@ import (
 	"time"
 )
 
-// Job represents a database job that can be executed
-type Job struct {
-	Type            JobType
-	Query           Query
-	Transaction     Transaction
-	BatchJob        BatchJob
-	TransactionFunc TransactionFunc
+// job is the actor's unit of work. It knows nothing about contexts: the
+// ctx-aware concrete variants carry their own ctx and execution timeout, while
+// the bare variants have no context on their path at all (see refactor §2.1).
+// The actor dequeues a job, runs it, and routes the jobResult.
+type job interface {
+	id() int64
+	jobType() JobType
+	run(e execEnv) jobResult
 }
 
+// execEnv is what a job runs against: the writer pool and its statement cache. The
+// pool's MaxOpenConns(1) is the serialisation point, so the actor never pins a
+// connection (refactor §2.1); jobs that need a dedicated *sql.Conn acquire one
+// inside their own run.
+type execEnv struct {
+	db         *sql.DB
+	writeCache *StmtCache
+}
+
+// jobResult is the actor's internal result. The shape-specific typed result
+// (*QueryResult, *TransactionResult, ...) travels in value as any so the job
+// interface need not be generic; callers assert it once. sql and attempt are
+// populated by query jobs only, for the observability events.
+type jobResult struct {
+	id      int64
+	err     error
+	value   any
+	sql     string
+	attempt int
+}
+
+// JobType identifies the shape of a job's work. It is orthogonal to dispatch
+// (how the job was submitted). JobType is carried on events and on JobError so
+// consumers can distinguish a single-statement query failure from a multi-
+// statement batch or transaction failure.
 type JobType int
 
 const (
@@ -26,102 +52,165 @@ const (
 	JobTypeTransactionFunc
 )
 
-// ID returns the unique identifier for this job
-func (j Job) ID() int64 {
-	switch j.Type {
-	case JobTypeQuery:
-		return j.Query.ID()
-	case JobTypeTransaction:
-		return j.Transaction.ID()
-	case JobTypeBatch:
-		return j.BatchJob.ID()
-	case JobTypeTransactionFunc:
-		return j.TransactionFunc.ID()
-	default:
-		return 0
-	}
+// queryJob is implemented by the single-statement query variants (bare and
+// ctx). The failure router uses it to extract the failed query and rebuild a
+// retry job carrying an incremented attempt count, without caring which ctx
+// variant produced it.
+type queryJob interface {
+	job
+	query() Query
+	retry() job
 }
 
-// ExecuteWithContext runs the job against the database with context
-func (j Job) ExecuteWithContext(ctx context.Context, db *sql.DB) JobResult {
-	switch j.Type {
-	case JobTypeQuery:
-		return j.Query.ExecuteWithContext(ctx, db)
-	case JobTypeTransaction:
-		return j.Transaction.ExecuteWithContext(ctx, db)
-	case JobTypeBatch:
-		return j.BatchJob.ExecuteWithContext(ctx, db)
-	case JobTypeTransactionFunc:
-		return j.TransactionFunc.ExecuteWithContext(ctx, db)
-	default:
-		return JobResult{}
-	}
+// bareQuery is the zero-ctx query variant. Its run has no context on its path:
+// it uses db.Exec / stmt.Exec directly and honours no per-job timeout.
+type bareQuery struct {
+	Query
 }
 
-// JobResult represents the outcome of a job execution
-type JobResult struct {
-	Type                  ResultType
-	QueryResult           QueryResult
-	TransactionResult     TransactionResult
-	BatchResult           BatchResult
-	TransactionFuncResult TransactionFuncResult
+func (j bareQuery) id() int64        { return j.Query.id }
+func (j bareQuery) jobType() JobType { return JobTypeQuery }
+func (j bareQuery) query() Query     { return j.Query }
+
+func (j bareQuery) retry() job {
+	q := j.Query
+	q.retries++
+	return bareQuery{Query: q}
 }
 
-type ResultType int
+func (j bareQuery) run(e execEnv) jobResult {
+	start := time.Now()
+	res := &QueryResult{id: j.Query.id}
 
-const (
-	ResultTypeQuery ResultType = iota
-	ResultTypeTransaction
-	ResultTypeBatch
-	ResultTypeTransactionFunc
-)
-
-// ID returns the ID of the job that produced this result
-func (jr JobResult) ID() int64 {
-	switch jr.Type {
-	case ResultTypeQuery:
-		return jr.QueryResult.ID()
-	case ResultTypeTransaction:
-		return jr.TransactionResult.ID()
-	case ResultTypeBatch:
-		return jr.BatchResult.ID()
-	case ResultTypeTransactionFunc:
-		return jr.TransactionFuncResult.ID()
-	default:
-		return 0
+	if j.prepared && e.writeCache != nil {
+		stmt, err := e.writeCache.Get(e.db, j.SQL)
+		if err != nil {
+			res.err = err
+			res.duration = time.Since(start)
+			return jobResult{id: j.Query.id, err: err, value: res, sql: j.SQL, attempt: j.retries}
+		}
+		res.SQLResult, res.err = stmt.Exec(j.Args...)
+	} else {
+		res.SQLResult, res.err = e.db.Exec(j.SQL, j.Args...)
 	}
+
+	res.duration = time.Since(start)
+	return jobResult{id: j.Query.id, err: res.err, value: res, sql: j.SQL, attempt: j.retries}
 }
 
-// Error returns any error that occurred during execution
-func (jr JobResult) Error() error {
-	switch jr.Type {
-	case ResultTypeQuery:
-		return jr.QueryResult.Error()
-	case ResultTypeTransaction:
-		return jr.TransactionResult.Error()
-	case ResultTypeBatch:
-		return jr.BatchResult.Error()
-	case ResultTypeTransactionFunc:
-		return jr.TransactionFuncResult.Error()
-	default:
-		return nil
-	}
+// ctxQuery is the ctx-aware query variant. It carries the caller's ctx and the
+// JobTimeout, wrapping execution with context.WithTimeout and using ExecContext.
+type ctxQuery struct {
+	Query
+	ctx     context.Context
+	timeout time.Duration
 }
 
-// Duration returns how long the job took to execute
-func (jr JobResult) Duration() time.Duration {
-	switch jr.Type {
-	case ResultTypeQuery:
-		return jr.QueryResult.Duration()
-	case ResultTypeTransaction:
-		return jr.TransactionResult.Duration()
-	case ResultTypeBatch:
-		return jr.BatchResult.Duration()
-	case ResultTypeTransactionFunc:
-		return jr.TransactionFuncResult.Duration()
-	default:
-		return 0
+func (j ctxQuery) id() int64        { return j.Query.id }
+func (j ctxQuery) jobType() JobType { return JobTypeQuery }
+func (j ctxQuery) query() Query     { return j.Query }
+
+func (j ctxQuery) retry() job {
+	q := j.Query
+	q.retries++
+	return ctxQuery{Query: q, ctx: j.ctx, timeout: j.timeout}
+}
+
+func (j ctxQuery) run(e execEnv) jobResult {
+	start := time.Now()
+	res := &QueryResult{id: j.Query.id}
+
+	ctx, cancel := context.WithTimeout(j.ctx, j.timeout)
+	defer cancel()
+
+	if j.prepared && e.writeCache != nil {
+		stmt, err := e.writeCache.Get(e.db, j.SQL)
+		if err != nil {
+			res.err = err
+			res.duration = time.Since(start)
+			return jobResult{id: j.Query.id, err: err, value: res, sql: j.SQL, attempt: j.retries}
+		}
+		res.SQLResult, res.err = stmt.ExecContext(ctx, j.Args...)
+	} else {
+		res.SQLResult, res.err = e.db.ExecContext(ctx, j.SQL, j.Args...)
 	}
+
+	res.duration = time.Since(start)
+	return jobResult{id: j.Query.id, err: res.err, value: res, sql: j.SQL, attempt: j.retries}
+}
+
+// bareTx / ctxTx wrap a declarative Transaction. Both delegate to
+// Transaction.execute; the ctx variant passes its ctx (which switches on the
+// TransactionTimeout), the bare variant passes nil.
+type bareTx struct{ tx *Transaction }
+
+func (j bareTx) id() int64        { return j.tx.id }
+func (j bareTx) jobType() JobType { return JobTypeTransaction }
+
+func (j bareTx) run(e execEnv) jobResult {
+	tr := j.tx.execute(nil, e.db)
+	return jobResult{id: tr.id, err: tr.err, value: tr}
+}
+
+type ctxTx struct {
+	tx  *Transaction
+	ctx context.Context
+}
+
+func (j ctxTx) id() int64        { return j.tx.id }
+func (j ctxTx) jobType() JobType { return JobTypeTransaction }
+
+func (j ctxTx) run(e execEnv) jobResult {
+	tr := j.tx.execute(j.ctx, e.db)
+	return jobResult{id: tr.id, err: tr.err, value: tr}
+}
+
+// bareTxFunc / ctxTxFunc wrap a callback transaction.
+type bareTxFunc struct{ tf *TransactionFunc }
+
+func (j bareTxFunc) id() int64        { return j.tf.id }
+func (j bareTxFunc) jobType() JobType { return JobTypeTransactionFunc }
+
+func (j bareTxFunc) run(e execEnv) jobResult {
+	r := j.tf.execute(nil, e.db)
+	return jobResult{id: r.id, err: r.err, value: r}
+}
+
+type ctxTxFunc struct {
+	tf  *TransactionFunc
+	ctx context.Context
+}
+
+func (j ctxTxFunc) id() int64        { return j.tf.id }
+func (j ctxTxFunc) jobType() JobType { return JobTypeTransactionFunc }
+
+func (j ctxTxFunc) run(e execEnv) jobResult {
+	r := j.tf.execute(j.ctx, e.db)
+	return jobResult{id: r.id, err: r.err, value: r}
+}
+
+// bareBatch / ctxBatch wrap an auto-batcher BatchJob.
+type bareBatch struct{ batch BatchJob }
+
+func (j bareBatch) id() int64        { return j.batch.id }
+func (j bareBatch) jobType() JobType { return JobTypeBatch }
+
+func (j bareBatch) run(e execEnv) jobResult {
+	br := j.batch.execute(nil, e.db)
+	return jobResult{id: br.id, err: br.err, value: br}
+}
+
+type ctxBatch struct {
+	batch BatchJob
+	ctx   context.Context
+}
+
+func (j ctxBatch) id() int64        { return j.batch.id }
+func (j ctxBatch) jobType() JobType { return JobTypeBatch }
+
+func (j ctxBatch) run(e execEnv) jobResult {
+	br := j.batch.execute(j.ctx, e.db)
+	return jobResult{id: br.id, err: br.err, value: br}
 }
 
 // JobError represents an error that occurred during async job execution
@@ -144,7 +233,7 @@ func (je JobError) String() string {
 		je.Query.ID(), je.err, je.timestamp.Format(time.RFC3339), je.Query.retries)
 }
 
-// GetSQL returns the SQL statement and arguments
+// SQL returns the SQL statement and arguments
 func (je JobError) SQL() (string, []any) {
 	return je.Query.SQL, je.Query.Args
 }
@@ -222,44 +311,4 @@ func (je JobError) CreateRetryQuery() Query {
 	retryQuery := je.Query
 	retryQuery.retries++
 	return retryQuery
-}
-
-// NewQueryJob creates a Job from a Query
-func NewQueryJob(q Query) Job {
-	return Job{Type: JobTypeQuery, Query: q}
-}
-
-// NewTransactionJob creates a Job from a Transaction
-func NewTransactionJob(t Transaction) Job {
-	return Job{Type: JobTypeTransaction, Transaction: t}
-}
-
-// NewBatchJob creates a Job from a BatchJob
-func NewBatchJobJob(b BatchJob) Job {
-	return Job{Type: JobTypeBatch, BatchJob: b}
-}
-
-// NewQueryResult creates a JobResult from a QueryResult
-func NewQueryResult(qr QueryResult) JobResult {
-	return JobResult{Type: ResultTypeQuery, QueryResult: qr}
-}
-
-// NewTransactionResult creates a JobResult from a TransactionResult
-func NewTransactionResult(tr TransactionResult) JobResult {
-	return JobResult{Type: ResultTypeTransaction, TransactionResult: tr}
-}
-
-// NewBatchResult creates a JobResult from a BatchResult
-func NewBatchResult(br BatchResult) JobResult {
-	return JobResult{Type: ResultTypeBatch, BatchResult: br}
-}
-
-// NewTransactionFuncJob creates a Job from a TransactionFunc
-func NewTransactionFuncJob(tf TransactionFunc) Job {
-	return Job{Type: JobTypeTransactionFunc, TransactionFunc: tf}
-}
-
-// NewTransactionFuncResult creates a JobResult from a TransactionFuncResult
-func NewTransactionFuncResult(tfr TransactionFuncResult) JobResult {
-	return JobResult{Type: ResultTypeTransactionFunc, TransactionFuncResult: tfr}
 }

@@ -28,7 +28,6 @@ var (
 	ErrFailedToPrepareStatement  = errors.New("failed to prepare statement")
 	ErrPreparedCacheRequired     = errors.New("prepared statement cache is required when using prepared queries")
 	ErrCacheClosed               = errors.New("statement cache is closed")
-	ErrBatchContainsNonQuery     = errors.New("batch jobs can only contain Query jobs, not Transaction or nested Batch jobs")
 	ErrConnectionUnhealthy       = errors.New("database connection is unhealthy")
 	ErrBackupDestinationExists   = errors.New("backup destination already exists")
 	ErrBackupDriverUnsupported   = errors.New("driver does not support backup API")

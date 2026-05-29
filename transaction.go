@@ -66,21 +66,16 @@ func (t *Transaction) Write() (*TransactionResult, error) {
 	}
 
 	start := time.Now()
-	result := t.ExecuteWithContext(t.ctx, t.manager.writer)
-
-	if result.Type != ResultTypeTransaction {
-		return nil, ErrInvalidResult
-	}
+	result := t.execute(t.ctx, t.manager.writer)
 
 	execTime := time.Since(start)
-	failed := result.TransactionResult.err != nil
 
-	if failed {
+	if result.err != nil {
 		t.manager.events.Emit(Event{
 			Type:     EventDirectWriteFailed,
 			JobID:    t.id,
 			ExecTime: execTime,
-			Err:      result.TransactionResult.err,
+			Err:      result.err,
 		})
 	} else {
 		t.manager.events.Emit(Event{
@@ -90,37 +85,47 @@ func (t *Transaction) Write() (*TransactionResult, error) {
 		})
 	}
 
-	return &result.TransactionResult, result.TransactionResult.err
+	return result, result.err
 }
 
-// Exec runs the transaction through the worker pool
+// Exec runs the transaction through the actor queue
 func (t *Transaction) Exec() (*TransactionResult, error) {
-	ctx := t.ctx
-	if ctx == nil {
-		if t.manager.ctx != nil {
-			ctx = t.manager.ctx
-		} else {
-			ctx = nil
-		}
+	if t.manager.writer == nil || t.manager.actor == nil {
+		return nil, ErrWriterDisabled
 	}
 
-	var result JobResult
-	var err error
+	ctx := t.effectiveCtx()
 
+	var j job
 	if ctx != nil {
-		result, err = t.manager.serialiser.SubmitWait(ctx, NewTransactionJob(*t))
+		j = ctxTx{tx: t, ctx: ctx}
 	} else {
-		result, err = t.manager.serialiser.SubmitWaitNoContext(NewTransactionJob(*t))
+		j = bareTx{tx: t}
 	}
 
+	result, err := t.manager.actor.submitWait(ctx, j, DispatchSync)
 	if err != nil {
 		return nil, err
 	}
 
-	if result.Type != ResultTypeTransaction {
+	tr, ok := result.value.(*TransactionResult)
+	if !ok {
+		// A panicked job carries its error but no typed result; surface it.
+		if result.err != nil {
+			return nil, result.err
+		}
 		return nil, ErrInvalidResult
 	}
-	return &result.TransactionResult, result.TransactionResult.err
+	return tr, tr.err
+}
+
+// effectiveCtx resolves the context for this transaction: the per-call ctx if
+// set, otherwise the manager-level default, otherwise nil (the bare path).
+func (t *Transaction) effectiveCtx() context.Context {
+	if t.ctx != nil {
+		return t.ctx
+	}
+	return t.manager.ctx
 }
 
 // ID returns the transaction ID
@@ -128,9 +133,10 @@ func (t *Transaction) ID() int64 {
 	return t.id
 }
 
-// ExecuteWithContext runs all queries within a single transaction.
-// Used by the write serialiser to dispatch Transaction jobs.
-func (t *Transaction) ExecuteWithContext(ctx context.Context, db *sql.DB) JobResult {
+// execute runs all queries within a single transaction. Used by the actor to
+// dispatch Transaction jobs and by Write for the direct path. A non-nil ctx
+// switches on the TransactionTimeout and the context-aware database methods.
+func (t *Transaction) execute(ctx context.Context, db *sql.DB) *TransactionResult {
 	start := time.Now()
 	result := &TransactionResult{
 		id:      t.id,
@@ -140,7 +146,7 @@ func (t *Transaction) ExecuteWithContext(ctx context.Context, db *sql.DB) JobRes
 	if len(t.queries) == 0 {
 		result.err = ErrInvalidQuery
 		result.duration = time.Since(start)
-		return NewTransactionResult(*result)
+		return result
 	}
 
 	// Apply transaction timeout when context is available.
@@ -156,7 +162,7 @@ func (t *Transaction) ExecuteWithContext(ctx context.Context, db *sql.DB) JobRes
 	if err != nil {
 		result.err = err
 		result.duration = time.Since(start)
-		return NewTransactionResult(*result)
+		return result
 	}
 
 	defer func() {
@@ -177,7 +183,7 @@ func (t *Transaction) ExecuteWithContext(ctx context.Context, db *sql.DB) JobRes
 			result.Results[i] = qr
 			result.err = err
 			result.duration = time.Since(start)
-			return NewTransactionResult(*result)
+			return result
 		}
 
 		qr.SQLResult = sqlResult
@@ -190,7 +196,7 @@ func (t *Transaction) ExecuteWithContext(ctx context.Context, db *sql.DB) JobRes
 	}
 
 	result.duration = time.Since(start)
-	return NewTransactionResult(*result)
+	return result
 }
 
 // beginTx starts a transaction. Uses BeginTx when context is available,

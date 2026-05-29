@@ -148,7 +148,7 @@ func (qb *QueryBuilder) Write() (*QueryResult, error) {
 	return result, result.err
 }
 
-// Async submits the query to the worker pool for background execution.
+// Async submits the query to the actor for background execution.
 // Returns immediately with a job ID that can be used to check for errors later.
 // Failed async queries are automatically added to the error queue for inspection or retry.
 func (qb *QueryBuilder) Async() (int64, error) {
@@ -157,13 +157,12 @@ func (qb *QueryBuilder) Async() (int64, error) {
 		return 0, err
 	}
 
-	if qb.manager.writer == nil || qb.manager.serialiser == nil {
+	if qb.manager.writer == nil || qb.manager.actor == nil {
 		ReleaseQueryBuilder(qb)
 		return 0, ErrWriterDisabled
 	}
 
-	// Check if worker is running
-	if !qb.manager.serialiser.running() {
+	if !qb.manager.actor.running() {
 		ReleaseQueryBuilder(qb)
 		return 0, ErrWorkerNotRunning
 	}
@@ -172,37 +171,16 @@ func (qb *QueryBuilder) Async() (int64, error) {
 	id := qb.query.ID()
 	qb.query.async = true
 
-	// Prepare the query for worker
-	q := qb.query
-	if len(qb.query.Args) > 0 {
-		q.Args = make([]any, len(qb.query.Args))
-		copy(q.Args, qb.query.Args)
-	}
+	ctx := qb.effectiveCtx()
+	j := qb.queryJob(ctx)
 
-	// Determine context
-	var ctx context.Context
-	if qb.useContexts {
-		if qb.ctx != nil {
-			ctx = qb.ctx
-		} else if qb.manager.ctx != nil {
-			ctx = qb.manager.ctx
-		}
-	} else {
-		ctx = nil
-	}
-
-	var submitErr error
-	if qb.useContexts && qb.ctx != nil {
-		_, submitErr = qb.manager.serialiser.SubmitNoWait(ctx, NewQueryJob(q))
-	} else {
-		_, submitErr = qb.manager.serialiser.SubmitNoWaitNoContext(NewQueryJob(q))
-	}
+	_, submitErr := qb.manager.actor.submit(ctx, j, DispatchAsync)
 
 	ReleaseQueryBuilder(qb)
 	return id, submitErr
 }
 
-// Execute submits the query to the worker pool and waits for completion.
+// Execute submits the query to the actor and waits for completion.
 // Provides queued execution with immediate error feedback. Query will be serialised
 // with other operations but the caller will block until completion.
 func (qb *QueryBuilder) Execute() (*QueryResult, error) {
@@ -211,58 +189,66 @@ func (qb *QueryBuilder) Execute() (*QueryResult, error) {
 		return nil, err
 	}
 
-	if qb.manager.writer == nil || qb.manager.serialiser == nil {
+	if qb.manager.writer == nil || qb.manager.actor == nil {
 		ReleaseQueryBuilder(qb)
 		return nil, ErrWriterDisabled
 	}
 
-	// Check if worker is running
-	if !qb.manager.serialiser.running() {
+	if !qb.manager.actor.running() {
 		ReleaseQueryBuilder(qb)
 		return nil, ErrWorkerNotRunning
 	}
 
 	qb.GenID()
 
-	q := qb.query
-	if len(qb.query.Args) > 0 {
-		q.Args = make([]any, len(qb.query.Args))
-		copy(q.Args, qb.query.Args)
-	}
+	ctx := qb.effectiveCtx()
+	j := qb.queryJob(ctx)
 
-	// Determine context
-	var ctx context.Context
-	if qb.useContexts {
-		if qb.ctx != nil {
-			ctx = qb.ctx
-		} else if qb.manager.ctx != nil {
-			ctx = qb.manager.ctx
-		} else {
-			ctx = nil
-		}
-	}
-
-	var result JobResult
-	var err error
-
-	if ctx != nil {
-		result, err = qb.manager.serialiser.SubmitWait(ctx, NewQueryJob(q))
-	} else {
-		result, err = qb.manager.serialiser.SubmitWaitNoContext(NewQueryJob(q))
-	}
-
+	result, err := qb.manager.actor.submitWait(ctx, j, DispatchSync)
 	if err != nil {
 		ReleaseQueryBuilder(qb)
 		return nil, err
 	}
 
-	if result.Type != ResultTypeQuery {
+	qr, ok := result.value.(*QueryResult)
+	if !ok {
 		ReleaseQueryBuilder(qb)
+		// A panicked job carries its error but no typed result; surface it.
+		if result.err != nil {
+			return nil, result.err
+		}
 		return nil, ErrInvalidResult
 	}
 
 	ReleaseQueryBuilder(qb)
-	return &result.QueryResult, result.QueryResult.err
+	return qr, qr.err
+}
+
+// effectiveCtx resolves the context for this query: nil when contexts are off,
+// otherwise the per-call ctx if set, otherwise the manager-level default. A
+// non-nil result selects the ctx-aware job variant (refactor §2.1).
+func (qb *QueryBuilder) effectiveCtx() context.Context {
+	if !qb.useContexts {
+		return nil
+	}
+	if qb.ctx != nil {
+		return qb.ctx
+	}
+	return qb.manager.ctx
+}
+
+// queryJob snapshots the builder's query (copying args) and wraps it in the ctx
+// or bare job variant according to ctx.
+func (qb *QueryBuilder) queryJob(ctx context.Context) job {
+	q := qb.query
+	if len(qb.query.Args) > 0 {
+		q.Args = make([]any, len(qb.query.Args))
+		copy(q.Args, qb.query.Args)
+	}
+	if ctx != nil {
+		return ctxQuery{Query: q, ctx: ctx, timeout: qb.manager.options.JobTimeout}
+	}
+	return bareQuery{Query: q}
 }
 
 // Batch adds the query to a batch for deferred execution
@@ -280,7 +266,7 @@ func (qb *QueryBuilder) Batch() (int64, error) {
 		return 0, err
 	}
 
-	if qb.manager.writer == nil || qb.manager.serialiser == nil || qb.manager.batcher == nil {
+	if qb.manager.writer == nil || qb.manager.actor == nil || qb.manager.batcher == nil {
 		ReleaseQueryBuilder(qb)
 		return 0, ErrWriterDisabled
 	}
@@ -296,9 +282,9 @@ func (qb *QueryBuilder) Batch() (int64, error) {
 	}
 	queryForBatch.async = true
 
-	// Add to batch - batcher will use its own internal context
-	// Note: QueryBuilder context is deliberately ignored for batch operations
-	err := qb.manager.batcher.Add(NewQueryJob(queryForBatch))
+	// Add to batch - the batcher runs flushes on its own private context.
+	// Note: QueryBuilder context is deliberately ignored for batch operations.
+	err := qb.manager.batcher.Add(queryForBatch)
 
 	ReleaseQueryBuilder(qb)
 	return id, err

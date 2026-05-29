@@ -48,31 +48,45 @@ func (tf *TransactionFunc) ID() int64 {
 	return tf.id
 }
 
-// Exec runs the transaction through the serialised writer queue. Blocks
-// until the callback completes and the transaction is committed or rolled back.
+// Exec runs the transaction through the actor queue. Blocks until the callback
+// completes and the transaction is committed or rolled back.
 func (tf *TransactionFunc) Exec() (*TransactionFuncResult, error) {
-	ctx := tf.ctx
-	if ctx == nil && tf.manager.ctx != nil {
-		ctx = tf.manager.ctx
+	if tf.manager.writer == nil || tf.manager.actor == nil {
+		return nil, ErrWriterDisabled
 	}
 
-	var result JobResult
-	var err error
+	ctx := tf.effectiveCtx()
 
+	var j job
 	if ctx != nil {
-		result, err = tf.manager.serialiser.SubmitWait(ctx, NewTransactionFuncJob(*tf))
+		j = ctxTxFunc{tf: tf, ctx: ctx}
 	} else {
-		result, err = tf.manager.serialiser.SubmitWaitNoContext(NewTransactionFuncJob(*tf))
+		j = bareTxFunc{tf: tf}
 	}
 
+	result, err := tf.manager.actor.submitWait(ctx, j, DispatchSync)
 	if err != nil {
 		return nil, err
 	}
 
-	if result.Type != ResultTypeTransactionFunc {
+	r, ok := result.value.(*TransactionFuncResult)
+	if !ok {
+		// A panicked job carries its error but no typed result; surface it.
+		if result.err != nil {
+			return nil, result.err
+		}
 		return nil, ErrInvalidResult
 	}
-	return &result.TransactionFuncResult, result.TransactionFuncResult.err
+	return r, r.err
+}
+
+// effectiveCtx resolves the context for this transaction: the per-call ctx if
+// set, otherwise the manager-level default, otherwise nil (the bare path).
+func (tf *TransactionFunc) effectiveCtx() context.Context {
+	if tf.ctx != nil {
+		return tf.ctx
+	}
+	return tf.manager.ctx
 }
 
 // Write executes the transaction directly on the writer connection,
@@ -83,21 +97,16 @@ func (tf *TransactionFunc) Write() (*TransactionFuncResult, error) {
 	}
 
 	start := time.Now()
-	result := tf.ExecuteWithContext(tf.ctx, tf.manager.writer)
-
-	if result.Type != ResultTypeTransactionFunc {
-		return nil, ErrInvalidResult
-	}
+	result := tf.execute(tf.ctx, tf.manager.writer)
 
 	execTime := time.Since(start)
-	failed := result.TransactionFuncResult.err != nil
 
-	if failed {
+	if result.err != nil {
 		tf.manager.events.Emit(Event{
 			Type:     EventDirectWriteFailed,
 			JobID:    tf.id,
 			ExecTime: execTime,
-			Err:      result.TransactionFuncResult.err,
+			Err:      result.err,
 		})
 	} else {
 		tf.manager.events.Emit(Event{
@@ -107,12 +116,12 @@ func (tf *TransactionFunc) Write() (*TransactionFuncResult, error) {
 		})
 	}
 
-	return &result.TransactionFuncResult, result.TransactionFuncResult.err
+	return result, result.err
 }
 
-// ExecuteWithContext runs the callback within a transaction on the given db.
-// Used by the write serialiser to dispatch TransactionFunc jobs.
-func (tf *TransactionFunc) ExecuteWithContext(ctx context.Context, db *sql.DB) JobResult {
+// execute runs the callback within a transaction on the given db. Used by the
+// actor to dispatch TransactionFunc jobs and by Write for the direct path.
+func (tf *TransactionFunc) execute(ctx context.Context, db *sql.DB) *TransactionFuncResult {
 	start := time.Now()
 	result := &TransactionFuncResult{id: tf.id}
 
@@ -127,7 +136,7 @@ func (tf *TransactionFunc) ExecuteWithContext(ctx context.Context, db *sql.DB) J
 	if err != nil {
 		result.err = err
 		result.duration = time.Since(start)
-		return NewTransactionFuncResult(*result)
+		return result
 	}
 
 	val, err := tf.callFn(tx)
@@ -135,18 +144,18 @@ func (tf *TransactionFunc) ExecuteWithContext(ctx context.Context, db *sql.DB) J
 		tx.Rollback()
 		result.err = err
 		result.duration = time.Since(start)
-		return NewTransactionFuncResult(*result)
+		return result
 	}
 
 	if err := tx.Commit(); err != nil {
 		result.err = err
 		result.duration = time.Since(start)
-		return NewTransactionFuncResult(*result)
+		return result
 	}
 
 	result.Value = val
 	result.duration = time.Since(start)
-	return NewTransactionFuncResult(*result)
+	return result
 }
 
 // beginTx starts a transaction. Uses BeginTx when context is available,

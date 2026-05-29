@@ -1,0 +1,311 @@
+package qwr
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"log/slog"
+	"runtime/debug"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// actor owns the writer connection and processes queued jobs one at a time, in
+// order. It is the default ordered path; Write() bypasses it by going straight
+// to the 1-conn writer pool (see refactor §2.1). The actor consumes the small
+// job interface and knows nothing about contexts: a ctx-aware job carries its
+// own ctx and execution deadline.
+//
+// Shutdown is driven solely by the quit channel (closed once via shutdownOnce).
+// The actor selects on queue + quit only; a manager-level context never governs
+// its lifecycle, so a cancelled context can no longer strand it (refactor §2.3).
+// The queue is never closed, so a submit racing shutdown cannot panic on a
+// closed channel: submitters select on quit and back out instead.
+type actor struct {
+	db           *sql.DB
+	queue        chan workItem
+	quit         chan struct{}
+	workerWg     sync.WaitGroup
+	events       *EventBus
+	writeCache   *StmtCache
+	shutdownOnce sync.Once
+
+	// inFlight counts jobs that have been accepted but not yet completed: those
+	// still queued plus the one executing. It is incremented just before a job is
+	// enqueued and decremented when processJob finishes, so a waiter never sees an
+	// executing job as idle. idleCh is closed and replaced on every inFlight -> 0
+	// transition, broadcasting to all waiters in WaitForIdle; idleMu guards the swap.
+	inFlight atomic.Int64
+	idleMu   sync.Mutex
+	idleCh   chan struct{}
+
+	queueSubmitTimeout time.Duration
+}
+
+// workItem is one unit on the actor's queue: the job plus the bookkeeping the
+// actor needs (submit time, optional result channel for blocking callers, and
+// the dispatch mode that decides how a failure is routed).
+type workItem struct {
+	job        job
+	dispatch   DispatchMode
+	queuedAt   time.Time
+	resultChan chan jobResult
+}
+
+// newActor creates an actor bound to the writer pool and its statement cache.
+func newActor(db *sql.DB, queueDepth int, events *EventBus, writeCache *StmtCache, options Options) *actor {
+	return &actor{
+		db:                 db,
+		queue:              make(chan workItem, queueDepth),
+		quit:               make(chan struct{}),
+		idleCh:             make(chan struct{}),
+		events:             events,
+		writeCache:         writeCache,
+		queueSubmitTimeout: options.QueueSubmitTimeout,
+	}
+}
+
+// Start begins the actor's processing loop.
+func (a *actor) Start() {
+	a.workerWg.Go(func() {
+		a.run()
+	})
+	a.events.Emit(Event{Type: EventWorkerStarted})
+}
+
+// Stop shuts the actor down. Closing quit rejects new submissions and tells the
+// actor to drain whatever is already buffered before exiting. Safe to call more
+// than once; only the first call takes effect.
+func (a *actor) Stop() error {
+	a.shutdownOnce.Do(func() {
+		close(a.quit)
+		a.workerWg.Wait()
+		a.events.Emit(Event{Type: EventWorkerStopped})
+	})
+
+	return nil
+}
+
+// acquire records one more accepted-but-incomplete job. Call it immediately
+// before enqueuing so a waiter can never observe the queue as empty while a job
+// is about to be sent.
+func (a *actor) acquire() {
+	a.inFlight.Add(1)
+}
+
+// release records that a job has completed (or that an acquired job was never
+// enqueued, e.g. the submit was cancelled). On the transition back to zero it
+// closes and replaces idleCh, waking every waiter in WaitForIdle.
+func (a *actor) release() {
+	if a.inFlight.Add(-1) == 0 {
+		a.idleMu.Lock()
+		close(a.idleCh)
+		a.idleCh = make(chan struct{})
+		a.idleMu.Unlock()
+	}
+}
+
+// idleSignal returns the channel that closes on the next inFlight -> 0
+// transition. Callers must capture it before checking inFlight so a completion
+// racing the check cannot be missed.
+func (a *actor) idleSignal() <-chan struct{} {
+	a.idleMu.Lock()
+	defer a.idleMu.Unlock()
+	return a.idleCh
+}
+
+// running reports whether the actor is still accepting work; it returns false
+// once Stop has closed quit. The check is advisory: a caller may observe true
+// and still race a concurrent Stop, in which case the submit paths select on
+// quit and back out rather than send.
+func (a *actor) running() bool {
+	select {
+	case <-a.quit:
+		return false
+	default:
+		return true
+	}
+}
+
+// enqueue places item on the queue, bounded by the submit-step wait: the
+// earliest of the caller's ctx deadline (when ctx is non-nil) and
+// QueueSubmitTimeout (refactor §2.16). A non-blocking send avoids allocating a
+// timer in the common case where the queue has space. enqueue owns the
+// acquire/release balance for a failed submit.
+func (a *actor) enqueue(ctx context.Context, item workItem) error {
+	a.acquire()
+
+	// Fast path: the queue has space.
+	select {
+	case a.queue <- item:
+		return nil
+	case <-a.quit:
+		a.release()
+		return ErrWorkerNotRunning
+	default:
+	}
+
+	var ctxDone <-chan struct{}
+	if ctx != nil {
+		ctxDone = ctx.Done()
+	}
+
+	timer := time.NewTimer(a.queueSubmitTimeout)
+	defer timer.Stop()
+
+	select {
+	case a.queue <- item:
+		return nil
+	case <-ctxDone:
+		a.release()
+		return ctx.Err()
+	case <-timer.C:
+		a.release()
+		return ErrQueueTimeout
+	case <-a.quit:
+		a.release()
+		return ErrWorkerNotRunning
+	}
+}
+
+// submit queues a job without waiting for its result (the Async path). It
+// returns the job ID and any submit-step error.
+func (a *actor) submit(ctx context.Context, j job, dispatch DispatchMode) (int64, error) {
+	item := workItem{job: j, dispatch: dispatch, queuedAt: time.Now()}
+	if err := a.enqueue(ctx, item); err != nil {
+		return j.id(), err
+	}
+	a.events.Emit(Event{Type: EventJobQueued, JobID: j.id(), JobType: j.jobType()})
+	return j.id(), nil
+}
+
+// submitWait queues a job and blocks until it resolves (the Exec path). The
+// returned error is the submit-step or wait error only; the job's own execution
+// error travels in the jobResult and is surfaced by the caller.
+func (a *actor) submitWait(ctx context.Context, j job, dispatch DispatchMode) (jobResult, error) {
+	resultChan := make(chan jobResult, 1)
+	item := workItem{job: j, dispatch: dispatch, queuedAt: time.Now(), resultChan: resultChan}
+
+	if err := a.enqueue(ctx, item); err != nil {
+		return jobResult{}, err
+	}
+	a.events.Emit(Event{Type: EventJobQueued, JobID: j.id(), JobType: j.jobType()})
+
+	var ctxDone <-chan struct{}
+	if ctx != nil {
+		ctxDone = ctx.Done()
+	}
+
+	// The job is enqueued; processJob now owns its release. These branches just
+	// stop waiting for the result, they do not undo the in-flight accounting.
+	select {
+	case result := <-resultChan:
+		return result, nil
+	case <-ctxDone:
+		return jobResult{}, ctx.Err()
+	case <-a.quit:
+		return jobResult{}, ErrWorkerNotRunning
+	}
+}
+
+// run pulls jobs off the queue until shutdown. Quit is the sole stop signal: a
+// manager-level context never reaches here, so cancelling it cannot strand the
+// actor (refactor §2.3). On quit the actor drains any jobs already buffered,
+// then returns, so work submitted just before shutdown still runs.
+func (a *actor) run() {
+	for {
+		select {
+		case item := <-a.queue:
+			a.processJob(item)
+
+		case <-a.quit:
+			for {
+				select {
+				case item := <-a.queue:
+					a.processJob(item)
+				default:
+					return
+				}
+			}
+		}
+	}
+}
+
+// processJob runs a single job and emits its lifecycle events.
+func (a *actor) processJob(item workItem) {
+	// Every enqueued item was acquired at submit time; release it here so the
+	// in-flight count drops (and WaitForIdle is signalled) once the job is done.
+	defer a.release()
+
+	queueWait := time.Since(item.queuedAt)
+	start := time.Now()
+
+	a.events.Emit(Event{
+		Type:      EventJobStarted,
+		JobID:     item.job.id(),
+		JobType:   item.job.jobType(),
+		Dispatch:  item.dispatch,
+		QueueWait: queueWait,
+	})
+
+	// Run the job, recovering any panic into a failed result so a single bad job
+	// fails alone instead of crashing the actor goroutine.
+	result := a.runJob(item)
+
+	execTime := time.Since(start)
+
+	if result.err != nil {
+		a.events.Emit(Event{
+			Type:        EventJobFailed,
+			JobID:       item.job.id(),
+			JobType:     item.job.jobType(),
+			Dispatch:    item.dispatch,
+			SQL:         result.sql,
+			QueueWait:   queueWait,
+			ExecTime:    execTime,
+			Err:         result.err,
+			ErrCategory: ClassifyError(result.err, "job").Category,
+			Attempt:     result.attempt,
+		})
+	} else {
+		a.events.Emit(Event{
+			Type:      EventJobCompleted,
+			JobID:     item.job.id(),
+			JobType:   item.job.jobType(),
+			Dispatch:  item.dispatch,
+			SQL:       result.sql,
+			QueueWait: queueWait,
+			ExecTime:  execTime,
+			Attempt:   result.attempt,
+		})
+	}
+
+	// Deliver result if someone is waiting.
+	if item.resultChan != nil {
+		item.resultChan <- result
+		close(item.resultChan)
+	}
+}
+
+// runJob runs a job and converts any panic into a failed result. A panic during
+// execution (a driver panic, or the re-panic from a Transaction or Batch
+// rollback) would otherwise escape the actor goroutine and crash the whole
+// process; here it fails just that one job and the actor keeps running.
+func (a *actor) runJob(item workItem) (result jobResult) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("qwr: recovered panic in write actor",
+				"job_id", item.job.id(),
+				"job_type", item.job.jobType(),
+				"panic", r,
+				"stack", string(debug.Stack()))
+			result = jobResult{
+				id:  item.job.id(),
+				err: fmt.Errorf("%w: %v", ErrJobPanicked, r),
+			}
+		}
+	}()
+
+	return item.job.run(execEnv{db: a.db, writeCache: a.writeCache})
+}
