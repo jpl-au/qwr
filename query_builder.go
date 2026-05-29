@@ -18,8 +18,8 @@ var queryBuilderPool = sync.Pool{
 	},
 }
 
-// GetQueryBuilder gets a pre-allocated QueryBuilder object from pool
-func GetQueryBuilder() *QueryBuilder {
+// getQueryBuilder gets a pre-allocated QueryBuilder object from pool
+func getQueryBuilder() *QueryBuilder {
 	qb, ok := queryBuilderPool.Get().(*QueryBuilder)
 	if !ok {
 		panic("qwr: pool corruption detected - object in queryBuilderPool is not a *QueryBuilder")
@@ -27,8 +27,8 @@ func GetQueryBuilder() *QueryBuilder {
 	return qb
 }
 
-// ReleaseQueryBuilder returns a QueryBuilder to the pool after cleaning it
-func ReleaseQueryBuilder(qb *QueryBuilder) {
+// releaseQueryBuilder returns a QueryBuilder to the pool after cleaning it
+func releaseQueryBuilder(qb *QueryBuilder) {
 	if qb != nil {
 		// Reset QueryBuilder fields
 		qb.manager = nil
@@ -91,12 +91,12 @@ func (qb *QueryBuilder) GenID() *QueryBuilder {
 // Returns a QueryResult containing SQL result, error, duration, and query ID.
 func (qb *QueryBuilder) Write() (*QueryResult, error) {
 	if err := qb.validate(); err != nil {
-		ReleaseQueryBuilder(qb)
+		releaseQueryBuilder(qb)
 		return nil, err
 	}
 
 	if qb.manager.writer == nil {
-		ReleaseQueryBuilder(qb)
+		releaseQueryBuilder(qb)
 		return nil, ErrWriterDisabled
 	}
 
@@ -144,7 +144,7 @@ func (qb *QueryBuilder) Write() (*QueryResult, error) {
 		})
 	}
 
-	ReleaseQueryBuilder(qb)
+	releaseQueryBuilder(qb)
 	return result, result.err
 }
 
@@ -153,17 +153,17 @@ func (qb *QueryBuilder) Write() (*QueryResult, error) {
 // Failed async queries are automatically added to the error queue for inspection or retry.
 func (qb *QueryBuilder) Async() (int64, error) {
 	if err := qb.validate(); err != nil {
-		ReleaseQueryBuilder(qb)
+		releaseQueryBuilder(qb)
 		return 0, err
 	}
 
 	if qb.manager.writer == nil || qb.manager.actor == nil {
-		ReleaseQueryBuilder(qb)
+		releaseQueryBuilder(qb)
 		return 0, ErrWriterDisabled
 	}
 
 	if !qb.manager.actor.running() {
-		ReleaseQueryBuilder(qb)
+		releaseQueryBuilder(qb)
 		return 0, ErrWorkerNotRunning
 	}
 
@@ -176,7 +176,7 @@ func (qb *QueryBuilder) Async() (int64, error) {
 
 	_, submitErr := qb.manager.actor.submit(ctx, j, DispatchAsync)
 
-	ReleaseQueryBuilder(qb)
+	releaseQueryBuilder(qb)
 	return id, submitErr
 }
 
@@ -185,17 +185,17 @@ func (qb *QueryBuilder) Async() (int64, error) {
 // with other operations but the caller will block until completion.
 func (qb *QueryBuilder) Execute() (*QueryResult, error) {
 	if err := qb.validate(); err != nil {
-		ReleaseQueryBuilder(qb)
+		releaseQueryBuilder(qb)
 		return nil, err
 	}
 
 	if qb.manager.writer == nil || qb.manager.actor == nil {
-		ReleaseQueryBuilder(qb)
+		releaseQueryBuilder(qb)
 		return nil, ErrWriterDisabled
 	}
 
 	if !qb.manager.actor.running() {
-		ReleaseQueryBuilder(qb)
+		releaseQueryBuilder(qb)
 		return nil, ErrWorkerNotRunning
 	}
 
@@ -206,13 +206,13 @@ func (qb *QueryBuilder) Execute() (*QueryResult, error) {
 
 	result, err := qb.manager.actor.submitWait(ctx, j, DispatchSync)
 	if err != nil {
-		ReleaseQueryBuilder(qb)
+		releaseQueryBuilder(qb)
 		return nil, err
 	}
 
 	qr, ok := result.value.(*QueryResult)
 	if !ok {
-		ReleaseQueryBuilder(qb)
+		releaseQueryBuilder(qb)
 		// A panicked job carries its error but no typed result; surface it.
 		if result.err != nil {
 			return nil, result.err
@@ -220,7 +220,7 @@ func (qb *QueryBuilder) Execute() (*QueryResult, error) {
 		return nil, ErrInvalidResult
 	}
 
-	ReleaseQueryBuilder(qb)
+	releaseQueryBuilder(qb)
 	return qr, qr.err
 }
 
@@ -231,15 +231,15 @@ func (qb *QueryBuilder) Execute() (*QueryResult, error) {
 // the opt-in observed one, paying for a handle only where a caller wants it.
 func (qb *QueryBuilder) Submit() *AsyncResult[*QueryResult] {
 	if err := qb.validate(); err != nil {
-		ReleaseQueryBuilder(qb)
+		releaseQueryBuilder(qb)
 		return newAsyncResult[*QueryResult](resolvedResult(jobResult{err: err}))
 	}
 	if qb.manager.writer == nil || qb.manager.actor == nil {
-		ReleaseQueryBuilder(qb)
+		releaseQueryBuilder(qb)
 		return newAsyncResult[*QueryResult](resolvedResult(jobResult{err: ErrWriterDisabled}))
 	}
 	if !qb.manager.actor.running() {
-		ReleaseQueryBuilder(qb)
+		releaseQueryBuilder(qb)
 		return newAsyncResult[*QueryResult](resolvedResult(jobResult{err: ErrWorkerNotRunning}))
 	}
 
@@ -250,7 +250,7 @@ func (qb *QueryBuilder) Submit() *AsyncResult[*QueryResult] {
 	j := qb.queryJob(ctx)
 	sink := qb.manager.actor.submitHandle(ctx, j, DispatchAsync)
 
-	ReleaseQueryBuilder(qb)
+	releaseQueryBuilder(qb)
 	return newAsyncResult[*QueryResult](sink)
 }
 
@@ -292,12 +292,12 @@ func (qb *QueryBuilder) queryJob(ctx context.Context) job {
 // If you need query-specific context control, use Execute() or Async() instead.
 func (qb *QueryBuilder) Batch() (int64, error) {
 	if err := qb.validate(); err != nil {
-		ReleaseQueryBuilder(qb)
+		releaseQueryBuilder(qb)
 		return 0, err
 	}
 
 	if qb.manager.writer == nil || qb.manager.actor == nil || qb.manager.batcher == nil {
-		ReleaseQueryBuilder(qb)
+		releaseQueryBuilder(qb)
 		return 0, ErrWriterDisabled
 	}
 
@@ -316,7 +316,7 @@ func (qb *QueryBuilder) Batch() (int64, error) {
 	// Note: QueryBuilder context is deliberately ignored for batch operations.
 	err := qb.manager.batcher.Add(queryForBatch)
 
-	ReleaseQueryBuilder(qb)
+	releaseQueryBuilder(qb)
 	return id, err
 }
 
@@ -326,12 +326,12 @@ func (qb *QueryBuilder) Batch() (int64, error) {
 func (qb *QueryBuilder) Read() (*sql.Rows, error) {
 	reader, cache := qb.manager.readerPool()
 	if reader == nil {
-		ReleaseQueryBuilder(qb)
+		releaseQueryBuilder(qb)
 		return nil, ErrReaderDisabled
 	}
 
 	if qb.query.SQL == "" {
-		ReleaseQueryBuilder(qb)
+		releaseQueryBuilder(qb)
 		return nil, ErrInvalidQuery
 	}
 
@@ -352,7 +352,7 @@ func (qb *QueryBuilder) Read() (*sql.Rows, error) {
 				ErrCategory: ClassifyError(err, "read").Category,
 				ExecTime:    duration,
 			})
-			ReleaseQueryBuilder(qb)
+			releaseQueryBuilder(qb)
 			return nil, err
 		}
 
@@ -386,7 +386,7 @@ func (qb *QueryBuilder) Read() (*sql.Rows, error) {
 		})
 	}
 
-	ReleaseQueryBuilder(qb)
+	releaseQueryBuilder(qb)
 	return rows, err
 }
 
@@ -432,12 +432,12 @@ func (qb *QueryBuilder) ReadClose(fn func(*sql.Rows) error) error {
 func (qb *QueryBuilder) ReadRow() (*sql.Row, error) {
 	reader, cache := qb.manager.readerPool()
 	if reader == nil {
-		ReleaseQueryBuilder(qb)
+		releaseQueryBuilder(qb)
 		return nil, ErrReaderDisabled
 	}
 
 	if qb.query.SQL == "" {
-		ReleaseQueryBuilder(qb)
+		releaseQueryBuilder(qb)
 		return nil, ErrInvalidQuery
 	}
 
@@ -458,7 +458,7 @@ func (qb *QueryBuilder) ReadRow() (*sql.Row, error) {
 				ErrCategory: ClassifyError(err, "read").Category,
 				ExecTime:    duration,
 			})
-			ReleaseQueryBuilder(qb)
+			releaseQueryBuilder(qb)
 			return nil, err
 		}
 
@@ -485,7 +485,7 @@ func (qb *QueryBuilder) ReadRow() (*sql.Row, error) {
 		ExecTime: duration,
 	})
 
-	ReleaseQueryBuilder(qb)
+	releaseQueryBuilder(qb)
 	return row, nil // Preparation errors are handled above; Scan errors are caller's responsibility
 }
 
@@ -493,7 +493,7 @@ func (qb *QueryBuilder) ReadRow() (*sql.Row, error) {
 // Only call this if you don't execute the query (Write/Async/Execute/Read/ReadRow).
 // All execution methods automatically release the QueryBuilder when complete.
 func (qb *QueryBuilder) Release() {
-	ReleaseQueryBuilder(qb)
+	releaseQueryBuilder(qb)
 }
 
 func (qb *QueryBuilder) validate() error {

@@ -21,7 +21,7 @@ type Manager struct {
 	reader         *sql.DB
 	writer         *sql.DB
 	actor          *actor
-	batcher        *BatchCollector
+	batcher        *batchCollector
 	retryQueue     *ErrorQueue      // retriable async failures (retry backlog)
 	errorQueue     *ErrorQueue      // terminal async failures (dead-letter)
 	retryConfig    RetryQueueConfig // governs auto-retry of the retry backlog
@@ -31,8 +31,8 @@ type Manager struct {
 	internalCtx    context.Context // Private batcher context, never the user's ctx (never nil)
 	readerProfile  *profile.Profile
 	writerProfile  *profile.Profile
-	readStmtCache  *StmtCache
-	writeStmtCache *StmtCache
+	readStmtCache  *stmtCache
+	writeStmtCache *stmtCache
 	path           string          // Database path for logging context
 	checkpoint     checkpoint.Mode // WAL checkpoint mode to run on Close()
 
@@ -84,7 +84,7 @@ func (m *Manager) Unsubscribe(id uint64) {
 
 // Query creates a new query with the given SQL and arguments
 func (m *Manager) Query(sql string, args ...any) *QueryBuilder {
-	qb := GetQueryBuilder()
+	qb := getQueryBuilder()
 	qb.manager = m
 	qb.query.SQL = sql
 	qb.query.prepared = m.options.UsePreparedStatements
@@ -127,7 +127,7 @@ func (m *Manager) route(c completion) {
 		m.routeFailure(j.query(), c.result.err, c.execTime, j.retry())
 
 	case batchOp:
-		br, ok := c.result.value.(*BatchResult)
+		br, ok := c.result.value.(*batchResult)
 		if !ok {
 			return
 		}
@@ -624,7 +624,7 @@ func (m *Manager) attachOnWriter(att attachment) error {
 // readerPool returns the current reader pool and its statement cache as a
 // consistent pair. ResetReaderPool can swap both at runtime, so callers must
 // fetch them together under readerMu rather than reading the fields directly.
-func (m *Manager) readerPool() (*sql.DB, *StmtCache) {
+func (m *Manager) readerPool() (*sql.DB, *stmtCache) {
 	m.readerMu.RLock()
 	defer m.readerMu.RUnlock()
 	return m.reader, m.readStmtCache
@@ -708,7 +708,7 @@ func (m *Manager) ResetReaderPool() error {
 		return errors.Join(fmt.Errorf("failed to verify new reader pool: %w", err), newReader.Close())
 	}
 
-	newCache, err := NewStmtCache(m.events, m.options)
+	newCache, err := newStmtCache(m.events, m.options)
 	if err != nil {
 		return errors.Join(fmt.Errorf("failed to create reader statement cache: %w", err), newReader.Close())
 	}

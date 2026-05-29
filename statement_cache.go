@@ -8,26 +8,26 @@ import (
 	"github.com/dgraph-io/ristretto/v2"
 )
 
-// StmtCache is a high-performance prepared statement cache using ristretto
+// stmtCache is a high-performance prepared statement cache using ristretto
 // for optimal concurrent access with LRU eviction. Stores SQL prepared
 // statements keyed by their query string.
-type StmtCache struct {
+type stmtCache struct {
 	cache   *ristretto.Cache[string, *sql.Stmt] // LRU cache with eviction
 	events  *EventBus
 	options Options
 	closed  atomic.Bool
 }
 
-// NewStmtCache creates a prepared statement cache with LRU eviction, sized by
+// newStmtCache creates a prepared statement cache with LRU eviction, sized by
 // options.StmtCacheMaxSize. A non-positive size disables caching entirely: it
 // returns a nil cache, and callers fall back to direct (uncached) execution.
-func NewStmtCache(events *EventBus, options Options) (*StmtCache, error) {
+func newStmtCache(events *EventBus, options Options) (*stmtCache, error) {
 	maxSize := options.StmtCacheMaxSize
 	if maxSize <= 0 {
 		return nil, nil // caching disabled
 	}
 
-	cache := &StmtCache{
+	cache := &stmtCache{
 		events:  events,
 		options: options,
 	}
@@ -62,7 +62,7 @@ func NewStmtCache(events *EventBus, options Options) (*StmtCache, error) {
 }
 
 // Get retrieves a prepared statement from cache or prepares it if not found
-func (c *StmtCache) Get(db *sql.DB, query string) (*sql.Stmt, error) {
+func (c *stmtCache) Get(db *sql.DB, query string) (*sql.Stmt, error) {
 	if c.closed.Load() {
 		return nil, ErrCacheClosed
 	}
@@ -96,13 +96,13 @@ func (c *StmtCache) Get(db *sql.DB, query string) (*sql.Stmt, error) {
 
 // Clear closes all cached statements and clears the cache.
 // The cache remains usable after Clear() - new statements will be prepared on demand.
-func (c *StmtCache) Clear() {
+func (c *stmtCache) Clear() {
 	c.cache.Clear()
 }
 
 // Close gracefully shuts down the cache.
 // After Close(), the cache cannot be used - Get() will return ErrCacheClosed.
-func (c *StmtCache) Close() {
+func (c *stmtCache) Close() {
 	c.closed.Store(true)
 	c.cache.Close()
 }

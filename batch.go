@@ -7,8 +7,8 @@ import (
 	"time"
 )
 
-// BatchCollector manages automatic batching of queries for asynchronous execution.
-type BatchCollector struct {
+// batchCollector manages automatic batching of queries for asynchronous execution.
+type batchCollector struct {
 	queries []Query         // Current batch of queries awaiting execution
 	timer   *time.Timer     // Timer for timeout-based batch flushing
 	mutex   sync.Mutex      // Protects batch state during concurrent access
@@ -24,13 +24,13 @@ type BatchCollector struct {
 	dropToDLQ func(queries []Query, err error)
 }
 
-// NewBatchCollector creates a new batch collector with pre-allocated capacity and context.
-func NewBatchCollector(ctx context.Context, a *actor, events *EventBus, options Options, dbPath string) *BatchCollector {
+// newBatchCollector creates a new batch collector with pre-allocated capacity and context.
+func newBatchCollector(ctx context.Context, a *actor, events *EventBus, options Options, dbPath string) *batchCollector {
 	if ctx == nil {
-		panic("BatchCollector requires a non-nil context")
+		panic("batchCollector requires a non-nil context")
 	}
 
-	return &BatchCollector{
+	return &batchCollector{
 		queries: make([]Query, 0, options.BatchSize),
 		actor:   a,
 		events:  events,
@@ -42,7 +42,7 @@ func NewBatchCollector(ctx context.Context, a *actor, events *EventBus, options 
 
 // Add adds a query to the current batch for eventual execution.
 // Returns ErrQueueFull if a size-triggered flush cannot submit to the actor queue.
-func (bc *BatchCollector) Add(q Query) error {
+func (bc *batchCollector) Add(q Query) error {
 	q.async = true
 
 	bc.mutex.Lock()
@@ -66,7 +66,7 @@ func (bc *BatchCollector) Add(q Query) error {
 }
 
 // startBatchTimer starts the timeout timer for batch flushing
-func (bc *BatchCollector) startBatchTimer() {
+func (bc *batchCollector) startBatchTimer() {
 	bc.timer = time.AfterFunc(bc.options.BatchTimeout, func() {
 		bc.mutex.Lock()
 		defer bc.mutex.Unlock()
@@ -80,36 +80,36 @@ func (bc *BatchCollector) startBatchTimer() {
 
 // flushBatch processes and submits the current batch (must be called with mutex held).
 // Returns ErrQueueFull if the actor queue cannot accept the batch.
-func (bc *BatchCollector) flushBatch(reason string) error {
+func (bc *batchCollector) flushBatch(reason string) error {
 	if len(bc.queries) == 0 {
 		return nil
 	}
 
 	batchSize := len(bc.queries)
-	batchJob := BatchJob{
+	bj := batchJob{
 		Queries:   make([]Query, len(bc.queries)),
 		id:        nextJobID(),
 		stmtCache: bc.actor.writeCache,
 	}
-	copy(batchJob.Queries, bc.queries)
+	copy(bj.Queries, bc.queries)
 
 	bc.events.Emit(Event{
 		Type:        EventBatchFlushed,
-		BatchID:     batchJob.id,
+		BatchID:     bj.id,
 		BatchSize:   batchSize,
 		BatchReason: reason,
 	})
 
 	// Process batch (inline inserts if enabled)
 	if bc.options.InlineInserts && batchSize > 1 {
-		if combined, ok := bc.inlineInserts(batchJob.Queries); ok {
+		if combined, ok := bc.inlineInserts(bj.Queries); ok {
 			bc.events.Emit(Event{
 				Type:          EventBatchInlineOptimised,
-				BatchID:       batchJob.id,
-				OriginalCount: len(batchJob.Queries),
+				BatchID:       bj.id,
+				OriginalCount: len(bj.Queries),
 				CombinedCount: len(combined),
 			})
-			batchJob.Queries = combined
+			bj.Queries = combined
 		}
 	}
 
@@ -121,33 +121,33 @@ func (bc *BatchCollector) flushBatch(reason string) error {
 	}
 
 	// Submit to actor queue
-	return bc.submitBatch(batchJob)
+	return bc.submitBatch(bj)
 }
 
 // submitBatch sends the batch to the actor queue, bounded by the submit-step
 // timeout (QueueSubmitTimeout). On failure the batch's queries route to the
 // dead-letter queue rather than vanishing (refactor §2.4). Returns
 // ErrWorkerNotRunning or the submit-step error if submission fails.
-func (bc *BatchCollector) submitBatch(batchJob BatchJob) error {
+func (bc *batchCollector) submitBatch(bj batchJob) error {
 	if !bc.actor.running() {
-		bc.events.Emit(Event{Type: EventBatchSubmitFailed, BatchID: batchJob.id, BatchReason: "worker_not_running"})
-		bc.routeDropped(batchJob.Queries, ErrWorkerNotRunning)
+		bc.events.Emit(Event{Type: EventBatchSubmitFailed, BatchID: bj.id, BatchReason: "worker_not_running"})
+		bc.routeDropped(bj.Queries, ErrWorkerNotRunning)
 		return ErrWorkerNotRunning
 	}
 
-	if _, err := bc.actor.submit(bc.ctx, bareBatch{batch: batchJob}, DispatchAsync); err != nil {
-		bc.events.Emit(Event{Type: EventBatchSubmitFailed, BatchID: batchJob.id, BatchReason: "queue_full"})
-		bc.routeDropped(batchJob.Queries, err)
+	if _, err := bc.actor.submit(bc.ctx, bareBatch{batch: bj}, DispatchAsync); err != nil {
+		bc.events.Emit(Event{Type: EventBatchSubmitFailed, BatchID: bj.id, BatchReason: "queue_full"})
+		bc.routeDropped(bj.Queries, err)
 		return err
 	}
 
-	bc.events.Emit(Event{Type: EventBatchSubmitted, BatchID: batchJob.id, BatchSize: len(batchJob.Queries)})
+	bc.events.Emit(Event{Type: EventBatchSubmitted, BatchID: bj.id, BatchSize: len(bj.Queries)})
 	return nil
 }
 
 // routeDropped sends a failed flush's queries to the dead-letter queue when a
 // route is configured.
-func (bc *BatchCollector) routeDropped(queries []Query, err error) {
+func (bc *batchCollector) routeDropped(queries []Query, err error) {
 	if bc.dropToDLQ != nil {
 		bc.dropToDLQ(queries, err)
 	}
@@ -155,7 +155,7 @@ func (bc *BatchCollector) routeDropped(queries []Query, err error) {
 
 // Close flushes any pending batch and stops the timer.
 // Returns ErrQueueFull if the final batch cannot be submitted.
-func (bc *BatchCollector) Close() error {
+func (bc *batchCollector) Close() error {
 	bc.mutex.Lock()
 	defer bc.mutex.Unlock()
 
@@ -168,30 +168,30 @@ func (bc *BatchCollector) Close() error {
 		return nil
 	}
 
-	batchJob := BatchJob{
+	bj := batchJob{
 		Queries:   make([]Query, len(bc.queries)),
 		id:        nextJobID(),
 		stmtCache: bc.actor.writeCache,
 	}
-	copy(batchJob.Queries, bc.queries)
+	copy(bj.Queries, bc.queries)
 
 	bc.events.Emit(Event{
 		Type:        EventBatchFlushed,
-		BatchID:     batchJob.id,
+		BatchID:     bj.id,
 		BatchSize:   len(bc.queries),
 		BatchReason: "close",
 	})
 
 	// Process final batch
 	if bc.options.InlineInserts && len(bc.queries) > 1 {
-		if combined, ok := bc.inlineInserts(batchJob.Queries); ok {
+		if combined, ok := bc.inlineInserts(bj.Queries); ok {
 			bc.events.Emit(Event{
 				Type:          EventBatchInlineOptimised,
-				BatchID:       batchJob.id,
-				OriginalCount: len(batchJob.Queries),
+				BatchID:       bj.id,
+				OriginalCount: len(bj.Queries),
 				CombinedCount: len(combined),
 			})
-			batchJob.Queries = combined
+			bj.Queries = combined
 		}
 	}
 
@@ -199,13 +199,13 @@ func (bc *BatchCollector) Close() error {
 
 	// Synchronous submission for close
 	if !bc.actor.running() {
-		bc.events.Emit(Event{Type: EventBatchSubmitFailed, BatchID: batchJob.id, BatchReason: "worker_not_running"})
+		bc.events.Emit(Event{Type: EventBatchSubmitFailed, BatchID: bj.id, BatchReason: "worker_not_running"})
 		return ErrWorkerNotRunning
 	}
 
 	sink := newPendingResult()
 	item := workItem{
-		job:      bareBatch{batch: batchJob},
+		job:      bareBatch{batch: bj},
 		dispatch: DispatchAsync,
 		queuedAt: time.Now(),
 		sink:     sink,
@@ -214,19 +214,19 @@ func (bc *BatchCollector) Close() error {
 	bc.actor.acquire()
 	select {
 	case bc.actor.queue <- item:
-		bc.events.Emit(Event{Type: EventJobQueued, JobID: batchJob.id, JobType: JobTypeBatch})
+		bc.events.Emit(Event{Type: EventJobQueued, JobID: bj.id, JobType: JobTypeBatch})
 		<-sink.done // Wait for completion during close
 		return nil
 	default:
 		bc.actor.release()
-		bc.events.Emit(Event{Type: EventBatchSubmitFailed, BatchID: batchJob.id, BatchReason: "queue_full"})
+		bc.events.Emit(Event{Type: EventBatchSubmitFailed, BatchID: bj.id, BatchReason: "queue_full"})
 		return ErrQueueFull
 	}
 }
 
 // Discard drops the pending buffer in one shot and returns the dropped queries.
 // It stops the flush timer; a later Add starts a fresh batch and timer.
-func (bc *BatchCollector) Discard() []Query {
+func (bc *batchCollector) Discard() []Query {
 	bc.mutex.Lock()
 	defer bc.mutex.Unlock()
 
@@ -256,7 +256,7 @@ const maxBoundParameters = 32766
 // SQL into single multi-row INSERTs. Each SQL group is split into chunks small
 // enough to stay within SQLite's bound-parameter limit before combining, so a
 // large group becomes several multi-row INSERTs rather than one oversized one.
-func (bc *BatchCollector) inlineInserts(items []Query) ([]Query, bool) {
+func (bc *batchCollector) inlineInserts(items []Query) ([]Query, bool) {
 	if len(items) < 2 {
 		return items, false
 	}
@@ -343,7 +343,7 @@ func chunkByParamBudget(group []Query) [][]Query {
 // placeholder-count invariant rejects shapes that cannot be safely combined: a
 // caller-side multi-tuple VALUES, or an UPSERT with a placeholder in its action
 // clause both fail the count and route per-statement instead.
-func (bc *BatchCollector) combineInsertGroup(queries []Query) (string, []any, bool) {
+func (bc *batchCollector) combineInsertGroup(queries []Query) (string, []any, bool) {
 	if len(queries) < 2 {
 		return "", nil, false
 	}

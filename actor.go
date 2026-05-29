@@ -28,7 +28,7 @@ type actor struct {
 	quit         chan struct{}
 	workerWg     sync.WaitGroup
 	events       *EventBus
-	writeCache   *StmtCache
+	writeCache   *stmtCache
 	shutdownOnce sync.Once
 
 	// inFlight counts jobs that have been accepted but not yet completed: those
@@ -72,7 +72,7 @@ type workItem struct {
 }
 
 // newActor creates an actor bound to the writer pool and its statement cache.
-func newActor(db *sql.DB, queueDepth int, events *EventBus, writeCache *StmtCache, options Options) *actor {
+func newActor(db *sql.DB, queueDepth int, events *EventBus, writeCache *stmtCache, options Options) *actor {
 	return &actor{
 		db:                 db,
 		queue:              make(chan workItem, queueDepth),

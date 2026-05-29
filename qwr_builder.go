@@ -396,7 +396,7 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 		seen[att.alias] = true
 	}
 
-	// Ensure internalCtx is never nil - required by BatchCollector
+	// Ensure internalCtx is never nil - required by batchCollector
 	if mb.m.internalCtx == nil {
 		mb.m.internalCtx = context.Background()
 	}
@@ -466,7 +466,7 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 
 		// Initialise reader statement cache
 		var err error
-		mb.m.readStmtCache, err = NewStmtCache(mb.m.events, mb.m.options)
+		mb.m.readStmtCache, err = newStmtCache(mb.m.events, mb.m.options)
 		if err != nil {
 			cleanup()
 			return nil, fmt.Errorf("failed to create reader statement cache: %w", err)
@@ -502,7 +502,7 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 		mb.m.writer.SetMaxOpenConns(1)
 
 		// Initialise writer statement cache
-		mb.m.writeStmtCache, err = NewStmtCache(mb.m.events, mb.m.options)
+		mb.m.writeStmtCache, err = newStmtCache(mb.m.events, mb.m.options)
 		if err != nil {
 			cleanup()
 			return nil, fmt.Errorf("failed to create writer statement cache: %w", err)
@@ -543,7 +543,7 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 		go mb.m.routeFailures()
 
 		// Initialise batch collector
-		mb.m.batcher = NewBatchCollector(
+		mb.m.batcher = newBatchCollector(
 			mb.m.internalCtx,
 			mb.m.actor,
 			mb.m.events,

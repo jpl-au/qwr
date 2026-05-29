@@ -24,7 +24,7 @@ type job interface {
 // inside their own run.
 type execEnv struct {
 	db         *sql.DB
-	writeCache *StmtCache
+	writeCache *stmtCache
 }
 
 // jobResult is the actor's internal result. The shape-specific typed result
@@ -195,8 +195,8 @@ type batchOp interface {
 	batchQueries() []Query
 }
 
-// bareBatch / ctxBatch wrap an auto-batcher BatchJob.
-type bareBatch struct{ batch BatchJob }
+// bareBatch / ctxBatch wrap an auto-batcher batchJob.
+type bareBatch struct{ batch batchJob }
 
 func (j bareBatch) batchQueries() []Query { return j.batch.Queries }
 func (j ctxBatch) batchQueries() []Query  { return j.batch.Queries }
@@ -210,7 +210,7 @@ func (j bareBatch) run(e execEnv) jobResult {
 }
 
 type ctxBatch struct {
-	batch BatchJob
+	batch batchJob
 	ctx   context.Context
 }
 

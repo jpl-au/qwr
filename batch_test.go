@@ -131,7 +131,7 @@ func TestBatchFlushSaturationRoutesToDLQ(t *testing.T) {
 	a := newActor(nil, 0, events, nil, Options{QueueSubmitTimeout: 10 * time.Millisecond})
 
 	var dropped []Query
-	bc := &BatchCollector{
+	bc := &batchCollector{
 		actor:     a,
 		events:    events,
 		options:   DefaultOptions,
@@ -139,7 +139,7 @@ func TestBatchFlushSaturationRoutesToDLQ(t *testing.T) {
 		dropToDLQ: func(qs []Query, _ error) { dropped = append(dropped, qs...) },
 	}
 
-	bj := BatchJob{
+	bj := batchJob{
 		Queries: []Query{{SQL: "INSERT INTO t VALUES (1)", id: 1}, {SQL: "INSERT INTO t VALUES (2)", id: 2}},
 		id:      99,
 	}

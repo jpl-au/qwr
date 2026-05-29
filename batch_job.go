@@ -6,11 +6,11 @@ import (
 	"time"
 )
 
-// BatchJob represents a collection of queries to be executed as a batch.
-type BatchJob struct {
+// batchJob represents a collection of queries to be executed as a batch.
+type batchJob struct {
 	Queries   []Query
 	id        int64
-	stmtCache *StmtCache // optional cache for prepared statement reuse within the batch
+	stmtCache *stmtCache // optional cache for prepared statement reuse within the batch
 }
 
 // execute runs each query in the batch on a best-effort basis (refactor §2.7):
@@ -20,9 +20,9 @@ type BatchJob struct {
 // they own the grouping. Per-statement outcomes are collected in Results, and
 // the overall err is set to the first failure so the failure router sees the
 // completion and routes each failed statement individually.
-func (b BatchJob) execute(ctx context.Context, db *sql.DB) *BatchResult {
+func (b batchJob) execute(ctx context.Context, db *sql.DB) *batchResult {
 	start := time.Now()
-	result := &BatchResult{
+	result := &batchResult{
 		id:      b.id,
 		Results: make([]*QueryResult, len(b.Queries)),
 	}
@@ -74,6 +74,6 @@ func (b BatchJob) execute(ctx context.Context, db *sql.DB) *BatchResult {
 }
 
 // ID returns the unique identifier for this batch
-func (b BatchJob) ID() int64 {
+func (b batchJob) ID() int64 {
 	return b.id
 }
