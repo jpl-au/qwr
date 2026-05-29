@@ -78,6 +78,9 @@ const (
 	// EventBatchSubmitFailed is emitted when a batch cannot be queued.
 	// Fields: BatchID, BatchReason ("worker_not_running"|"queue_full").
 	EventBatchSubmitFailed
+	// EventBatchDiscarded is emitted when DiscardBatch drops the auto-batcher's
+	// pending buffer. Fields: DiscardedCount.
+	EventBatchDiscarded
 
 	// --- Error lifecycle ---
 	// Filter: ErrorEvents() (which also includes EventJobFailed,
@@ -236,6 +239,7 @@ var eventTypeNames = [...]string{
 	EventBatchInlineOptimised:       "EventBatchInlineOptimised",
 	EventBatchSubmitted:             "EventBatchSubmitted",
 	EventBatchSubmitFailed:          "EventBatchSubmitFailed",
+	EventBatchDiscarded:             "EventBatchDiscarded",
 	EventErrorStored:                "EventErrorStored",
 	EventErrorRemoved:               "EventErrorRemoved",
 	EventErrorQueueCleared:          "EventErrorQueueCleared",
@@ -329,11 +333,12 @@ type Event struct {
 
 	// --- Batch context ---
 	// Set by: Batch lifecycle events.
-	BatchID       int64
-	BatchSize     int
-	BatchReason   string // "size_limit", "timeout", "close"
-	OriginalCount int
-	CombinedCount int
+	BatchID        int64
+	BatchSize      int
+	BatchReason    string // "size_limit", "timeout", "close"
+	OriginalCount  int
+	CombinedCount  int
+	DiscardedCount int // number of pending queries dropped by DiscardBatch
 
 	// --- Cache context ---
 	// Set by: EventCacheHit, EventCacheMiss, EventCachePrepError.

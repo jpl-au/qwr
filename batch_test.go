@@ -2,6 +2,7 @@ package qwr
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -53,6 +54,68 @@ func TestBatchBestEffort(t *testing.T) {
 	// The failed member surfaced in the dead-letter queue.
 	if !eventually(func() bool { return len(mgr.Errors()) == 1 }) {
 		t.Errorf("failed batch member not captured in the dead-letter queue (got %d)", len(mgr.Errors()))
+	}
+}
+
+// TestDiscardBatch verifies DiscardBatch drops the pending buffer: the queries
+// never execute, each surfaces as ErrDiscarded in the dead-letter queue, and
+// EventBatchDiscarded carries the count (refactor §2.7).
+func TestDiscardBatch(t *testing.T) {
+	opts := DefaultOptions
+	opts.BatchSize = 100 // large, so the adds below never auto-flush
+	opts.BatchTimeout = 10 * time.Second
+
+	mgr, err := New(testDSN(t), opts).
+		ErrorQueue(QueueConfig{MaxSize: 100}).
+		Open()
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer mgr.Close()
+	setupTable(t, mgr)
+
+	var discardedCount int
+	mgr.SubscribeFiltered(func(e Event) { discardedCount = e.DiscardedCount },
+		func(t EventType) bool { return t == EventBatchDiscarded })
+
+	for i := range 3 {
+		if _, err := mgr.Query("INSERT INTO users (name) VALUES (?)", i).Batch(); err != nil {
+			t.Fatalf("batch add %d: %v", i, err)
+		}
+	}
+
+	if n := mgr.DiscardBatch(); n != 3 {
+		t.Errorf("DiscardBatch returned %d, want 3", n)
+	}
+	if discardedCount != 3 {
+		t.Errorf("EventBatchDiscarded count = %d, want 3", discardedCount)
+	}
+
+	// The discarded queries never ran.
+	if err := mgr.WaitForIdle(context.Background()); err != nil {
+		t.Fatalf("wait: %v", err)
+	}
+	row, err := mgr.Query("SELECT COUNT(*) FROM users").ReadRow()
+	if err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	var count int
+	if err := row.Scan(&count); err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if count != 0 {
+		t.Errorf("discarded queries should not have executed; found %d rows", count)
+	}
+
+	// Each surfaced as ErrDiscarded in the dead-letter queue.
+	errs := mgr.Errors()
+	if len(errs) != 3 {
+		t.Fatalf("dead-letter queue has %d entries, want 3", len(errs))
+	}
+	for _, je := range errs {
+		if !errors.Is(je.Err(), ErrDiscarded) {
+			t.Errorf("dead-letter entry err = %v, want ErrDiscarded", je.Err())
+		}
 	}
 }
 

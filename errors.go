@@ -39,6 +39,7 @@ var (
 	ErrQueueFull                 = errors.New("worker queue is full")
 	ErrNoReaderConfigured        = errors.New("no reader pool is configured")
 	ErrSubmitStalled             = errors.New("retry submission stalled: queue saturated past the stall deadline")
+	ErrDiscarded                 = errors.New("batch entry discarded before flush")
 )
 
 // ErrorCategory provides granular error classification for better handling

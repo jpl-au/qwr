@@ -219,6 +219,28 @@ func (bc *BatchCollector) Close() error {
 	}
 }
 
+// Discard drops the pending buffer in one shot and returns the dropped queries.
+// It stops the flush timer; a later Add starts a fresh batch and timer.
+func (bc *BatchCollector) Discard() []Query {
+	bc.mutex.Lock()
+	defer bc.mutex.Unlock()
+
+	if len(bc.queries) == 0 {
+		return nil
+	}
+
+	dropped := make([]Query, len(bc.queries))
+	copy(dropped, bc.queries)
+	bc.queries = bc.queries[:0]
+
+	if bc.timer != nil {
+		bc.timer.Stop()
+		bc.timer = nil
+	}
+
+	return dropped
+}
+
 // inlineInserts attempts to combine multiple INSERT statements with identical
 // SQL into single multi-row INSERTs.
 func (bc *BatchCollector) inlineInserts(items []Query) ([]Query, bool) {

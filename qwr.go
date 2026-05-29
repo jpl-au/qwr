@@ -200,6 +200,33 @@ func (m *Manager) routeFailure(failed Query, runErr error, execTime time.Duratio
 	})
 }
 
+// DiscardBatch drops the auto-batcher's pending buffer and returns the number
+// of queries dropped. Each dropped query surfaces as a JobError carrying
+// ErrDiscarded in the dead-letter queue, and EventBatchDiscarded is emitted with
+// the count (refactor §2.7). Because the auto-batcher is handle-free, the count
+// and the event are the observation path; there is no per-entry handle to
+// resolve. It is whole-buffer by design, not a per-entry cancel.
+func (m *Manager) DiscardBatch() int {
+	if m.batcher == nil {
+		return 0
+	}
+
+	dropped := m.batcher.Discard()
+	if len(dropped) == 0 {
+		return 0
+	}
+
+	for _, q := range dropped {
+		m.deadLetter(JobError{
+			Query:     q,
+			err:       ErrDiscarded,
+			timestamp: time.Now(),
+		})
+	}
+	m.events.Emit(Event{Type: EventBatchDiscarded, DiscardedCount: len(dropped)})
+	return len(dropped)
+}
+
 // deadLetter records a terminal async failure in the dead-letter queue. When
 // that queue is disabled the failure has already surfaced via EventJobFailed,
 // so nothing more is done.

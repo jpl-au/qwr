@@ -87,12 +87,12 @@ func WriteEvents() EventFilter {
 
 // BatchEvents returns a filter matching batch lifecycle events:
 // EventBatchQueryAdded, EventBatchFlushed, EventBatchInlineOptimised,
-// EventBatchSubmitted, EventBatchSubmitFailed.
+// EventBatchSubmitted, EventBatchSubmitFailed, EventBatchDiscarded.
 func BatchEvents() EventFilter {
 	return func(t EventType) bool {
 		switch t {
 		case EventBatchQueryAdded, EventBatchFlushed, EventBatchInlineOptimised,
-			EventBatchSubmitted, EventBatchSubmitFailed:
+			EventBatchSubmitted, EventBatchSubmitFailed, EventBatchDiscarded:
 			return true
 		}
 		return false
