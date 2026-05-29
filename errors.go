@@ -38,6 +38,8 @@ var (
 	ErrBackupConnection          = errors.New("failed to get connection for backup")
 	ErrBackupInvalidMethod       = errors.New("unknown backup method")
 	ErrQueueFull                 = errors.New("worker queue is full")
+	ErrNoReaderConfigured        = errors.New("no reader pool is configured")
+	ErrSubmitStalled             = errors.New("retry submission stalled: queue saturated past the stall deadline")
 )
 
 // ErrorCategory provides granular error classification for better handling
