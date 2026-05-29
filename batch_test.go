@@ -119,6 +119,39 @@ func TestDiscardBatch(t *testing.T) {
 	}
 }
 
+// TestBatchFlushSaturationRoutesToDLQ verifies that when a flush cannot place
+// its batch on a saturated queue, the queries route to the dead-letter queue
+// rather than being silently dropped (refactor §2.4).
+func TestBatchFlushSaturationRoutesToDLQ(t *testing.T) {
+	events := NewEventBus()
+	defer events.Close()
+
+	// An actor with a zero-capacity queue and no running loop: every submit
+	// times out promptly.
+	a := newActor(nil, 0, events, nil, Options{QueueSubmitTimeout: 10 * time.Millisecond})
+
+	var dropped []Query
+	bc := &BatchCollector{
+		actor:     a,
+		events:    events,
+		options:   DefaultOptions,
+		ctx:       context.Background(),
+		dropToDLQ: func(qs []Query, _ error) { dropped = append(dropped, qs...) },
+	}
+
+	bj := BatchJob{
+		Queries: []Query{{SQL: "INSERT INTO t VALUES (1)", id: 1}, {SQL: "INSERT INTO t VALUES (2)", id: 2}},
+		id:      99,
+	}
+
+	if err := bc.submitBatch(bj); err == nil {
+		t.Fatal("expected submitBatch to fail on a saturated queue")
+	}
+	if len(dropped) != 2 {
+		t.Errorf("expected 2 queries routed to the dead-letter queue, got %d", len(dropped))
+	}
+}
+
 // TestBatchTimeout verifies batches flush after timeout using synctest.
 func TestBatchTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

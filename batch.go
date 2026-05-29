@@ -17,6 +17,11 @@ type BatchCollector struct {
 	options Options         // Configuration options for batch behavior
 	dbPath  string          // Database path for logging context
 	ctx     context.Context // Context for batch flush submissions (never nil)
+
+	// dropToDLQ routes a flush's queries to the dead-letter queue when the
+	// submit step cannot place them on a saturated queue, so they are never
+	// silently lost (refactor §2.4). Set by the manager at construction.
+	dropToDLQ func(queries []Query, err error)
 }
 
 // NewBatchCollector creates a new batch collector with pre-allocated capacity and context.
@@ -119,32 +124,32 @@ func (bc *BatchCollector) flushBatch(reason string) error {
 	return bc.submitBatch(batchJob)
 }
 
-// submitBatch sends the batch to the actor queue.
-// Returns ErrWorkerNotRunning or ErrQueueFull if submission fails.
+// submitBatch sends the batch to the actor queue, bounded by the submit-step
+// timeout (QueueSubmitTimeout). On failure the batch's queries route to the
+// dead-letter queue rather than vanishing (refactor §2.4). Returns
+// ErrWorkerNotRunning or the submit-step error if submission fails.
 func (bc *BatchCollector) submitBatch(batchJob BatchJob) error {
 	if !bc.actor.running() {
 		bc.events.Emit(Event{Type: EventBatchSubmitFailed, BatchID: batchJob.id, BatchReason: "worker_not_running"})
+		bc.routeDropped(batchJob.Queries, ErrWorkerNotRunning)
 		return ErrWorkerNotRunning
 	}
 
-	item := workItem{
-		job:      bareBatch{batch: batchJob},
-		dispatch: DispatchAsync,
-		queuedAt: time.Now(),
+	if _, err := bc.actor.submit(bc.ctx, bareBatch{batch: batchJob}, DispatchAsync); err != nil {
+		bc.events.Emit(Event{Type: EventBatchSubmitFailed, BatchID: batchJob.id, BatchReason: "queue_full"})
+		bc.routeDropped(batchJob.Queries, err)
+		return err
 	}
 
-	// Acquire before the send (and under the collector's mutex, where this runs)
-	// so a waiter never sees both the batcher empty and the job not yet counted.
-	bc.actor.acquire()
-	select {
-	case bc.actor.queue <- item:
-		bc.events.Emit(Event{Type: EventJobQueued, JobID: batchJob.id, JobType: JobTypeBatch})
-		bc.events.Emit(Event{Type: EventBatchSubmitted, BatchID: batchJob.id, BatchSize: len(batchJob.Queries)})
-		return nil
-	default:
-		bc.actor.release()
-		bc.events.Emit(Event{Type: EventBatchSubmitFailed, BatchID: batchJob.id, BatchReason: "queue_full"})
-		return ErrQueueFull
+	bc.events.Emit(Event{Type: EventBatchSubmitted, BatchID: batchJob.id, BatchSize: len(batchJob.Queries)})
+	return nil
+}
+
+// routeDropped sends a failed flush's queries to the dead-letter queue when a
+// route is configured.
+func (bc *BatchCollector) routeDropped(queries []Query, err error) {
+	if bc.dropToDLQ != nil {
+		bc.dropToDLQ(queries, err)
 	}
 }
 

@@ -550,6 +550,15 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 			mb.m.options,
 			mb.path,
 		)
+
+		// A flush that cannot reach a saturated queue routes its queries to the
+		// dead-letter queue rather than dropping them (refactor §2.4).
+		manager := mb.m
+		mb.m.batcher.dropToDLQ = func(queries []Query, err error) {
+			for _, q := range queries {
+				manager.deadLetter(JobError{Query: q, err: err, timestamp: time.Now()})
+			}
+		}
 	}
 
 	mb.m.events.Emit(Event{Type: EventManagerOpened})
