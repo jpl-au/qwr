@@ -139,13 +139,41 @@ func (j ctxQuery) run(e execEnv) jobResult {
 	return jobResult{id: j.Query.id, err: res.err, value: res, sql: j.SQL, attempt: j.retries}
 }
 
+// txJob is implemented by the declarative-transaction variants so the failure
+// router can capture the whole transaction's statements as one grouped DLQ
+// entry (§2.7) and rebuild a retry job that re-runs the transaction with the
+// attempt count advanced.
+type txJob interface {
+	job
+	statements() []Statement
+	attempt() int
+	retry() job
+}
+
+// statementsOf converts a query slice into the JobError Statement slice.
+func statementsOf(queries []Query) []Statement {
+	stmts := make([]Statement, len(queries))
+	for i, q := range queries {
+		stmts[i] = Statement{SQL: q.SQL, Args: q.Args}
+	}
+	return stmts
+}
+
 // bareTx / ctxTx wrap a declarative Transaction. Both delegate to
 // Transaction.execute; the ctx variant passes its ctx (which switches on the
 // TransactionTimeout), the bare variant passes nil.
 type bareTx struct{ tx *Transaction }
 
-func (j bareTx) id() int64        { return j.tx.id }
-func (j bareTx) jobType() JobType { return JobTypeTransaction }
+func (j bareTx) id() int64               { return j.tx.id }
+func (j bareTx) jobType() JobType        { return JobTypeTransaction }
+func (j bareTx) statements() []Statement { return statementsOf(j.tx.queries) }
+func (j bareTx) attempt() int            { return j.tx.retries }
+
+func (j bareTx) retry() job {
+	cp := *j.tx
+	cp.retries++
+	return bareTx{tx: &cp}
+}
 
 func (j bareTx) run(e execEnv) jobResult {
 	tr := j.tx.execute(nil, e.db)
@@ -157,8 +185,16 @@ type ctxTx struct {
 	ctx context.Context
 }
 
-func (j ctxTx) id() int64        { return j.tx.id }
-func (j ctxTx) jobType() JobType { return JobTypeTransaction }
+func (j ctxTx) id() int64               { return j.tx.id }
+func (j ctxTx) jobType() JobType        { return JobTypeTransaction }
+func (j ctxTx) statements() []Statement { return statementsOf(j.tx.queries) }
+func (j ctxTx) attempt() int            { return j.tx.retries }
+
+func (j ctxTx) retry() job {
+	cp := *j.tx
+	cp.retries++
+	return ctxTx{tx: &cp, ctx: j.ctx}
+}
 
 func (j ctxTx) run(e execEnv) jobResult {
 	tr := j.tx.execute(j.ctx, e.db)

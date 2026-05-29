@@ -10,6 +10,7 @@ import (
 type Transaction struct {
 	queries []Query
 	id      int64
+	retries int // prior auto-retry attempts, tracked for grouped DLQ routing
 	ctx     context.Context
 	manager *Manager
 }

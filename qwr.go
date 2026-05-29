@@ -141,15 +141,36 @@ func (m *Manager) route(c completion) {
 			rq.retries++
 			m.routeFailure(queries[i], qr.Error(), c.execTime, bareQuery{Query: rq})
 		}
+
+	case txJob:
+		// A declarative transaction fails as one unit: capture every statement
+		// it held in a single grouped DLQ entry, and retry the whole tx (§2.7).
+		qwrErr := ClassifyError(c.result.err, "async_transaction")
+		jobErr := JobError{
+			JobID:      j.id(),
+			JobType:    JobTypeTransaction,
+			Statements: j.statements(),
+			Err:        c.result.err,
+			Category:   qwrErr.Category,
+			Attempt:    j.attempt(),
+			timestamp:  time.Now(),
+			duration:   c.execTime,
+			strategy:   qwrErr.Strategy,
+		}
+		m.routeClassified(jobErr, j.retry())
 	}
 }
 
-// routeFailure routes one failed statement. Terminal failures go to the
-// dead-letter queue; retriable ones are captured in the backlog and, when
-// auto-retry is enabled, scheduled for resubmission via retryJob.
+// routeFailure routes one failed single statement (a query or a batch member),
+// building its grouped record before handing off to routeClassified.
 func (m *Manager) routeFailure(failed Query, runErr error, execTime time.Duration, retryJob job) {
-	jobErr := queryJobError(failed, runErr, execTime)
+	m.routeClassified(queryJobError(failed, runErr, execTime), retryJob)
+}
 
+// routeClassified routes an already-built JobError. Terminal failures go
+// straight to the dead-letter queue; retriable ones are captured in the backlog
+// and, when auto-retry is enabled, scheduled for resubmission via retryJob.
+func (m *Manager) routeClassified(jobErr JobError, retryJob job) {
 	// Terminal failures go straight to the dead-letter queue.
 	if !jobErr.Retriable() {
 		m.deadLetter(jobErr)
@@ -169,12 +190,12 @@ func (m *Manager) routeFailure(failed Query, runErr error, execTime time.Duratio
 	}
 
 	// Retries exhausted: move from the retry backlog to the dead-letter queue.
-	if failed.retries >= m.retryConfig.MaxRetries {
+	if jobErr.Attempt >= m.retryConfig.MaxRetries {
 		if m.retryQueue != nil {
-			m.retryQueue.Remove(failed.ID())
+			m.retryQueue.Remove(jobErr.JobID)
 		}
 		m.deadLetter(jobErr)
-		m.events.Emit(Event{Type: EventRetryExhausted, JobID: failed.ID(), Err: runErr, Attempt: failed.retries})
+		m.events.Emit(Event{Type: EventRetryExhausted, JobID: jobErr.JobID, Err: jobErr.Err, Attempt: jobErr.Attempt})
 		return
 	}
 
@@ -184,7 +205,7 @@ func (m *Manager) routeFailure(failed Query, runErr error, execTime time.Duratio
 	}
 
 	jobErr.CalculateNextRetry(m.retryConfig.BaseDelay)
-	m.events.Emit(Event{Type: EventRetryScheduled, JobID: failed.ID(), Attempt: failed.retries + 1, NextRetry: jobErr.nextRetryAt})
+	m.events.Emit(Event{Type: EventRetryScheduled, JobID: jobErr.JobID, Attempt: jobErr.Attempt + 1, NextRetry: jobErr.nextRetryAt})
 
 	m.scheduler.schedule(&retryEntry{
 		job:         retryJob,
