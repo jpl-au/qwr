@@ -246,8 +246,16 @@ func (bc *BatchCollector) Discard() []Query {
 	return dropped
 }
 
+// maxBoundParameters is SQLite's default SQLITE_MAX_VARIABLE_NUMBER on modern
+// builds (3.32.0 and later). A combined multi-row INSERT binds one parameter
+// per placeholder, so a group is chunked at flush time to keep each combined
+// statement within this limit (refactor §2.10).
+const maxBoundParameters = 32766
+
 // inlineInserts attempts to combine multiple INSERT statements with identical
-// SQL into single multi-row INSERTs.
+// SQL into single multi-row INSERTs. Each SQL group is split into chunks small
+// enough to stay within SQLite's bound-parameter limit before combining, so a
+// large group becomes several multi-row INSERTs rather than one oversized one.
 func (bc *BatchCollector) inlineInserts(items []Query) ([]Query, bool) {
 	if len(items) < 2 {
 		return items, false
@@ -267,90 +275,209 @@ func (bc *BatchCollector) inlineInserts(items []Query) ([]Query, bool) {
 	combined := make([]Query, 0, len(sqlKeys))
 	anyCombined := false
 
-	// Process each SQL group
+	// Process each SQL group, chunked to the parameter budget
 	for _, sql := range sqlKeys {
 		group := queryGroups[sql]
 		if len(group) == 1 {
 			combined = append(combined, group[0])
 			continue
 		}
-		// Try to combine this group
-		if combinedSQL, combinedArgs, ok := bc.combineInsertGroup(group); ok {
-			combined = append(combined, Query{
-				SQL:   combinedSQL,
-				Args:  combinedArgs,
-				id:    nextJobID(),
-				async: true,
-			})
-			anyCombined = true
-		} else {
-			combined = append(combined, group...)
+		for _, chunk := range chunkByParamBudget(group) {
+			if len(chunk) == 1 {
+				combined = append(combined, chunk[0])
+				continue
+			}
+			if combinedSQL, combinedArgs, ok := bc.combineInsertGroup(chunk); ok {
+				combined = append(combined, Query{
+					SQL:   combinedSQL,
+					Args:  combinedArgs,
+					id:    nextJobID(),
+					async: true,
+				})
+				anyCombined = true
+			} else {
+				combined = append(combined, chunk...)
+			}
 		}
 	}
 
 	return combined, anyCombined
 }
 
-// combineInsertGroup attempts to combine a group of queries with identical SQL
+// chunkByParamBudget splits a group of identical-SQL queries so that no chunk's
+// combined statement binds more than maxBoundParameters parameters. A combined
+// statement binds len(chunk) * placeholdersPerTuple parameters; the per-tuple
+// count is taken from len(Args) (captured when the query was added, never by
+// parsing the SQL), so the whole budget calculation stays off the hot path.
+func chunkByParamBudget(group []Query) [][]Query {
+	perTuple := len(group[0].Args)
+	if perTuple == 0 {
+		return [][]Query{group}
+	}
+
+	maxPerChunk := maxBoundParameters / perTuple
+	if maxPerChunk < 1 {
+		maxPerChunk = 1
+	}
+	if len(group) <= maxPerChunk {
+		return [][]Query{group}
+	}
+
+	chunks := make([][]Query, 0, (len(group)+maxPerChunk-1)/maxPerChunk)
+	for i := 0; i < len(group); i += maxPerChunk {
+		end := i + maxPerChunk
+		if end > len(group) {
+			end = len(group)
+		}
+		chunks = append(chunks, group[i:end])
+	}
+	return chunks
+}
+
+// combineInsertGroup combines a group of queries that share identical SQL into a
+// single multi-row INSERT. It extracts the statement's value tuple by matching
+// parentheses (so prefix, tuple, and suffix are preserved verbatim) and rejects
+// any group whose tuple placeholder count does not match its argument count.
+//
+// Preserving the suffix keeps ON CONFLICT and RETURNING clauses intact; the
+// placeholder-count invariant rejects shapes that cannot be safely combined: a
+// caller-side multi-tuple VALUES, or an UPSERT with a placeholder in its action
+// clause both fail the count and route per-statement instead.
 func (bc *BatchCollector) combineInsertGroup(queries []Query) (string, []any, bool) {
 	if len(queries) < 2 {
 		return "", nil, false
 	}
 
-	firstQuery := queries[0]
-	upperSQL := strings.ToUpper(firstQuery.SQL)
+	first := queries[0].SQL
 
-	// Check if it's an INSERT
-	if !strings.HasPrefix(upperSQL, "INSERT") {
+	// Must be an INSERT.
+	if !strings.HasPrefix(strings.ToUpper(first), "INSERT") {
 		return "", nil, false
 	}
 
-	// Reject INSERT...SELECT (cannot be combined)
-	if strings.Contains(upperSQL, "SELECT") {
-		return "", nil, false
-	}
-
-	// Find VALUES keyword and the opening parenthesis after it
-	valuesIdx := strings.LastIndex(upperSQL, "VALUES")
+	// Locate the VALUES clause as a whole word. INSERT ... SELECT has no VALUES
+	// keyword and is rejected here without a separate SELECT check; the keyword
+	// embedded in an identifier (my_values_table) is skipped by the word match.
+	valuesIdx := findWord(first, "VALUES")
 	if valuesIdx == -1 {
 		return "", nil, false
 	}
 
-	// Find the ( after VALUES in the original SQL (preserving case)
-	afterValues := firstQuery.SQL[valuesIdx:]
-	parenIdx := strings.Index(afterValues, "(")
-	if parenIdx == -1 {
+	// The value tuple is the first parenthesised group after VALUES. Split the
+	// statement into prefix (up to and including the opening paren's position),
+	// tuple (the matched paren span), and suffix (everything after).
+	open := strings.IndexByte(first[valuesIdx:], '(')
+	if open == -1 {
+		return "", nil, false
+	}
+	open += valuesIdx
+
+	closeIdx := matchParen(first, open)
+	if closeIdx == -1 {
 		return "", nil, false
 	}
 
-	placeholderPattern := afterValues[parenIdx:]
+	prefix := first[:open]
+	tuple := first[open : closeIdx+1]
+	suffix := first[closeIdx+1:]
 
-	// Validate placeholder count matches argument count
-	expectedPlaceholders := len(firstQuery.Args)
-	actualPlaceholders := strings.Count(placeholderPattern, "?")
-	if actualPlaceholders != expectedPlaceholders {
-		// Pattern extraction likely failed (e.g., parenthesis in string literal)
+	// Placeholder-count invariant: the tuple's placeholders must match the arg
+	// count. A mismatch means extraction is unreliable or the statement is not a
+	// simple single-tuple INSERT; reject conservatively.
+	perTuple := len(queries[0].Args)
+	if strings.Count(tuple, "?") != perTuple {
 		return "", nil, false
 	}
 
-	// Build the combined query
-	repeatingPattern := ", " + placeholderPattern
-	estimatedSize := len(firstQuery.SQL) + (len(queries)-1)*len(repeatingPattern)
-
+	// Build prefix + tuple (", " + tuple)* + suffix, flattening args in order.
 	var b strings.Builder
-	b.Grow(estimatedSize)
-	b.WriteString(firstQuery.SQL)
-
+	b.Grow(len(prefix) + len(tuple)*len(queries) + 2*(len(queries)-1) + len(suffix))
+	b.WriteString(prefix)
+	b.WriteString(tuple)
 	for i := 1; i < len(queries); i++ {
-		b.WriteString(repeatingPattern)
+		b.WriteString(", ")
+		b.WriteString(tuple)
 	}
+	b.WriteString(suffix)
 
-	// Flatten all arguments
-	argCount := len(firstQuery.Args)
-	args := make([]any, 0, len(queries)*argCount)
-	for _, query := range queries {
-		args = append(args, query.Args...)
+	args := make([]any, 0, perTuple*len(queries))
+	for _, q := range queries {
+		args = append(args, q.Args...)
 	}
 
 	return b.String(), args, true
+}
+
+// findWord returns the byte index of the first case-insensitive occurrence of
+// word in s that stands as a whole word, meaning neither neighbouring byte is a
+// SQL identifier character. It returns -1 when there is no such occurrence. This
+// lets VALUES detection ignore the keyword when it appears inside an identifier
+// such as my_values_table.
+func findWord(s, word string) int {
+	lower := strings.ToLower(s)
+	w := strings.ToLower(word)
+
+	for from := 0; from <= len(lower)-len(w); {
+		rel := strings.Index(lower[from:], w)
+		if rel == -1 {
+			return -1
+		}
+		i := from + rel
+
+		beforeOK := i == 0 || !isIdentByte(s[i-1])
+		after := i + len(w)
+		afterOK := after >= len(s) || !isIdentByte(s[after])
+		if beforeOK && afterOK {
+			return i
+		}
+		from = i + 1
+	}
+	return -1
+}
+
+// matchParen returns the index of the parenthesis that closes the opening
+// parenthesis at index open, tracking nesting depth and ignoring parentheses
+// inside single-quoted string literals (where ” escapes a quote). It returns
+// -1 if open does not point at '(' or the parentheses are unbalanced.
+func matchParen(s string, open int) int {
+	if open >= len(s) || s[open] != '(' {
+		return -1
+	}
+
+	depth := 0
+	inString := false
+	for i := open; i < len(s); i++ {
+		c := s[i]
+		if inString {
+			if c == '\'' {
+				if i+1 < len(s) && s[i+1] == '\'' {
+					i++ // '' is an escaped quote, stay in the literal
+					continue
+				}
+				inString = false
+			}
+			continue
+		}
+		switch c {
+		case '\'':
+			inString = true
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// isIdentByte reports whether b is a byte that can appear in a SQL identifier,
+// used by findWord to test word boundaries.
+func isIdentByte(b byte) bool {
+	return b == '_' ||
+		(b >= 'a' && b <= 'z') ||
+		(b >= 'A' && b <= 'Z') ||
+		(b >= '0' && b <= '9')
 }

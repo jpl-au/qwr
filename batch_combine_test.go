@@ -115,16 +115,17 @@ func TestCombineInsertGroup(t *testing.T) {
 	})
 
 	t.Run("already multi-value INSERT", func(t *testing.T) {
-		// An INSERT that already has multiple value groups. LastIndex("VALUES")
-		// finds one, but the pattern after it contains two groups.
-		// The placeholder count (4) won't match args count (2), so it should reject.
+		// A caller that pre-inlined two tuples per statement. Paren-matched
+		// extraction takes the first tuple (?, ?) (2 placeholders), but the
+		// statement carries 4 args, so the count invariant rejects it: the
+		// caller has chosen to batch themselves.
 		queries := []Query{
-			{SQL: "INSERT INTO t (a, b) VALUES (?, ?), (?, ?)", Args: []any{1, 2}},
-			{SQL: "INSERT INTO t (a, b) VALUES (?, ?), (?, ?)", Args: []any{3, 4}},
+			{SQL: "INSERT INTO t (a, b) VALUES (?, ?), (?, ?)", Args: []any{1, 2, 3, 4}},
+			{SQL: "INSERT INTO t (a, b) VALUES (?, ?), (?, ?)", Args: []any{5, 6, 7, 8}},
 		}
 		_, _, ok := bc.combineInsertGroup(queries)
 		if ok {
-			t.Error("expected combine to fail: multi-value INSERT has placeholder/arg mismatch")
+			t.Error("expected combine to fail: pre-inlined multi-tuple has placeholder/arg mismatch")
 		}
 	})
 
@@ -187,6 +188,132 @@ func TestCombineInsertGroup(t *testing.T) {
 		// The nested parens in the string literal don't affect placeholder counting.
 		if !ok {
 			t.Log("combine rejected - acceptable if placeholder validation is conservative")
+		}
+	})
+
+	// --- Suffix preservation (ON CONFLICT, RETURNING) ---
+
+	t.Run("ON CONFLICT suffix preserved", func(t *testing.T) {
+		// No placeholder in the action clause: the tuple has 2 placeholders and
+		// 2 args, so the group combines and the ON CONFLICT clause is carried
+		// through verbatim after the final tuple.
+		queries := []Query{
+			{SQL: "INSERT INTO t (a, b) VALUES (?, ?) ON CONFLICT (a) DO NOTHING", Args: []any{1, 2}},
+			{SQL: "INSERT INTO t (a, b) VALUES (?, ?) ON CONFLICT (a) DO NOTHING", Args: []any{3, 4}},
+		}
+		sql, args, ok := bc.combineInsertGroup(queries)
+		if !ok {
+			t.Fatal("expected combine to succeed with ON CONFLICT suffix")
+		}
+		if !strings.Contains(sql, "(?, ?), (?, ?) ON CONFLICT (a) DO NOTHING") {
+			t.Errorf("suffix not preserved verbatim: %s", sql)
+		}
+		if strings.Count(sql, "ON CONFLICT") != 1 {
+			t.Errorf("suffix should appear once, got: %s", sql)
+		}
+		if len(args) != 4 {
+			t.Errorf("got %d args, want 4", len(args))
+		}
+	})
+
+	t.Run("ON CONFLICT with placeholder in action clause rejected", func(t *testing.T) {
+		// The action clause's placeholder applies to the whole statement, not per
+		// row, so the tuple (2 placeholders) and arg count (3) mismatch: reject.
+		queries := []Query{
+			{SQL: "INSERT INTO t (a, b) VALUES (?, ?) ON CONFLICT (a) DO UPDATE SET b = ?", Args: []any{1, 2, 9}},
+			{SQL: "INSERT INTO t (a, b) VALUES (?, ?) ON CONFLICT (a) DO UPDATE SET b = ?", Args: []any{3, 4, 9}},
+		}
+		_, _, ok := bc.combineInsertGroup(queries)
+		if ok {
+			t.Error("expected combine to fail: placeholder in action clause causes count mismatch")
+		}
+	})
+
+	t.Run("RETURNING suffix preserved", func(t *testing.T) {
+		queries := []Query{
+			{SQL: "INSERT INTO t (a) VALUES (?) RETURNING id", Args: []any{1}},
+			{SQL: "INSERT INTO t (a) VALUES (?) RETURNING id", Args: []any{2}},
+		}
+		sql, args, ok := bc.combineInsertGroup(queries)
+		if !ok {
+			t.Fatal("expected combine to succeed with RETURNING suffix")
+		}
+		if !strings.Contains(sql, "(?), (?) RETURNING id") {
+			t.Errorf("RETURNING suffix not preserved: %s", sql)
+		}
+		if len(args) != 2 {
+			t.Errorf("got %d args, want 2", len(args))
+		}
+	})
+
+	t.Run("column name containing SELECT combines", func(t *testing.T) {
+		// The dropped SELECT substring check used to false-reject identifiers
+		// containing the letters SELECT (is_selected, selectors).
+		queries := []Query{
+			{SQL: "INSERT INTO t (is_selected, selectors) VALUES (?, ?)", Args: []any{1, 2}},
+			{SQL: "INSERT INTO t (is_selected, selectors) VALUES (?, ?)", Args: []any{3, 4}},
+		}
+		sql, args, ok := bc.combineInsertGroup(queries)
+		if !ok {
+			t.Fatal("expected combine to succeed: SELECT in a column name is not INSERT...SELECT")
+		}
+		if !strings.Contains(sql, "(?, ?), (?, ?)") {
+			t.Errorf("unexpected SQL: %s", sql)
+		}
+		if len(args) != 4 {
+			t.Errorf("got %d args, want 4", len(args))
+		}
+	})
+}
+
+func TestChunkByParamBudget(t *testing.T) {
+	t.Run("zero placeholders is one chunk", func(t *testing.T) {
+		group := make([]Query, 5)
+		for i := range group {
+			group[i] = Query{SQL: "INSERT INTO t (a) VALUES (42)"}
+		}
+		chunks := chunkByParamBudget(group)
+		if len(chunks) != 1 || len(chunks[0]) != 5 {
+			t.Fatalf("got %d chunks, want 1 of size 5", len(chunks))
+		}
+	})
+
+	t.Run("splits at the parameter budget", func(t *testing.T) {
+		// Two placeholders per tuple caps a chunk at maxBoundParameters/2 tuples.
+		perChunk := maxBoundParameters / 2
+		group := make([]Query, perChunk+1)
+		for i := range group {
+			group[i] = Query{SQL: "INSERT INTO t (a, b) VALUES (?, ?)", Args: []any{i, i}}
+		}
+		chunks := chunkByParamBudget(group)
+		if len(chunks) != 2 {
+			t.Fatalf("got %d chunks, want 2", len(chunks))
+		}
+		if len(chunks[0]) != perChunk || len(chunks[1]) != 1 {
+			t.Errorf("got chunk sizes %d and %d, want %d and 1", len(chunks[0]), len(chunks[1]), perChunk)
+		}
+	})
+
+	t.Run("combined chunk stays within the budget", func(t *testing.T) {
+		bc := testBatchCollector()
+		defer bc.events.Close()
+
+		perChunk := maxBoundParameters / 2
+		group := make([]Query, perChunk+10)
+		for i := range group {
+			group[i] = Query{SQL: "INSERT INTO t (a, b) VALUES (?, ?)", Args: []any{i, i}}
+		}
+		for _, chunk := range chunkByParamBudget(group) {
+			sql, args, ok := bc.combineInsertGroup(chunk)
+			if !ok {
+				t.Fatal("expected chunk to combine")
+			}
+			if len(args) > maxBoundParameters {
+				t.Errorf("chunk binds %d params, over budget %d", len(args), maxBoundParameters)
+			}
+			if strings.Count(sql, "?") != len(args) {
+				t.Errorf("placeholder/arg mismatch in combined chunk: %d vs %d", strings.Count(sql, "?"), len(args))
+			}
 		}
 	})
 }
