@@ -25,9 +25,11 @@ func TestRetryQueueFlushOnClose(t *testing.T) {
 		}
 
 		busy := codedError{code: 5, msg: "database is locked"}
-		mgr.events.Emit(Event{Type: EventJobFailed, JobType: JobTypeQuery, Dispatch: DispatchAsync, JobID: 1, Err: busy})
-		mgr.events.Emit(Event{Type: EventJobFailed, JobType: JobTypeQuery, Dispatch: DispatchAsync, JobID: 2, Err: busy})
+		injectFailure(mgr, 1, DispatchAsync, busy)
+		injectFailure(mgr, 2, DispatchAsync, busy)
 
+		// Close drains the failure router before flushing the queues, so the two
+		// captures land in the retry backlog and then on disk.
 		if err := mgr.Close(); err != nil {
 			t.Fatalf("close: %v", err)
 		}
@@ -56,11 +58,11 @@ func TestErrorQueueOverflowPersists(t *testing.T) {
 		// disk while two remain in memory (not yet flushed).
 		constraint := codedError{code: 19, msg: "constraint failed"}
 		for i := int64(1); i <= 5; i++ {
-			mgr.events.Emit(Event{Type: EventJobFailed, JobType: JobTypeQuery, Dispatch: DispatchAsync, JobID: i, Err: constraint})
+			injectFailure(mgr, i, DispatchAsync, constraint)
 		}
 
-		if got := countErrorLog(t, queueDB); got != 3 {
-			t.Errorf("error DB has %d rows after overflow, want 3", got)
+		if !eventually(func() bool { return countErrorLog(t, queueDB) == 3 }) {
+			t.Errorf("error DB has %d rows after overflow, want 3", countErrorLog(t, queueDB))
 		}
 	})
 }
@@ -81,9 +83,9 @@ func TestQueueDBUnwritableDegrades(t *testing.T) {
 		t.Fatalf("manager should open despite an unwritable queue DB: %v", err)
 	}
 
-	mgr.events.Emit(Event{Type: EventJobFailed, JobType: JobTypeQuery, Dispatch: DispatchAsync, JobID: 1, Err: codedError{code: 19, msg: "constraint"}})
+	injectFailure(mgr, 1, DispatchAsync, codedError{code: 19, msg: "constraint"})
 
-	if _, found := mgr.ErrorByID(1); !found {
+	if !eventually(func() bool { _, found := mgr.ErrorByID(1); return found }) {
 		t.Error("failure not captured in memory when the queue DB is unwritable")
 	}
 	if err := mgr.Close(); err != nil {

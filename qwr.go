@@ -47,13 +47,14 @@ type Manager struct {
 	// runtime. Reads RLock to fetch the pair; the swap takes Lock.
 	readerMu sync.RWMutex
 
+	// Failure routing
+	scheduler *scheduler     // min-heap retry scheduler (nil unless auto-retry)
+	routerWg  sync.WaitGroup // tracks the failure-routing goroutine
+
 	// Shutdown coordination
-	closed      atomic.Bool    // fast check for retry callbacks and submissions
-	closeOnce   sync.Once      // ensures Close() runs exactly once
-	closeErr    error          // cached result from first Close()
-	retryMu     sync.Mutex     // protects retryTimers slice
-	retryTimers []*time.Timer  // pending retry timers for cancellation on Close()
-	retryWg     sync.WaitGroup // tracks in-flight retry callbacks
+	closed    atomic.Bool // fast check for retry callbacks and submissions
+	closeOnce sync.Once   // ensures Close() runs exactly once
+	closeErr  error       // cached result from first Close()
 }
 
 // Database extracts the database filename for logging context
@@ -100,30 +101,38 @@ func (m *Manager) Query(sql string, args ...any) *QueryBuilder {
 	return qb
 }
 
-// handleJobFailed records a failed async query and, when auto-retry is enabled,
-// schedules its resubmission. Retriable failures go to the retry backlog;
-// terminal failures (non-retriable, or retries exhausted) go to the dead-letter
-// queue. Capturing is independent of retry. Registered as an internal
-// subscriber for EventJobFailed.
-func (m *Manager) handleJobFailed(e Event) {
-	// Only query jobs are captured here; batch and transaction jobs carry
-	// multiple statements and are not resubmitted automatically.
-	if e.JobType != JobTypeQuery {
+// routeFailures consumes failed async jobs from the actor and routes them to
+// the retry backlog / dead-letter queue. It runs in its own goroutine so the
+// actor never blocks on disk I/O or a slow subscriber (refactor §2.12). It
+// exits when the actor's done channel is closed at shutdown.
+func (m *Manager) routeFailures() {
+	defer m.routerWg.Done()
+	for c := range m.actor.done {
+		m.route(c)
+	}
+}
+
+// route classifies one failed completion and sends it to the retry backlog,
+// the dead-letter queue, or the retry scheduler.
+func (m *Manager) route(c completion) {
+	// Only async query failures are captured here; batch and transaction jobs
+	// carry multiple statements and are not resubmitted automatically. Their
+	// failure has already surfaced via EventJobFailed.
+	if c.result.err == nil {
+		return
+	}
+	qj, ok := c.job.(queryJob)
+	if !ok || c.dispatch != DispatchAsync {
 		return
 	}
 
-	// Only async submissions are captured. Sync (Execute) and direct (Write)
-	// failures are returned to the caller, who owns handling them.
-	if e.Dispatch != DispatchAsync {
-		return
-	}
-
-	qwrErr := ClassifyError(e.Err, "async_query")
+	failed := qj.query() // retries == the attempt that just failed
+	qwrErr := ClassifyError(c.result.err, "async_query")
 	jobErr := JobError{
-		Query:     Query{SQL: e.SQL, id: e.JobID, async: true, retries: e.Attempt},
-		err:       e.Err,
+		Query:     failed,
+		err:       c.result.err,
 		timestamp: time.Now(),
-		duration:  e.ExecTime,
+		duration:  c.execTime,
 		errType:   qwrErr,
 	}
 
@@ -139,74 +148,35 @@ func (m *Manager) handleJobFailed(e Event) {
 		m.retryQueue.Store(jobErr)
 	}
 
-	// Auto-retry is opt-in. Without it, capture is all we do.
-	if !m.retryConfig.AutoRetry {
+	// Auto-retry is opt-in. Without it (or with no scheduler), capture is all
+	// we do.
+	if !m.retryConfig.AutoRetry || m.scheduler == nil {
 		return
 	}
 
 	// Retries exhausted: move from the retry backlog to the dead-letter queue.
-	if jobErr.Query.retries >= m.retryConfig.MaxRetries {
+	if failed.retries >= m.retryConfig.MaxRetries {
 		if m.retryQueue != nil {
-			m.retryQueue.Remove(jobErr.Query.ID())
+			m.retryQueue.Remove(failed.ID())
 		}
 		m.deadLetter(jobErr)
-		m.events.Emit(Event{Type: EventRetryExhausted, JobID: e.JobID, Err: e.Err, Attempt: jobErr.Query.retries})
+		m.events.Emit(Event{Type: EventRetryExhausted, JobID: failed.ID(), Err: c.result.err, Attempt: failed.retries})
 		return
 	}
-
-	jobErr.CalculateNextRetry(m.retryConfig.BaseDelay)
-	m.events.Emit(Event{Type: EventRetryScheduled, JobID: e.JobID, Attempt: jobErr.Query.retries + 1, NextRetry: jobErr.nextRetryAt})
-
-	// Schedule retry at the calculated time.
-	delay := max(time.Until(jobErr.nextRetryAt), 0)
 
 	// Don't schedule if shutdown has begun.
 	if m.closed.Load() {
 		return
 	}
 
-	m.retryWg.Add(1)
-	timer := time.AfterFunc(delay, func() {
-		defer m.retryWg.Done()
+	jobErr.CalculateNextRetry(m.retryConfig.BaseDelay)
+	m.events.Emit(Event{Type: EventRetryScheduled, JobID: failed.ID(), Attempt: failed.retries + 1, NextRetry: jobErr.nextRetryAt})
 
-		// Bail out if shutdown has begun.
-		if m.closed.Load() {
-			return
-		}
-
-		m.events.Emit(Event{Type: EventRetryStarted, JobID: e.JobID, Attempt: jobErr.Query.retries + 1})
-
-		retryQuery := jobErr.CreateRetryQuery()
-		retryQuery.async = true
-
-		ctx, cancel := context.WithTimeout(context.Background(), m.options.RetrySubmitTimeout)
-		_, err := m.actor.submit(ctx, bareQuery{Query: retryQuery}, DispatchAsync)
-		cancel()
-
-		if err != nil {
-			if retryQuery.retries >= m.retryConfig.MaxRetries {
-				if m.retryQueue != nil {
-					m.retryQueue.Remove(jobErr.Query.ID())
-				}
-				m.deadLetter(jobErr)
-				m.events.Emit(Event{Type: EventRetryExhausted, JobID: e.JobID, Err: e.Err, Attempt: retryQuery.retries})
-			} else {
-				m.events.Emit(Event{Type: EventRetrySubmitFailed, JobID: e.JobID, Err: err})
-				slog.Warn("failed to submit background retry",
-					"job_id", e.JobID,
-					"error", err,
-					"attempt", retryQuery.retries)
-			}
-		} else {
-			if m.retryQueue != nil {
-				m.retryQueue.Remove(jobErr.Query.ID())
-			}
-		}
+	m.scheduler.schedule(&retryEntry{
+		job:         qj.retry(),
+		jobErr:      jobErr,
+		nextRetryAt: jobErr.nextRetryAt,
 	})
-
-	m.retryMu.Lock()
-	m.retryTimers = append(m.retryTimers, timer)
-	m.retryMu.Unlock()
 }
 
 // deadLetter records a terminal async failure in the dead-letter queue. When
@@ -216,27 +186,6 @@ func (m *Manager) deadLetter(jobErr JobError) {
 	if m.errorQueue != nil {
 		m.errorQueue.Store(jobErr)
 	}
-}
-
-// cancelRetryTimers stops all pending retry timers and waits for any
-// in-flight retry callbacks to complete. Must be called before closing
-// the actor, error queue, or event bus.
-func (m *Manager) cancelRetryTimers() {
-	m.closed.Store(true)
-
-	m.retryMu.Lock()
-	for _, t := range m.retryTimers {
-		// Stop reports true when it cancels a timer before its callback runs.
-		// That callback owns the matching retryWg.Done, so balance it here;
-		// otherwise retryWg.Wait below would block forever on a pending retry.
-		if t.Stop() {
-			m.retryWg.Done()
-		}
-	}
-	m.retryTimers = nil
-	m.retryMu.Unlock()
-
-	m.retryWg.Wait()
 }
 
 // Close closes all database connections and stops the worker pool.
@@ -253,21 +202,33 @@ func (m *Manager) doClose() error {
 
 	m.events.Emit(Event{Type: EventManagerClosing})
 
-	// Cancel pending retries before stopping dependent components
-	m.cancelRetryTimers()
+	// Reject new external submissions and stop the retry scheduler from
+	// scheduling fresh work.
+	m.closed.Store(true)
 
-	// Stop batch collector
+	// Final batch flush, then stop the actor: it drains its queue, runs every
+	// buffered job, and hands any failures to the router.
 	if m.batcher != nil {
 		if err := m.batcher.Close(); err != nil {
 			errs = append(errs, err)
 		}
 	}
 
-	// Stop worker pool
 	if m.actor != nil {
 		if err := m.actor.Stop(); err != nil {
 			errs = append(errs, err)
 		}
+
+		// The actor has stopped sending; close its done channel so the router
+		// drains the remainder and exits (actor first, router second; §2.12).
+		close(m.actor.done)
+		m.routerWg.Wait()
+	}
+
+	// Stop the scheduler last among the write components: it routes any pending
+	// heap entries to the DLQ (§2.3).
+	if m.scheduler != nil {
+		m.scheduler.stop()
 	}
 
 	// Close async-failure queues (flushes to disk when persistence is on)
@@ -463,7 +424,7 @@ func (m *Manager) RetryJob(jobID int64) error {
 	retryQuery := jobError.CreateRetryQuery()
 	retryQuery.async = true
 
-	ctx, cancel := context.WithTimeout(context.Background(), m.options.RetrySubmitTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), m.options.QueueSubmitTimeout)
 	defer cancel()
 
 	_, err := m.actor.submit(ctx, bareQuery{Query: retryQuery}, DispatchAsync)

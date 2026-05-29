@@ -40,7 +40,23 @@ type actor struct {
 	idleMu   sync.Mutex
 	idleCh   chan struct{}
 
+	// done carries failed jobs to the failure router (refactor §2.12). The
+	// actor sends; the router drains it and exits when it is closed at
+	// shutdown. Buffered so a brief routing lag does not stall the actor; a
+	// full buffer blocks the actor's send, which is intentional backpressure.
+	done chan completion
+
 	queueSubmitTimeout time.Duration
+}
+
+// completion is a finished job handed to the failure router: the job itself
+// (so a retriable query can be rebuilt), its result, how it was dispatched,
+// and how long it ran.
+type completion struct {
+	job      job
+	result   jobResult
+	dispatch DispatchMode
+	execTime time.Duration
 }
 
 // workItem is one unit on the actor's queue: the job plus the bookkeeping the
@@ -60,6 +76,7 @@ func newActor(db *sql.DB, queueDepth int, events *EventBus, writeCache *StmtCach
 		queue:              make(chan workItem, queueDepth),
 		quit:               make(chan struct{}),
 		idleCh:             make(chan struct{}),
+		done:               make(chan completion, queueDepth*2),
 		events:             events,
 		writeCache:         writeCache,
 		queueSubmitTimeout: options.QueueSubmitTimeout,
@@ -285,6 +302,18 @@ func (a *actor) processJob(item workItem) {
 	if item.resultChan != nil {
 		item.resultChan <- result
 		close(item.resultChan)
+	}
+
+	// Hand async failures to the router for classification and retry/DLQ
+	// routing. Successes, and failures the caller already owns (sync/direct),
+	// do not need routing.
+	if result.err != nil && item.dispatch == DispatchAsync {
+		a.done <- completion{
+			job:      item.job,
+			result:   result,
+			dispatch: item.dispatch,
+			execTime: execTime,
+		}
 	}
 }
 

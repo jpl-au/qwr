@@ -5,7 +5,35 @@ import (
 	"fmt"
 	"path/filepath"
 	"testing"
+	"time"
 )
+
+// injectFailure pushes a synthetic failed async query into the actor's failure
+// channel, standing in for a real async write that failed. The failure router
+// consumes it on its own goroutine, so assertions on the queues must be paired
+// with eventually. dispatch lets a test exercise the router's sync/async
+// boundary even though the actor itself only ever forwards async failures.
+func injectFailure(mgr *Manager, jobID int64, dispatch DispatchMode, err error) {
+	mgr.actor.done <- completion{
+		job:      bareQuery{Query: Query{id: jobID, async: dispatch == DispatchAsync}},
+		result:   jobResult{id: jobID, err: err},
+		dispatch: dispatch,
+	}
+}
+
+// eventually polls cond until it returns true or a short deadline elapses,
+// reporting the final result. It bridges the asynchronous failure router to
+// synchronous test assertions.
+func eventually(cond func() bool) bool {
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return true
+		}
+		time.Sleep(200 * time.Microsecond)
+	}
+	return cond()
+}
 
 // newTestMgr creates an in-memory manager for testing.
 // Uses a unique shared in-memory database so reader and writer see the same data

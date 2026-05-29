@@ -226,17 +226,18 @@ func (mb *qwrBuilder) TransactionTimeout(d time.Duration) *qwrBuilder {
 	return mb
 }
 
-// RetrySubmitTimeout caps how long the retry handler waits to resubmit a job to
-// the worker queue.
-func (mb *qwrBuilder) RetrySubmitTimeout(d time.Duration) *qwrBuilder {
-	mb.m.options.RetrySubmitTimeout = d
+// QueueSubmitTimeout caps how long a submission waits for queue space before
+// returning ErrQueueTimeout.
+func (mb *qwrBuilder) QueueSubmitTimeout(d time.Duration) *qwrBuilder {
+	mb.m.options.QueueSubmitTimeout = d
 	return mb
 }
 
-// QueueSubmitTimeout caps how long a context-free submission waits for queue
-// space before returning ErrQueueTimeout.
-func (mb *qwrBuilder) QueueSubmitTimeout(d time.Duration) *qwrBuilder {
-	mb.m.options.QueueSubmitTimeout = d
+// MaxSubmitStallDuration bounds how long the retry scheduler re-arms an entry
+// that cannot get onto a saturated queue before routing it to the dead-letter
+// queue with ErrSubmitStalled. Set negative to disable the bound.
+func (mb *qwrBuilder) MaxSubmitStallDuration(d time.Duration) *qwrBuilder {
+	mb.m.options.MaxSubmitStallDuration = d
 	return mb
 }
 
@@ -523,11 +524,23 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 		// context never governs its lifecycle (refactor §2.3).
 		mb.m.actor.Start()
 
-		// Capture failed async jobs regardless of retry configuration; the
-		// handler routes them and schedules retries only when AutoRetry is set.
-		mb.m.events.SubscribeFiltered(func(e Event) {
-			mb.m.handleJobFailed(e)
-		}, func(t EventType) bool { return t == EventJobFailed })
+		// The retry scheduler only exists when auto-retry is enabled; the
+		// router always runs to drain the actor's failure channel and route
+		// captures to the backlog / dead-letter queue (refactor §2.12).
+		if mb.m.retryConfig.AutoRetry {
+			mb.m.scheduler = newScheduler(
+				mb.m.actor,
+				mb.m.events,
+				mb.m.retryQueue,
+				mb.m.errorQueue,
+				mb.m.retryConfig,
+				mb.m.options,
+			)
+			mb.m.scheduler.start()
+		}
+
+		mb.m.routerWg.Add(1)
+		go mb.m.routeFailures()
 
 		// Initialise batch collector
 		mb.m.batcher = NewBatchCollector(

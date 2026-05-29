@@ -82,18 +82,20 @@ type Options struct {
 	// Default: 30s.
 	TransactionTimeout time.Duration
 
-	// RetrySubmitTimeout caps how long the retry handler waits to
-	// resubmit a job to the worker queue. Prevents the retry goroutine
-	// from blocking indefinitely when the queue is full.
-	// Default: 5s.
-	RetrySubmitTimeout time.Duration
-
-	// QueueSubmitTimeout caps how long context-free submissions
-	// (SubmitWaitNoContext, SubmitNoWaitNoContext) wait for queue space.
-	// Prevents deadlock when the queue is saturated and no context
-	// cancellation is available.
+	// QueueSubmitTimeout caps how long a submission waits for queue space
+	// before returning ErrQueueTimeout. It bounds the submit step for every
+	// queued verb, including the retry scheduler's resubmissions (which no
+	// longer have a separate timeout).
 	// Default: 10s.
 	QueueSubmitTimeout time.Duration
+
+	// MaxSubmitStallDuration bounds how long the retry scheduler keeps
+	// re-arming an entry whose resubmission cannot get onto a saturated
+	// queue. Once an entry has been stalled this long, it is routed to the
+	// dead-letter queue with ErrSubmitStalled rather than cycling forever.
+	// Set negative to disable the bound (re-arm indefinitely).
+	// Default: 5m.
+	MaxSubmitStallDuration time.Duration
 
 	// UsePreparedStatements makes all queries use cached prepared
 	// statements by default, avoiding repeated SQL parsing. Individual
@@ -142,11 +144,15 @@ func (o *Options) SetDefaults() {
 	if o.TransactionTimeout <= 0 {
 		o.TransactionTimeout = 30 * time.Second
 	}
-	if o.RetrySubmitTimeout <= 0 {
-		o.RetrySubmitTimeout = 5 * time.Second
-	}
 	if o.QueueSubmitTimeout <= 0 {
 		o.QueueSubmitTimeout = 10 * time.Second
+	}
+	// MaxSubmitStallDuration defaults to 5m; a negative value is treated as
+	// "disabled" (zero), so only normalise the negative case.
+	if o.MaxSubmitStallDuration < 0 {
+		o.MaxSubmitStallDuration = 0
+	} else if o.MaxSubmitStallDuration == 0 {
+		o.MaxSubmitStallDuration = 5 * time.Minute
 	}
 
 	// Boolean defaults (InlineInserts, UseContexts, etc.) cannot be
@@ -158,16 +164,16 @@ func (o *Options) SetDefaults() {
 // WorkerQueueDepth is set conservatively at 1000 to avoid excessive memory use
 // by default; raise it for high-throughput workloads.
 var DefaultOptions = Options{
-	WorkerQueueDepth:   1000,
-	EnableReader:       true,
-	EnableWriter:       true,
-	BatchSize:          200,
-	BatchTimeout:       1 * time.Second,
-	InlineInserts:      false,
-	UseContexts:        false,
-	StmtCacheMaxSize:   1000,
-	JobTimeout:         30 * time.Second,
-	TransactionTimeout: 30 * time.Second,
-	RetrySubmitTimeout: 5 * time.Second,
-	QueueSubmitTimeout: 10 * time.Second,
+	WorkerQueueDepth:       1000,
+	EnableReader:           true,
+	EnableWriter:           true,
+	BatchSize:              200,
+	BatchTimeout:           1 * time.Second,
+	InlineInserts:          false,
+	UseContexts:            false,
+	StmtCacheMaxSize:       1000,
+	JobTimeout:             30 * time.Second,
+	TransactionTimeout:     30 * time.Second,
+	QueueSubmitTimeout:     10 * time.Second,
+	MaxSubmitStallDuration: 5 * time.Minute,
 }
