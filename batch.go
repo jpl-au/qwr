@@ -125,7 +125,7 @@ func (bc *BatchCollector) flushBatch(reason string) error {
 // submitBatch sends the batch to the worker queue.
 // Returns ErrWorkerNotRunning or ErrQueueFull if submission fails.
 func (bc *BatchCollector) submitBatch(batchJob BatchJob) error {
-	if !bc.ws.workerRunning.Load() {
+	if !bc.ws.running() {
 		bc.events.Emit(Event{Type: EventBatchSubmitFailed, BatchID: batchJob.id, BatchReason: "worker_not_running"})
 		return ErrWorkerNotRunning
 	}
@@ -192,7 +192,7 @@ func (bc *BatchCollector) Close() error {
 	bc.queries = bc.queries[:0]
 
 	// Synchronous submission for close
-	if !bc.ws.workerRunning.Load() {
+	if !bc.ws.running() {
 		bc.events.Emit(Event{Type: EventBatchSubmitFailed, BatchID: batchJob.id, BatchReason: "worker_not_running"})
 		return ErrWorkerNotRunning
 	}

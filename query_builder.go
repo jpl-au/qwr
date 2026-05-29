@@ -163,7 +163,7 @@ func (qb *QueryBuilder) Async() (int64, error) {
 	}
 
 	// Check if worker is running
-	if !qb.manager.serialiser.workerRunning.Load() {
+	if !qb.manager.serialiser.running() {
 		ReleaseQueryBuilder(qb)
 		return 0, ErrWorkerNotRunning
 	}
@@ -217,7 +217,7 @@ func (qb *QueryBuilder) Execute() (*QueryResult, error) {
 	}
 
 	// Check if worker is running
-	if !qb.manager.serialiser.workerRunning.Load() {
+	if !qb.manager.serialiser.running() {
 		ReleaseQueryBuilder(qb)
 		return nil, ErrWorkerNotRunning
 	}

@@ -7,20 +7,25 @@ import (
 	"log/slog"
 	"runtime/debug"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
-// WriteSerialiser manages a single worker that processes database jobs
+// WriteSerialiser manages a single worker that processes database jobs.
+//
+// Shutdown is driven solely by the quit channel (closed once via shutdownOnce).
+// The worker selects on queue + quit only; a manager-level context never governs
+// its lifecycle, so a cancelled context can no longer strand the worker (see
+// refactor §2.3). The queue is never closed, so a submit racing shutdown cannot
+// panic on a closed channel - submitters select on quit and back out instead,
+// which removes the need for the per-submit mutex this type used to hold.
 type WriteSerialiser struct {
-	db            *sql.DB
-	queue         chan workItem
-	workerRunning atomic.Bool
-	workerWg      sync.WaitGroup
-	events        *EventBus
-	writeCache    *StmtCache
-	mu            sync.RWMutex
-	shutdownOnce  sync.Once
+	db           *sql.DB
+	queue        chan workItem
+	quit         chan struct{}
+	workerWg     sync.WaitGroup
+	events       *EventBus
+	writeCache   *StmtCache
+	shutdownOnce sync.Once
 
 	// Store timeout values directly
 	jobTimeout         time.Duration
@@ -41,6 +46,7 @@ func NewWorkerPool(db *sql.DB, queueDepth int, events *EventBus, writeCache *Stm
 	wp := &WriteSerialiser{
 		db:                 db,
 		queue:              make(chan workItem, queueDepth),
+		quit:               make(chan struct{}),
 		events:             events,
 		writeCache:         writeCache,
 		jobTimeout:         options.JobTimeout,
@@ -48,7 +54,6 @@ func NewWorkerPool(db *sql.DB, queueDepth int, events *EventBus, writeCache *Stm
 		queueSubmitTimeout: options.QueueSubmitTimeout,
 	}
 
-	wp.workerRunning.Store(true)
 	return wp
 }
 
@@ -57,45 +62,50 @@ func (wp *WriteSerialiser) QueueLen() int {
 	return len(wp.queue)
 }
 
-// Start begins the worker processing loop
-func (wp *WriteSerialiser) Start(ctx context.Context) {
+// Start begins the worker processing loop.
+//
+// The ctx parameter no longer governs the worker lifecycle: quit is the sole
+// shutdown signal (see refactor §2.3), so a cancelled manager context can never
+// strand the worker. The parameter is retained for call-site compatibility and
+// is removed when the actor package lands in Phase 3.
+func (wp *WriteSerialiser) Start(_ context.Context) {
 	wp.workerWg.Go(func() {
-		wp.worker(ctx)
+		wp.worker()
 	})
 	wp.events.Emit(Event{Type: EventWorkerStarted})
 }
 
-// Stop shuts down the worker pool
+// Stop shuts down the worker pool. Closing quit rejects new submissions and tells
+// the worker to drain whatever is already buffered before exiting. It is safe to
+// call more than once; only the first call takes effect.
 func (wp *WriteSerialiser) Stop() error {
-	var err error
-
 	wp.shutdownOnce.Do(func() {
-		// Signal shutdown to prevent new submissions
-		wp.workerRunning.Store(false)
+		close(wp.quit)
 
-		// Close the queue to signal worker to stop after processing remaining items
-		wp.mu.Lock()
-		close(wp.queue)
-		wp.mu.Unlock()
-
-		// Wait for worker to finish processing all remaining items and exit
+		// Wait for the worker to drain remaining buffered jobs and exit.
 		wp.workerWg.Wait()
 
 		wp.events.Emit(Event{Type: EventWorkerStopped})
 	})
 
-	return err
+	return nil
+}
+
+// running reports whether the worker is still accepting work; it returns false
+// once Stop has closed quit. The check is advisory: a caller may observe true and
+// still race a concurrent Stop, in which case the submit paths select on quit and
+// back out rather than send (see the Submit* methods).
+func (wp *WriteSerialiser) running() bool {
+	select {
+	case <-wp.quit:
+		return false
+	default:
+		return true
+	}
 }
 
 // SubmitWait submits a job to the queue and waits for its result
 func (wp *WriteSerialiser) SubmitWait(ctx context.Context, job Job) (JobResult, error) {
-	wp.mu.RLock()
-	defer wp.mu.RUnlock()
-
-	if !wp.workerRunning.Load() {
-		return JobResult{}, ErrWorkerNotRunning
-	}
-
 	resultChan := make(chan JobResult, 1)
 	item := workItem{
 		job:        job,
@@ -111,6 +121,8 @@ func (wp *WriteSerialiser) SubmitWait(ctx context.Context, job Job) (JobResult, 
 	case <-ctx.Done():
 		// Do not close resultChan here as the worker might be about to write to it
 		return JobResult{}, ctx.Err()
+	case <-wp.quit:
+		return JobResult{}, ErrWorkerNotRunning
 	}
 
 	select {
@@ -118,18 +130,13 @@ func (wp *WriteSerialiser) SubmitWait(ctx context.Context, job Job) (JobResult, 
 		return result, result.Error()
 	case <-ctx.Done():
 		return JobResult{}, ctx.Err()
+	case <-wp.quit:
+		return JobResult{}, ErrWorkerNotRunning
 	}
 }
 
 // SubmitNoWait submits a job to the queue without waiting
 func (wp *WriteSerialiser) SubmitNoWait(ctx context.Context, job Job) (int64, error) {
-	wp.mu.RLock()
-	defer wp.mu.RUnlock()
-
-	if !wp.workerRunning.Load() {
-		return 0, ErrWorkerNotRunning
-	}
-
 	item := workItem{
 		job:        job,
 		ctx:        ctx,
@@ -144,18 +151,13 @@ func (wp *WriteSerialiser) SubmitNoWait(ctx context.Context, job Job) (int64, er
 		return job.ID(), nil
 	case <-ctx.Done():
 		return job.ID(), ctx.Err()
+	case <-wp.quit:
+		return job.ID(), ErrWorkerNotRunning
 	}
 }
 
 // SubmitWaitNoContext submits a job without using any context
 func (wp *WriteSerialiser) SubmitWaitNoContext(job Job) (JobResult, error) {
-	wp.mu.RLock()
-	defer wp.mu.RUnlock()
-
-	if !wp.workerRunning.Load() {
-		return JobResult{}, ErrWorkerNotRunning
-	}
-
 	resultChan := make(chan JobResult, 1)
 	item := workItem{
 		job:        job,
@@ -170,6 +172,8 @@ func (wp *WriteSerialiser) SubmitWaitNoContext(job Job) (JobResult, error) {
 	// wait, stopping the timer as soon as the send succeeds.
 	select {
 	case wp.queue <- item:
+	case <-wp.quit:
+		return JobResult{}, ErrWorkerNotRunning
 	default:
 		timer := time.NewTimer(wp.queueSubmitTimeout)
 		select {
@@ -178,23 +182,23 @@ func (wp *WriteSerialiser) SubmitWaitNoContext(job Job) (JobResult, error) {
 		case <-timer.C:
 			// Do not close resultChan to avoid a race with the worker.
 			return JobResult{}, ErrQueueTimeout
+		case <-wp.quit:
+			timer.Stop()
+			return JobResult{}, ErrWorkerNotRunning
 		}
 	}
 	wp.events.Emit(Event{Type: EventJobQueued, JobID: job.ID(), JobType: job.Type})
 
-	result := <-resultChan
-	return result, result.Error()
+	select {
+	case result := <-resultChan:
+		return result, result.Error()
+	case <-wp.quit:
+		return JobResult{}, ErrWorkerNotRunning
+	}
 }
 
 // SubmitNoWaitNoContext submits a job without using any context
 func (wp *WriteSerialiser) SubmitNoWaitNoContext(job Job) (int64, error) {
-	wp.mu.RLock()
-	defer wp.mu.RUnlock()
-
-	if !wp.workerRunning.Load() {
-		return 0, ErrWorkerNotRunning
-	}
-
 	item := workItem{
 		job:        job,
 		ctx:        nil,
@@ -208,6 +212,8 @@ func (wp *WriteSerialiser) SubmitNoWaitNoContext(job Job) (int64, error) {
 	// wait, stopping the timer as soon as the send succeeds.
 	select {
 	case wp.queue <- item:
+	case <-wp.quit:
+		return 0, ErrWorkerNotRunning
 	default:
 		timer := time.NewTimer(wp.queueSubmitTimeout)
 		select {
@@ -215,24 +221,35 @@ func (wp *WriteSerialiser) SubmitNoWaitNoContext(job Job) (int64, error) {
 			timer.Stop()
 		case <-timer.C:
 			return 0, ErrQueueTimeout
+		case <-wp.quit:
+			timer.Stop()
+			return 0, ErrWorkerNotRunning
 		}
 	}
 	wp.events.Emit(Event{Type: EventJobQueued, JobID: job.ID(), JobType: job.Type})
 	return job.ID(), nil
 }
 
-func (wp *WriteSerialiser) worker(ctx context.Context) {
+// worker pulls jobs off the queue until shutdown. Quit is the sole stop signal:
+// a manager-level context never reaches here, so cancelling it cannot strand the
+// worker (the shutdown bug this design removes; see refactor §2.3). On quit the
+// worker drains any jobs already buffered, then returns - so work submitted just
+// before shutdown still runs rather than vanishing.
+func (wp *WriteSerialiser) worker() {
 	for {
 		select {
-		case item, ok := <-wp.queue:
-			if !ok {
-				// Channel closed - exit worker
-				return
-			}
+		case item := <-wp.queue:
 			wp.processJob(item)
 
-		case <-ctx.Done():
-			return
+		case <-wp.quit:
+			for {
+				select {
+				case item := <-wp.queue:
+					wp.processJob(item)
+				default:
+					return
+				}
+			}
 		}
 	}
 }
