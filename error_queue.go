@@ -179,27 +179,6 @@ func (eq *ErrorQueue) enforceMaxSize() {
 	}
 }
 
-// GetReadyForRetry returns errors that are ready for retry
-func (eq *ErrorQueue) GetReadyForRetry(now time.Time, maxRetries int) []JobError {
-	eq.mu.RLock()
-	defer eq.mu.RUnlock()
-
-	readyErrors := make([]JobError, 0)
-	for e := eq.errorList.Front(); e != nil; e = e.Next() {
-		jobErr, ok := e.Value.(JobError)
-		if !ok {
-			continue
-		}
-
-		if jobErr.ShouldRetry(maxRetries) &&
-			!jobErr.nextRetryAt.IsZero() &&
-			now.After(jobErr.nextRetryAt) {
-			readyErrors = append(readyErrors, jobErr)
-		}
-	}
-	return readyErrors
-}
-
 // PersistError logs an error to the database
 func (eq *ErrorQueue) PersistError(jobErr JobError, reason string) error {
 	if eq.db == nil {
