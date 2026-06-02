@@ -34,10 +34,14 @@ type actor struct {
 	abandonOnce  sync.Once
 
 	// inFlight counts jobs that have been accepted but not yet completed: those
-	// still queued plus the one executing. It is incremented just before a job is
-	// enqueued and decremented when processJob finishes, so a waiter never sees an
-	// executing job as idle. idleCh is closed and replaced on every inFlight -> 0
-	// transition, broadcasting to all waiters in WaitForIdle; idleMu guards the swap.
+	// still queued, the one executing, plus any failed async completion handed to
+	// the router but not yet routed. It is incremented just before a job is
+	// enqueued and decremented when processJob finishes; a failed async job
+	// re-acquires before it is handed to the router and is released once the router
+	// has routed it, so a waiter never sees idle while a synchronous inline-INSERT
+	// fallback (refactor §2.10) is still resubmitting its rows. idleCh is closed
+	// and replaced on every inFlight -> 0 transition, broadcasting to all waiters
+	// in WaitForIdle; idleMu guards the swap.
 	inFlight atomic.Int64
 	idleMu   sync.Mutex
 	idleCh   chan struct{}
@@ -418,8 +422,13 @@ func (a *actor) processJob(item workItem) {
 
 	// Hand async failures to the router for classification and retry/DLQ
 	// routing. Successes, and failures the caller already owns (sync/direct),
-	// do not need routing.
+	// do not need routing. Re-acquire before the handoff so the in-flight count
+	// stays above zero across routing: a terminal inline-INSERT group resubmits
+	// its rows synchronously inside route (refactor §2.10), and those resubmits
+	// re-acquire before the router releases, so WaitForIdle never reports idle in
+	// the gap. The router releases once it has routed the completion.
 	if result.err != nil && item.dispatch == DispatchAsync {
+		a.acquire()
 		a.done <- completion{
 			job:      item.job,
 			result:   result,

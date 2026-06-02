@@ -109,6 +109,10 @@ func (m *Manager) routeFailures() {
 	defer m.routerWg.Done()
 	for c := range m.actor.done {
 		m.route(c)
+		// Balance the acquire the actor took before the handoff. Any synchronous
+		// fallback resubmit in route has already re-acquired by now, so the
+		// in-flight count never dips to zero mid-routing (keeps WaitForIdle honest).
+		m.actor.release()
 	}
 }
 
