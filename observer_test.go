@@ -204,9 +204,9 @@ func TestObserverPattern(t *testing.T) {
 			}
 		}
 
-		// To capture EventManagerOpened, we must use WithObserver during construction
+		// To capture EventManagerOpened, we must subscribe during construction
 		mgr, err := New("file::memory:?cache=shared", Options{}).
-			WithObserver(handler).
+			Subscribe(handler).
 			Open()
 		if err != nil {
 			t.Fatalf("failed to open manager: %v", err)

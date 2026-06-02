@@ -226,11 +226,11 @@ Available filters: `JobEvents()`, `ErrorEvents()`, `ReadEvents()`, `CacheEvents(
 
 `QueueEvents()` covers writer-side backpressure: `EventQueueDepthWarn`, `EventQueueDepthCritical`, `EventQueueFull`, `EventQueueDrained` (each carries `Depth` and `Capacity`). They are state-edge events, fired once per crossing, not per submission.
 
-To capture `EventManagerOpened`, use `WithObserver()` during construction:
+To capture `EventManagerOpened`, use the builder's `Subscribe()` during construction (the pre-registration form of the runtime `Manager.Subscribe`):
 
 ```go
 manager, err := qwr.New("db.sqlite").
-    WithObserver(func(e qwr.Event) { /* ... */ }).
+    Subscribe(func(e qwr.Event) { /* ... */ }).
     Open()
 ```
 

@@ -202,7 +202,7 @@ func TestObserverManagerLifecycle(t *testing.T) {
 	var events []Event
 
 	mgr, err := New("file::memory:?cache=shared", DefaultOptions).
-		WithObserver(func(e Event) {
+		Subscribe(func(e Event) {
 			mu.Lock()
 			events = append(events, e)
 			mu.Unlock()

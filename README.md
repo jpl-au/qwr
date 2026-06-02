@@ -350,11 +350,11 @@ id := manager.Subscribe(handler)
 manager.Unsubscribe(id)
 ```
 
-To capture events from the moment the manager opens (including `EventManagerOpened`), use `WithObserver` during construction:
+To capture events from the moment the manager opens (including `EventManagerOpened`), use the builder's `Subscribe` during construction (the pre-registration form of `Manager.Subscribe`):
 
 ```go
 manager, err := qwr.New("test.db").
-    WithObserver(func(e qwr.Event) {
+    Subscribe(func(e qwr.Event) {
         log.Printf("qwr: %d", e.Type)
     }).
     Open()

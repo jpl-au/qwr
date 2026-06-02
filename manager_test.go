@@ -52,7 +52,7 @@ func TestEventsEmitted(t *testing.T) {
 	}
 
 	mgr, err := New("file::memory:?cache=shared", DefaultOptions).
-		WithObserver(handler).
+		Subscribe(handler).
 		Open()
 	if err != nil {
 		t.Fatalf("failed to create manager: %v", err)

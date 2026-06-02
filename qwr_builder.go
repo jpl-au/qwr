@@ -361,9 +361,11 @@ func (mb *qwrBuilder) initFailureQueues() {
 	mb.m.retryConfig = retry
 }
 
-// WithObserver registers an event handler that will receive events from the
-// moment the manager is opened. Use this to capture EventManagerOpened.
-func (mb *qwrBuilder) WithObserver(handler EventHandler) *qwrBuilder {
+// Subscribe registers an event handler that will receive events from the moment
+// the manager is opened, so it captures EventManagerOpened. It mirrors the
+// runtime Manager.Subscribe; the builder form is the pre-registration variant
+// (refactor §2.9).
+func (mb *qwrBuilder) Subscribe(handler EventHandler) *qwrBuilder {
 	mb.pendingObservers = append(mb.pendingObservers, handler)
 	return mb
 }
@@ -438,7 +440,7 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 	// Create EventBus early so it's available for all components
 	mb.m.events = NewEventBus()
 
-	// Register any pending observers from WithObserver()
+	// Register any pending observers from the builder's Subscribe()
 	for _, handler := range mb.pendingObservers {
 		mb.m.events.Subscribe(handler)
 	}
