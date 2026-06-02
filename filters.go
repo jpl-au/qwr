@@ -85,6 +85,19 @@ func WriteEvents() EventFilter {
 	}
 }
 
+// QueueEvents returns a filter matching the writer-side queue backpressure
+// state-edge events: EventQueueDepthWarn, EventQueueDepthCritical,
+// EventQueueFull, EventQueueDrained.
+func QueueEvents() EventFilter {
+	return func(t EventType) bool {
+		switch t {
+		case EventQueueDepthWarn, EventQueueDepthCritical, EventQueueFull, EventQueueDrained:
+			return true
+		}
+		return false
+	}
+}
+
 // BatchEvents returns a filter matching batch lifecycle events:
 // EventBatchQueryAdded, EventBatchFlushed, EventBatchInlineOptimised,
 // EventBatchSubmitted, EventBatchSubmitFailed, EventBatchDiscarded.

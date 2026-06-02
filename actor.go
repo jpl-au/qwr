@@ -53,7 +53,28 @@ type actor struct {
 	done chan completion
 
 	queueSubmitTimeout time.Duration
+
+	// warnAt / criticalAt are the queue depths (absolute, derived from the
+	// configured percentages) at which the backpressure state-edge events fire;
+	// zero means that threshold is disabled. zone records the depth band the
+	// queue is currently in so each crossing emits exactly once (refactor §2.4);
+	// depthMu guards the compare-and-update.
+	warnAt     int
+	criticalAt int
+	depthMu    sync.Mutex
+	zone       queueZone
 }
+
+// queueZone is the depth band the actor's queue is currently in. The zero value
+// (zoneNormal) is the natural starting state: an empty queue is below every
+// threshold.
+type queueZone int
+
+const (
+	zoneNormal queueZone = iota
+	zoneWarn
+	zoneCritical
+)
 
 // completion is a finished job handed to the failure router: the job itself
 // (so a retriable query can be rebuilt), its result, how it was dispatched,
@@ -89,7 +110,18 @@ func newActor(db *sql.DB, queueDepth int, events *EventBus, writeCache *stmtCach
 		events:             events,
 		writeCache:         writeCache,
 		queueSubmitTimeout: options.QueueSubmitTimeout,
+		warnAt:             depthThreshold(queueDepth, options.WarnQueueDepthPct),
+		criticalAt:         depthThreshold(queueDepth, options.CriticalQueueDepthPct),
 	}
+}
+
+// depthThreshold converts a percentage of the queue depth into an absolute
+// depth, returning 0 (disabled) for a non-positive percentage.
+func depthThreshold(queueDepth, pct int) int {
+	if pct <= 0 {
+		return 0
+	}
+	return queueDepth * pct / 100
 }
 
 // Start begins the actor's processing loop.
@@ -190,6 +222,59 @@ func (a *actor) idleSignal() <-chan struct{} {
 	return a.idleCh
 }
 
+// zoneFor maps a queue depth to its band, treating a zero threshold as
+// disabled (that band can never be entered).
+func (a *actor) zoneFor(depth int) queueZone {
+	if a.criticalAt > 0 && depth >= a.criticalAt {
+		return zoneCritical
+	}
+	if a.warnAt > 0 && depth >= a.warnAt {
+		return zoneWarn
+	}
+	return zoneNormal
+}
+
+// checkDepth samples the queue depth and emits a backpressure state-edge event
+// when the depth band changes (refactor §2.4). It is called after a successful
+// enqueue (depth rose) and after each dequeue (depth fell). The compare-and-set
+// of the current band is guarded so concurrent producers and the actor never
+// double-emit a crossing; the event itself is emitted outside the lock so a slow
+// subscriber cannot stall submitters.
+func (a *actor) checkDepth() {
+	if a.warnAt <= 0 && a.criticalAt <= 0 {
+		return // backpressure events disabled
+	}
+
+	depth := len(a.queue)
+
+	a.depthMu.Lock()
+	old := a.zone
+	z := a.zoneFor(depth)
+	a.zone = z
+	a.depthMu.Unlock()
+
+	if z == old {
+		return
+	}
+
+	// Ascending crossings name the band entered (a normal -> critical jump emits
+	// Critical only); descending back to normal emits Drained. A critical -> warn
+	// step emits nothing: Drained is reserved for falling below the warn line.
+	switch {
+	case z > old && z == zoneCritical:
+		a.emitDepth(EventQueueDepthCritical, depth)
+	case z > old && z == zoneWarn:
+		a.emitDepth(EventQueueDepthWarn, depth)
+	case z < old && z == zoneNormal:
+		a.emitDepth(EventQueueDrained, depth)
+	}
+}
+
+// emitDepth emits a backpressure event carrying the current depth and capacity.
+func (a *actor) emitDepth(t EventType, depth int) {
+	a.events.Emit(Event{Type: t, Depth: depth, Capacity: cap(a.queue)})
+}
+
 // running reports whether the actor is still accepting work; it returns false
 // once Stop has closed quit. The check is advisory: a caller may observe true
 // and still race a concurrent Stop, in which case the submit paths select on
@@ -214,6 +299,7 @@ func (a *actor) enqueue(ctx context.Context, item workItem) error {
 	// Fast path: the queue has space.
 	select {
 	case a.queue <- item:
+		a.checkDepth()
 		return nil
 	case <-a.quit:
 		a.release()
@@ -231,12 +317,16 @@ func (a *actor) enqueue(ctx context.Context, item workItem) error {
 
 	select {
 	case a.queue <- item:
+		a.checkDepth()
 		return nil
 	case <-ctxDone:
 		a.release()
 		return ctx.Err()
 	case <-timer.C:
+		// The queue stayed at capacity for the whole submit window: surface the
+		// saturation as a state event before rejecting (refactor §2.4).
 		a.release()
+		a.emitDepth(EventQueueFull, len(a.queue))
 		return ErrQueueTimeout
 	case <-a.quit:
 		a.release()
@@ -377,6 +467,10 @@ func (a *actor) processJob(item workItem) {
 	// Every enqueued item was acquired at submit time; release it here so the
 	// in-flight count drops (and WaitForIdle is signalled) once the job is done.
 	defer a.release()
+
+	// The item has been pulled off the queue, so the depth has fallen: emit a
+	// drained crossing if this dequeue brought it back below the warn line.
+	a.checkDepth()
 
 	queueWait := time.Since(item.queuedAt)
 	start := time.Now()

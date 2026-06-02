@@ -59,6 +59,27 @@ const (
 	// RetryStrategy. Query jobs also set: SQL, Attempt.
 	EventJobFailed
 
+	// --- Queue backpressure (writer side) ---
+	// State-edge events: each fires once when the queue depth crosses a
+	// threshold, not per submission (refactor §2.4). Filter: QueueEvents().
+
+	// EventQueueDepthWarn is emitted when the queue depth first rises to the warn
+	// threshold (WarnQueueDepthPct of WorkerQueueDepth).
+	// Fields: Depth, Capacity.
+	EventQueueDepthWarn
+	// EventQueueDepthCritical is emitted when the queue depth first rises to the
+	// critical threshold (CriticalQueueDepthPct of WorkerQueueDepth).
+	// Fields: Depth, Capacity.
+	EventQueueDepthCritical
+	// EventQueueFull is emitted when a submission cannot get onto the queue within
+	// QueueSubmitTimeout because it is at capacity, and so is rejected.
+	// Fields: Depth, Capacity.
+	EventQueueFull
+	// EventQueueDrained is emitted when the queue depth falls back below the warn
+	// threshold after having crossed it.
+	// Fields: Depth, Capacity.
+	EventQueueDrained
+
 	// --- Direct writes (bypass queue) ---
 	// Filter: WriteEvents(). EventDirectWriteFailed is also in ErrorEvents().
 
@@ -251,6 +272,10 @@ var eventTypeNames = [...]string{
 	EventJobStarted:                 "EventJobStarted",
 	EventJobCompleted:               "EventJobCompleted",
 	EventJobFailed:                  "EventJobFailed",
+	EventQueueDepthWarn:             "EventQueueDepthWarn",
+	EventQueueDepthCritical:         "EventQueueDepthCritical",
+	EventQueueFull:                  "EventQueueFull",
+	EventQueueDrained:               "EventQueueDrained",
 	EventDirectWriteCompleted:       "EventDirectWriteCompleted",
 	EventDirectWriteFailed:          "EventDirectWriteFailed",
 	EventBatchQueryAdded:            "EventBatchQueryAdded",
@@ -330,6 +355,13 @@ type Event struct {
 	// reconstruct submit-time pressure without sampling the pools separately.
 	QueueDepthAtSubmit int
 	InFlightAtSubmit   int
+
+	// --- Queue backpressure ---
+	// Set by the queue state-edge events (EventQueueDepthWarn,
+	// EventQueueDepthCritical, EventQueueFull, EventQueueDrained): the queue depth
+	// at the crossing and the queue's total capacity (refactor §2.4).
+	Depth    int
+	Capacity int
 
 	// --- Timing ---
 	// Set by: EventJobStarted (QueueWait only), EventJobCompleted, EventJobFailed,

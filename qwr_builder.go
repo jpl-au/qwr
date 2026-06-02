@@ -234,6 +234,21 @@ func (mb *qwrBuilder) QueueSubmitTimeout(d time.Duration) *qwrBuilder {
 	return mb
 }
 
+// WarnQueueDepthPct sets the percentage of the queue depth at which
+// EventQueueDepthWarn fires (and EventQueueDrained when depth falls back below
+// it). Set negative to disable. Default: 75.
+func (mb *qwrBuilder) WarnQueueDepthPct(pct int) *qwrBuilder {
+	mb.m.options.WarnQueueDepthPct = pct
+	return mb
+}
+
+// CriticalQueueDepthPct sets the percentage of the queue depth at which
+// EventQueueDepthCritical fires. Set negative to disable. Default: 95.
+func (mb *qwrBuilder) CriticalQueueDepthPct(pct int) *qwrBuilder {
+	mb.m.options.CriticalQueueDepthPct = pct
+	return mb
+}
+
 // MaxSubmitStallDuration bounds how long the retry scheduler re-arms an entry
 // that cannot get onto a saturated queue before routing it to the dead-letter
 // queue with ErrSubmitStalled. Set negative to disable the bound.

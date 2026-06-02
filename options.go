@@ -97,6 +97,21 @@ type Options struct {
 	// Default: 10s.
 	QueueSubmitTimeout time.Duration
 
+	// WarnQueueDepthPct is the percentage of WorkerQueueDepth at which the
+	// actor emits EventQueueDepthWarn (and EventQueueDrained when depth falls
+	// back below it). It is a state-edge event, emitted once per crossing rather
+	// than per submission (refactor §2.4). Set to a negative value to disable the
+	// warn / drained events.
+	// Default: 75.
+	WarnQueueDepthPct int
+
+	// CriticalQueueDepthPct is the percentage of WorkerQueueDepth at which the
+	// actor emits EventQueueDepthCritical. Like the warn threshold it is emitted
+	// once per crossing (refactor §2.4). Set to a negative value to disable the
+	// critical event.
+	// Default: 95.
+	CriticalQueueDepthPct int
+
 	// MaxSubmitStallDuration bounds how long the retry scheduler keeps
 	// re-arming an entry whose resubmission cannot get onto a saturated
 	// queue. Once an entry has been stalled this long, it is routed to the
@@ -180,6 +195,15 @@ func (o *Options) SetDefaults() {
 		o.Inline = InlineOn
 	}
 
+	// Queue-depth thresholds: the zero value is unset, so apply the default; a
+	// negative value means "disabled" and is preserved.
+	if o.WarnQueueDepthPct == 0 {
+		o.WarnQueueDepthPct = 75
+	}
+	if o.CriticalQueueDepthPct == 0 {
+		o.CriticalQueueDepthPct = 95
+	}
+
 	// Boolean defaults (UseContexts, etc.) cannot be distinguished from
 	// explicitly-set false, so they are handled by DefaultOptions at
 	// construction time rather than here.
@@ -200,6 +224,8 @@ var DefaultOptions = Options{
 	JobTimeout:             30 * time.Second,
 	TransactionTimeout:     30 * time.Second,
 	QueueSubmitTimeout:     10 * time.Second,
+	WarnQueueDepthPct:      75,
+	CriticalQueueDepthPct:  95,
 	MaxSubmitStallDuration: 5 * time.Minute,
 	CloseDeadline:          30 * time.Second,
 }
