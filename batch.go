@@ -316,20 +316,14 @@ func chunkByParamBudget(group []Query) [][]Query {
 		return [][]Query{group}
 	}
 
-	maxPerChunk := maxBoundParameters / perTuple
-	if maxPerChunk < 1 {
-		maxPerChunk = 1
-	}
+	maxPerChunk := max(maxBoundParameters/perTuple, 1)
 	if len(group) <= maxPerChunk {
 		return [][]Query{group}
 	}
 
 	chunks := make([][]Query, 0, (len(group)+maxPerChunk-1)/maxPerChunk)
 	for i := 0; i < len(group); i += maxPerChunk {
-		end := i + maxPerChunk
-		if end > len(group) {
-			end = len(group)
-		}
+		end := min(i+maxPerChunk, len(group))
 		chunks = append(chunks, group[i:end])
 	}
 	return chunks

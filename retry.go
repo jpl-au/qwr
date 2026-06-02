@@ -104,10 +104,7 @@ func (s *scheduler) run() {
 		var timer *time.Timer
 		var wait <-chan time.Time
 		if len(s.h) > 0 {
-			d := time.Until(s.h[0].nextRetryAt)
-			if d < 0 {
-				d = 0
-			}
+			d := max(time.Until(s.h[0].nextRetryAt), 0)
 			timer = time.NewTimer(d)
 			wait = timer.C
 		}

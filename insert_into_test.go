@@ -160,7 +160,7 @@ func TestInsertIntoBatch(t *testing.T) {
 // this documents that InsertInto itself produces one statement.
 func TestInsertIntoSingleStatement(t *testing.T) {
 	ii := (&Manager{}).InsertInto("t", "a", "b")
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		ii.Row(i, i)
 	}
 	sql, _, err := ii.build()
