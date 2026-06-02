@@ -14,6 +14,10 @@ import (
 // with eventually. dispatch lets a test exercise the router's sync/async
 // boundary even though the actor itself only ever forwards async failures.
 func injectFailure(mgr *Manager, jobID int64, dispatch DispatchMode, err error) {
+	// Mirror processJob: the actor re-acquires before handing a completion to the
+	// router, and routeFailures releases once it has routed it. Acquiring here
+	// keeps the in-flight count balanced for the synthetic failure.
+	mgr.actor.acquire()
 	mgr.actor.done <- completion{
 		job:      bareQuery{Query: Query{id: jobID, async: dispatch == DispatchAsync}},
 		result:   jobResult{id: jobID, err: err},
