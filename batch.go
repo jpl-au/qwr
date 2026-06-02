@@ -214,7 +214,7 @@ func (bc *batchCollector) Close() error {
 	bc.actor.acquire()
 	select {
 	case bc.actor.queue <- item:
-		bc.events.Emit(Event{Type: EventJobQueued, JobID: bj.id, JobType: JobTypeBatch})
+		bc.actor.emitQueued(item.job, DispatchAsync)
 		<-sink.done // Wait for completion during close
 		return nil
 	default:

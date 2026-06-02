@@ -45,7 +45,7 @@ const (
 	// Filters: JobEvents(), WriteEvents(). EventJobFailed is also in ErrorEvents().
 
 	// EventJobQueued is emitted when a job enters the worker queue.
-	// Fields: JobID, JobType.
+	// Fields: JobID, JobType, Dispatch, QueueDepthAtSubmit, InFlightAtSubmit.
 	EventJobQueued
 	// EventJobStarted is emitted when the worker begins executing a job.
 	// Fields: JobID, JobType, QueueWait.
@@ -55,8 +55,8 @@ const (
 	// Query jobs also set: SQL, Attempt.
 	EventJobCompleted
 	// EventJobFailed is emitted when a job finishes with an error.
-	// Fields: JobID, JobType, QueueWait, ExecTime, Err.
-	// Query jobs also set: SQL, Attempt.
+	// Fields: JobID, JobType, Dispatch, QueueWait, ExecTime, Err, ErrCategory,
+	// RetryStrategy. Query jobs also set: SQL, Attempt.
 	EventJobFailed
 
 	// --- Direct writes (bypass queue) ---
@@ -324,6 +324,13 @@ type Event struct {
 	// error queue and eligible for retry.
 	Dispatch DispatchMode
 
+	// --- Per-submission state ---
+	// Set by EventJobQueued: the actor's queue depth and in-flight count observed
+	// just after the job entered the queue (refactor §2.5). They let a consumer
+	// reconstruct submit-time pressure without sampling the pools separately.
+	QueueDepthAtSubmit int
+	InFlightAtSubmit   int
+
 	// --- Timing ---
 	// Set by: EventJobStarted (QueueWait only), EventJobCompleted, EventJobFailed,
 	// EventDirectWriteCompleted, EventDirectWriteFailed.
@@ -357,6 +364,12 @@ type Event struct {
 	// 1 means the first retry, etc.
 	Attempt   int
 	NextRetry time.Time
+	// RetryStrategy is the classified retry strategy for a failure (none,
+	// immediate, exponential, linear). Set alongside Err and ErrCategory by
+	// EventJobFailed so a consumer can see how a failure will be retried without
+	// re-classifying it (refactor §2.5). Zero-valued (RetryStrategyNone) for
+	// successes and non-retriable failures.
+	RetryStrategy RetryStrategy
 
 	// --- Batch context ---
 	// Set by: Batch lifecycle events.

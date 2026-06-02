@@ -244,6 +244,21 @@ func (a *actor) enqueue(ctx context.Context, item workItem) error {
 	}
 }
 
+// emitQueued emits EventJobQueued with the per-submission canonical fields
+// (refactor §2.5): the dispatch mode, plus the queue depth and in-flight count
+// observed just after the job entered the queue. Operations emit their own
+// event family, so callers skip this for them.
+func (a *actor) emitQueued(j job, dispatch DispatchMode) {
+	a.events.Emit(Event{
+		Type:               EventJobQueued,
+		JobID:              j.id(),
+		JobType:            j.jobType(),
+		Dispatch:           dispatch,
+		QueueDepthAtSubmit: len(a.queue),
+		InFlightAtSubmit:   int(a.inFlight.Load()),
+	})
+}
+
 // submit queues a job without waiting for its result (the Async path). It
 // returns the job ID and any submit-step error.
 func (a *actor) submit(ctx context.Context, j job, dispatch DispatchMode) (int64, error) {
@@ -252,7 +267,7 @@ func (a *actor) submit(ctx context.Context, j job, dispatch DispatchMode) (int64
 		return j.id(), err
 	}
 	if _, op := j.(operation); !op {
-		a.events.Emit(Event{Type: EventJobQueued, JobID: j.id(), JobType: j.jobType()})
+		a.emitQueued(j, dispatch)
 	}
 	return j.id(), nil
 }
@@ -268,7 +283,7 @@ func (a *actor) submitWait(ctx context.Context, j job, dispatch DispatchMode) (j
 		return jobResult{}, err
 	}
 	if _, op := j.(operation); !op {
-		a.events.Emit(Event{Type: EventJobQueued, JobID: j.id(), JobType: j.jobType()})
+		a.emitQueued(j, dispatch)
 	}
 
 	var ctxDone <-chan struct{}
@@ -302,7 +317,7 @@ func (a *actor) submitHandle(ctx context.Context, j job, dispatch DispatchMode) 
 		return resolvedResult(jobResult{id: j.id(), err: err})
 	}
 	if _, op := j.(operation); !op {
-		a.events.Emit(Event{Type: EventJobQueued, JobID: j.id(), JobType: j.jobType()})
+		a.emitQueued(j, dispatch)
 	}
 	return sink
 }
@@ -389,17 +404,19 @@ func (a *actor) processJob(item workItem) {
 	if isOp {
 		// Operation lifecycle events were emitted inside the job's run.
 	} else if result.err != nil {
+		qwrErr := ClassifyError(result.err, "job")
 		a.events.Emit(Event{
-			Type:        EventJobFailed,
-			JobID:       item.job.id(),
-			JobType:     item.job.jobType(),
-			Dispatch:    item.dispatch,
-			SQL:         result.sql,
-			QueueWait:   queueWait,
-			ExecTime:    execTime,
-			Err:         result.err,
-			ErrCategory: ClassifyError(result.err, "job").Category,
-			Attempt:     result.attempt,
+			Type:          EventJobFailed,
+			JobID:         item.job.id(),
+			JobType:       item.job.jobType(),
+			Dispatch:      item.dispatch,
+			SQL:           result.sql,
+			QueueWait:     queueWait,
+			ExecTime:      execTime,
+			Err:           result.err,
+			ErrCategory:   qwrErr.Category,
+			RetryStrategy: qwrErr.Strategy,
+			Attempt:       result.attempt,
 		})
 	} else {
 		a.events.Emit(Event{
