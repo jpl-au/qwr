@@ -75,7 +75,7 @@ func TestTransactionFuncInterleavedReadWrite(t *testing.T) {
 	setupTable(t, mgr)
 
 	// Seed some data.
-	mgr.Query("INSERT INTO users (name) VALUES (?)", "seed").Execute()
+	mgr.Query("INSERT INTO users (name) VALUES (?)", "seed").Exec()
 
 	// The core use case: read within a transaction, use the result for a write.
 	result, err := mgr.TransactionFunc(func(tx *sql.Tx) (any, error) {
@@ -198,9 +198,9 @@ func TestTransactionFuncPanicExec(t *testing.T) {
 	}
 
 	// The worker must still be alive - verify by executing another write.
-	_, err = mgr.Query("INSERT INTO users (name) VALUES (?)", "after-panic").Execute()
+	_, err = mgr.Query("INSERT INTO users (name) VALUES (?)", "after-panic").Exec()
 	if err != nil {
-		t.Fatalf("worker died: subsequent Execute failed: %v", err)
+		t.Fatalf("worker died: subsequent Exec failed: %v", err)
 	}
 
 	row, _ := mgr.Query("SELECT COUNT(*) FROM users WHERE name = ?", "after-panic").ReadRow()

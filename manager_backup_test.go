@@ -42,13 +42,13 @@ func TestBackup(t *testing.T) {
 			}
 
 			// Create table and insert data
-			_, err = mgr.Query("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)").Execute()
+			_, err = mgr.Query("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)").Exec()
 			if err != nil {
 				t.Fatalf("failed to create table: %v", err)
 			}
 
 			for i := range 100 {
-				_, err = mgr.Query("INSERT INTO users (name) VALUES (?)", fmt.Sprintf("User%d", i)).Execute()
+				_, err = mgr.Query("INSERT INTO users (name) VALUES (?)", fmt.Sprintf("User%d", i)).Exec()
 				if err != nil {
 					t.Fatalf("insert %d failed: %v", i, err)
 				}
@@ -121,11 +121,11 @@ func TestBackupAsync(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 
-	if _, err := mgr.Query("CREATE TABLE t (id INTEGER PRIMARY KEY)").Execute(); err != nil {
+	if _, err := mgr.Query("CREATE TABLE t (id INTEGER PRIMARY KEY)").Exec(); err != nil {
 		t.Fatalf("create table: %v", err)
 	}
 	for range 10 {
-		if _, err := mgr.Query("INSERT INTO t DEFAULT VALUES").Execute(); err != nil {
+		if _, err := mgr.Query("INSERT INTO t DEFAULT VALUES").Exec(); err != nil {
 			t.Fatalf("insert: %v", err)
 		}
 	}

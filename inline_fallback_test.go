@@ -23,7 +23,7 @@ func TestInlineFallbackOnTerminalFailure(t *testing.T) {
 	setupTable(t, mgr)
 
 	// Seed id=2 so the batched insert of id=2 violates the primary key.
-	if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", 2, "seed").Execute(); err != nil {
+	if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", 2, "seed").Exec(); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 

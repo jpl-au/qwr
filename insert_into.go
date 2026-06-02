@@ -84,7 +84,7 @@ func (ii *InsertInto) Exec() (*QueryResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	return qb.Execute()
+	return qb.Exec()
 }
 
 // Batch submits the composed INSERT through the auto-batcher, which gets

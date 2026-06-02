@@ -17,7 +17,7 @@ func (e codedError) Error() string { return e.msg }
 func (e codedError) Code() int     { return e.code }
 
 // TestDispatchBoundary verifies that only async failures are captured. Sync
-// (Execute) and direct (Write) failures are returned to the caller and must
+// (Exec) and direct (Write) failures are returned to the caller and must
 // never enter the retry or dead-letter queues.
 func TestDispatchBoundary(t *testing.T) {
 	eachBackend(t, func(t *testing.T, dsn string) {

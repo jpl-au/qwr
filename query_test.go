@@ -16,7 +16,7 @@ func TestBasicWrite(t *testing.T) {
 	_, err := mgr.Query(
 		"INSERT INTO users (name) VALUES (?)",
 		"Alice",
-	).Execute()
+	).Exec()
 	if err != nil {
 		t.Fatalf("insert failed: %v", err)
 	}
@@ -48,7 +48,7 @@ func TestBasicRead(t *testing.T) {
 	_, err := mgr.Query(
 		"INSERT INTO users (name) VALUES (?), (?)",
 		"Alice", "Bob",
-	).Execute()
+	).Exec()
 	if err != nil {
 		t.Fatalf("setup failed: %v", err)
 	}
@@ -88,7 +88,7 @@ func TestReadClose(t *testing.T) {
 	_, err := mgr.Query(
 		"INSERT INTO users (name) VALUES (?), (?), (?)",
 		"Alice", "Bob", "Charlie",
-	).Execute()
+	).Exec()
 	if err != nil {
 		t.Fatalf("setup failed: %v", err)
 	}
@@ -136,7 +136,7 @@ func TestUsePreparedStatements(t *testing.T) {
 	}
 
 	// Execute the query
-	_, err := qb.Execute()
+	_, err := qb.Exec()
 	if err != nil {
 		t.Fatalf("execute failed: %v", err)
 	}

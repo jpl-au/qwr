@@ -37,7 +37,7 @@ There are five write methods. Pick the right one:
 | Method | Queued | Blocks | Result | Use When |
 |--------|--------|--------|--------|----------|
 | `Write()` | No | Yes | Returned immediately | You need the result now and don't need serialisation |
-| `Execute()` | Yes | Yes | Returned immediately | You need serialised writes with error feedback |
+| `Exec()` | Yes | Yes | Returned immediately | You need serialised writes with error feedback |
 | `Async()` | Yes | No | Job ID only; failures via the queues | Fire-and-forget; check the failure queues later |
 | `Submit()` | Yes | No | A typed `*AsyncResult[T]` handle | You want to wait on (or `select` over) one specific job's outcome later |
 | `Batch()` | Yes | No | Job ID only; failures via the queues | High-volume inserts where latency can be deferred |
@@ -47,7 +47,7 @@ There are five write methods. Pick the right one:
 result, err := manager.Query("INSERT INTO t (a) VALUES (?)", 1).Write()
 
 // Queued synchronous - serialised, blocks until done
-result, err := manager.Query("INSERT INTO t (a) VALUES (?)", 1).Execute()
+result, err := manager.Query("INSERT INTO t (a) VALUES (?)", 1).Exec()
 
 // Async - returns job ID, failures go to the retry/dead-letter queues
 jobID, err := manager.Query("INSERT INTO t (a) VALUES (?)", 1).Async()
@@ -62,7 +62,7 @@ jobID, err := manager.Query("INSERT INTO t (a) VALUES (?)", 1).Batch()
 
 `Async()`, `Submit()`, and `Batch()` return `ErrQueueTimeout` if the worker queue stays saturated for the whole `QueueSubmitTimeout` window. Always check the returned error.
 
-Async failures are captured in two queues: retriable ones in the **retry queue** (optionally auto-retried via `RetryQueue(...)`) and terminal ones in the **dead-letter queue**. This is the universal backstop: even a `Submit()` failure lands in the queue *as well as* resolving the handle, so dropping the handle never loses the error. `Execute()` and `Write()` return their error to the caller directly, so their failures never enter either queue and are never auto-retried.
+Async failures are captured in two queues: retriable ones in the **retry queue** (optionally auto-retried via `RetryQueue(...)`) and terminal ones in the **dead-letter queue**. This is the universal backstop: even a `Submit()` failure lands in the queue *as well as* resolving the handle, so dropping the handle never loses the error. `Exec()` and `Write()` return their error to the caller directly, so their failures never enter either queue and are never auto-retried.
 
 ## Reading Data
 
@@ -136,7 +136,7 @@ qwr manages `BeginTx`/`Commit`/`Rollback`. Return a non-nil error from the callb
 
 ## Common Mistakes
 
-**Do not reuse a QueryBuilder after execution.** Every terminal method (`Write`, `Execute`, `Async`, `Batch`, `Read`, `ReadClose`, `ReadRow`) releases the builder back to an internal pool. Using it afterwards is undefined behaviour.
+**Do not reuse a QueryBuilder after execution.** Every terminal method (`Write`, `Exec`, `Async`, `Batch`, `Read`, `ReadClose`, `ReadRow`) releases the builder back to an internal pool. Using it afterwards is undefined behaviour.
 
 ```go
 // WRONG

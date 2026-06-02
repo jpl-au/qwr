@@ -29,7 +29,7 @@ func TestStmtCacheOptOut(t *testing.T) {
 	setupTable(t, off)
 
 	// .Prepared() must still work with the cache disabled (direct execution).
-	if _, err := off.Query("INSERT INTO users (name) VALUES (?)", "alice").Prepared().Execute(); err != nil {
+	if _, err := off.Query("INSERT INTO users (name) VALUES (?)", "alice").Prepared().Exec(); err != nil {
 		t.Fatalf("prepared write with cache disabled failed: %v", err)
 	}
 
@@ -62,7 +62,7 @@ func TestStmtCacheClearClosesStatements(t *testing.T) {
 
 	// Populate the write cache with distinct prepared statements.
 	for _, name := range []string{"a", "b", "c", "d", "e"} {
-		if _, err := mgr.Query("INSERT INTO users (name) VALUES (?) -- "+name, name).Prepared().Execute(); err != nil {
+		if _, err := mgr.Query("INSERT INTO users (name) VALUES (?) -- "+name, name).Prepared().Exec(); err != nil {
 			t.Fatalf("prepared insert %q: %v", name, err)
 		}
 	}

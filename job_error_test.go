@@ -15,7 +15,7 @@ func TestJobErrorCapturesStatement(t *testing.T) {
 
 	// Seed id=1, then an async duplicate insert violates the primary-key
 	// constraint (terminal), routing one statement to the dead-letter queue.
-	if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", 1, "alice").Execute(); err != nil {
+	if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", 1, "alice").Exec(); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	id, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", 1, "bob").Async()
@@ -66,7 +66,7 @@ func TestTransactionGroupRoutesToDLQ(t *testing.T) {
 	defer mgr.Close()
 	setupTable(t, mgr)
 
-	if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", 1, "alice").Execute(); err != nil {
+	if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", 1, "alice").Exec(); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 

@@ -113,13 +113,13 @@ func TestCheckpointOnClose(t *testing.T) {
 	}
 
 	// Create table and insert data to generate WAL activity
-	_, err = mgr.Query("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)").Execute()
+	_, err = mgr.Query("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)").Exec()
 	if err != nil {
 		t.Fatalf("failed to create table: %v", err)
 	}
 
 	for i := range 100 {
-		_, err = mgr.Query("INSERT INTO users (name) VALUES (?)", "User").Execute()
+		_, err = mgr.Query("INSERT INTO users (name) VALUES (?)", "User").Exec()
 		if err != nil {
 			t.Fatalf("insert %d failed: %v", i, err)
 		}

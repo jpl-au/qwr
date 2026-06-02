@@ -24,7 +24,7 @@ const (
 type Options struct {
 	// WorkerQueueDepth sets the buffer size for the serialised write queue.
 	// A deeper queue absorbs bursts without blocking callers but uses more
-	// memory. Too shallow and Execute/Async calls block waiting for space.
+	// memory. Too shallow and Exec/Async calls block waiting for space.
 	// Default: 1000.
 	WorkerQueueDepth int
 
@@ -35,7 +35,7 @@ type Options struct {
 
 	// EnableWriter creates the writer connection and serialised worker.
 	// Disable for read-only applications. Without a writer, all write
-	// methods (Write, Execute, Async, Batch) return ErrWriterDisabled.
+	// methods (Write, Exec, Async, Batch) return ErrWriterDisabled.
 	// Default: true.
 	EnableWriter bool
 

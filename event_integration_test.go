@@ -44,14 +44,14 @@ func hasEventType(events []Event, t EventType) bool {
 	})
 }
 
-func TestObserverExecuteEvents(t *testing.T) {
+func TestObserverExecEvents(t *testing.T) {
 	mgr := newTestMgr(t, DefaultOptions)
 	getEvents := collectEvents(mgr)
 	defer mgr.Close()
 
 	setupTable(t, mgr)
 
-	_, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "Alice").Execute()
+	_, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "Alice").Exec()
 	if err != nil {
 		t.Fatalf("execute failed: %v", err)
 	}
@@ -146,13 +146,13 @@ func TestObserverCacheEvents(t *testing.T) {
 	setupTable(t, mgr)
 
 	// First call: cache miss (prepare)
-	_, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "Alice").Execute()
+	_, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "Alice").Exec()
 	if err != nil {
 		t.Fatalf("execute failed: %v", err)
 	}
 
 	// Second call: cache hit
-	_, err = mgr.Query("INSERT INTO users (name) VALUES (?)", "Bob").Execute()
+	_, err = mgr.Query("INSERT INTO users (name) VALUES (?)", "Bob").Exec()
 	if err != nil {
 		t.Fatalf("execute failed: %v", err)
 	}

@@ -28,10 +28,10 @@ func TestTransaction(t *testing.T) {
 
 	t.Run("rollback", func(t *testing.T) {
 		// Clear table first
-		mgr.Query("DELETE FROM users").Execute()
+		mgr.Query("DELETE FROM users").Exec()
 
 		// For rollback we need to use Write() and manually handle the transaction
-		// since Execute() auto-commits
+		// since Exec() auto-commits
 		tx := mgr.Transaction()
 		tx.Add("INSERT INTO users (name) VALUES (?)", "Bob")
 

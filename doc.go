@@ -34,7 +34,7 @@
 //	result, err := manager.Query("INSERT INTO users (name) VALUES (?)", "Alice").Write()
 //
 //	// Synchronous write (queued, blocks)
-//	result, err := manager.Query("INSERT INTO users (name) VALUES (?)", "Bob").Execute()
+//	result, err := manager.Query("INSERT INTO users (name) VALUES (?)", "Bob").Exec()
 //
 //	// Async write (queued, non-blocking)
 //	jobID, err := manager.Query("INSERT INTO users (name) VALUES (?)", "Charlie").Async()
@@ -80,7 +80,7 @@
 //	rows, _ := manager.Query("SELECT u.name FROM users u JOIN analytics.events e ON ...").Read()
 //
 //	// Write to attached database
-//	manager.Query("INSERT INTO analytics.events (action) VALUES (?)", "login").Execute()
+//	manager.Query("INSERT INTO analytics.events (action) VALUES (?)", "login").Exec()
 //
 // Always use schema-qualified table names for attached databases
 // (e.g. analytics.events, not just events). Unqualified names resolve to

@@ -84,7 +84,7 @@ func (qb *QueryBuilder) GenID() *QueryBuilder {
 // Write is the explicit escape hatch from the serialisation queue: it runs the
 // query directly on the writer connection instead of handing it to the worker.
 // Because it does not pass through the queue, its execution is NOT ordered
-// relative to queued writes (Execute, Async, Batch); a Write can commit before
+// relative to queued writes (Exec, Async, Batch); a Write can commit before
 // work already waiting in the queue. It still shares the single writer
 // connection, so it may block while the worker finishes an in-flight job.
 // Use it when you want the result now and deliberately do not need serialisation.
@@ -180,10 +180,10 @@ func (qb *QueryBuilder) Async() (int64, error) {
 	return id, submitErr
 }
 
-// Execute submits the query to the actor and waits for completion.
+// Exec submits the query to the actor and waits for completion.
 // Provides queued execution with immediate error feedback. Query will be serialised
 // with other operations but the caller will block until completion.
-func (qb *QueryBuilder) Execute() (*QueryResult, error) {
+func (qb *QueryBuilder) Exec() (*QueryResult, error) {
 	if err := qb.validate(); err != nil {
 		releaseQueryBuilder(qb)
 		return nil, err
@@ -289,7 +289,7 @@ func (qb *QueryBuilder) queryJob(ctx context.Context) job {
 //   - All queries in a batch share the same manager-level context
 //   - Timeouts and cancellation apply to the entire batch, not individual queries
 //
-// If you need query-specific context control, use Execute() or Async() instead.
+// If you need query-specific context control, use Exec() or Async() instead.
 func (qb *QueryBuilder) Batch() (int64, error) {
 	if err := qb.validate(); err != nil {
 		releaseQueryBuilder(qb)
@@ -490,7 +490,7 @@ func (qb *QueryBuilder) ReadRow() (*sql.Row, error) {
 }
 
 // Release manually returns the QueryBuilder to the object pool for reuse.
-// Only call this if you don't execute the query (Write/Async/Execute/Read/ReadRow).
+// Only call this if you don't execute the query (Write/Async/Exec/Read/ReadRow).
 // All execution methods automatically release the QueryBuilder when complete.
 func (qb *QueryBuilder) Release() {
 	releaseQueryBuilder(qb)

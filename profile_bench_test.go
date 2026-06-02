@@ -37,9 +37,9 @@ func BenchmarkProfiles(b *testing.B) {
 				}
 			})
 
-			b.Run("Execute", func(b *testing.B) {
+			b.Run("Exec", func(b *testing.B) {
 				for b.Loop() {
-					mgr.Query("INSERT INTO bench (name) VALUES (?)", "alice").Execute()
+					mgr.Query("INSERT INTO bench (name) VALUES (?)", "alice").Exec()
 				}
 			})
 

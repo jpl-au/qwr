@@ -65,7 +65,7 @@ func TestWriteMetrics(t *testing.T) {
 
 	// Run several successful writes
 	for i := range 5 {
-		_, err := mgr.Query("INSERT INTO users (name) VALUES (?)", fmt.Sprintf("user_%d", i)).Execute()
+		_, err := mgr.Query("INSERT INTO users (name) VALUES (?)", fmt.Sprintf("user_%d", i)).Exec()
 		if err != nil {
 			t.Fatalf("insert %d: %v", i, err)
 		}
@@ -86,7 +86,7 @@ func TestWriteMetrics(t *testing.T) {
 	}
 
 	// Run a write that will fail (table does not exist)
-	_, _ = mgr.Query("INSERT INTO nonexistent (x) VALUES (1)").Execute()
+	_, _ = mgr.Query("INSERT INTO nonexistent (x) VALUES (1)").Exec()
 	mgr.WaitForIdle(context.Background())
 
 	if got := metrics.failed.Load(); got != 1 {
@@ -131,7 +131,7 @@ func TestErrorAlerting(t *testing.T) {
 	}, ErrorEvents())
 
 	// A successful write should not trigger the error handler
-	_, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "good").Execute()
+	_, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "good").Exec()
 	if err != nil {
 		t.Fatalf("insert: %v", err)
 	}
@@ -145,7 +145,7 @@ func TestErrorAlerting(t *testing.T) {
 
 	// A failing write should be captured with full context
 	badSQL := "INSERT INTO nonexistent_table (x) VALUES (1)"
-	_, _ = mgr.Query(badSQL).Execute()
+	_, _ = mgr.Query(badSQL).Exec()
 	mgr.WaitForIdle(context.Background())
 
 	mu.Lock()
@@ -207,7 +207,7 @@ func TestStructuredLogger(t *testing.T) {
 
 	mgr.SubscribeFiltered(handler, JobEvents())
 
-	_, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "slog_test").Execute()
+	_, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "slog_test").Exec()
 	if err != nil {
 		t.Fatalf("insert: %v", err)
 	}
@@ -250,7 +250,7 @@ func TestQueueDepthMonitoring(t *testing.T) {
 	}, JobEvents())
 
 	for i := range 10 {
-		_, err := mgr.Query("INSERT INTO users (name) VALUES (?)", fmt.Sprintf("user_%d", i)).Execute()
+		_, err := mgr.Query("INSERT INTO users (name) VALUES (?)", fmt.Sprintf("user_%d", i)).Exec()
 		if err != nil {
 			t.Fatalf("insert %d: %v", i, err)
 		}

@@ -29,7 +29,7 @@ func main() {
     result, err := manager.Query("INSERT INTO users (name) VALUES (?)", "Alice").Write()
 
     // Synchronous write
-    result, err := manager.Query("INSERT INTO users (name) VALUES (?)", "Jane").Execute()
+    result, err := manager.Query("INSERT INTO users (name) VALUES (?)", "Jane").Exec()
     if err != nil {
         log.Fatal(err)
     }
@@ -52,7 +52,7 @@ func main() {
 ### Write Operations
 
 **Direct Write**
-The explicit escape hatch from the serialisation queue. The write runs directly on the writer connection instead of being handed to the worker, so it is *not* serialised: its ordering is not guaranteed relative to queued writes (`Execute`, `Async`, `Submit`, `Batch`), and a `Write()` can commit before work already waiting in the queue. It still shares the single writer connection, so it may block briefly while the worker finishes an in-flight job. Use it when you want the result now and deliberately do not need serialisation.
+The explicit escape hatch from the serialisation queue. The write runs directly on the writer connection instead of being handed to the worker, so it is *not* serialised: its ordering is not guaranteed relative to queued writes (`Exec`, `Async`, `Submit`, `Batch`), and a `Write()` can commit before work already waiting in the queue. It still shares the single writer connection, so it may block briefly while the worker finishes an in-flight job. Use it when you want the result now and deliberately do not need serialisation.
 
 ```go
 result, err := manager.Query("INSERT INTO users (name) VALUES (?)", "Alice").Write()
@@ -61,11 +61,11 @@ result, err := manager.Query("INSERT INTO users (name) VALUES (?)", "Alice").Wri
 **Synchronous Write**
 Uses the worker pool to serialise the write, blocking until the write is complete.
 ```go
-result, err := manager.Query("INSERT INTO USERS (name) VALUES (?)", "Jane").Execute()
+result, err := manager.Query("INSERT INTO USERS (name) VALUES (?)", "Jane").Exec()
 ```
 
 **Async Write**
-Asynchronous writes are non-blocking. Because there is no immediate error return, failures are captured for inspection and replay: retriable failures go to the retry queue (auto-retried with exponential backoff + jitter when enabled), and terminal failures go to the dead-letter queue. These queues hold async failures only: synchronous `Execute()` and direct `Write()` return their error to the caller and never enter them.
+Asynchronous writes are non-blocking. Because there is no immediate error return, failures are captured for inspection and replay: retriable failures go to the retry queue (auto-retried with exponential backoff + jitter when enabled), and terminal failures go to the dead-letter queue. These queues hold async failures only: synchronous `Exec()` and direct `Write()` return their error to the caller and never enter them.
 
 ```go
 jobID, err := manager.Query("INSERT INTO users (name) VALUES (?)", "Bob").Async()
@@ -291,7 +291,7 @@ Reference attached databases using schema-qualified table names:
 
 ```go
 // Write to an attached database
-manager.Query("INSERT INTO analytics.events (action) VALUES (?)", "login").Execute()
+manager.Query("INSERT INTO analytics.events (action) VALUES (?)", "login").Exec()
 
 // Cross-database join
 rows, err := manager.Query(`
@@ -464,7 +464,7 @@ When persisted, each failure records its SQL, parameters (CBOR-encoded), error t
 
 **Retry safety (at-least-once).** Most retriable failures (busy/locked) mean the statement never executed, so replaying is safe. A few are ambiguous: timeouts, whose outcome is unknown, are *not* auto-retried at all (they go to the dead-letter queue), and a mid-commit I/O error could in principle have applied. So if a duplicate apply would be harmful, write idempotent SQL (`INSERT OR IGNORE`, UPSERT, a unique constraint) when using `AutoRetry`.
 
-Only async failures enter these queues: synchronous `Execute()` and direct `Write()` return their error to the caller.
+Only async failures enter these queues: synchronous `Exec()` and direct `Write()` return their error to the caller.
 
 ### Inspecting the Queues
 ```go

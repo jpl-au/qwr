@@ -12,7 +12,7 @@ import (
 )
 
 // Write benchmarks measure the cost of a single INSERT through each
-// execution path. The difference between Write (direct) and Execute
+// execution path. The difference between Write (direct) and Exec
 // (queued) shows the serialiser channel overhead. Async and Batch
 // measure submission cost only - actual write happens asynchronously.
 
@@ -47,34 +47,34 @@ func BenchmarkQueryWriteWithContext(b *testing.B) {
 	}
 }
 
-func BenchmarkQueryExecute(b *testing.B) {
+func BenchmarkQueryExec(b *testing.B) {
 	mgr := benchMgr(b, nil, nil)
 	defer mgr.Close()
 	setupBenchTable(b, mgr)
 
 	for b.Loop() {
-		mgr.Query("INSERT INTO bench (name) VALUES (?)", "alice").Execute()
+		mgr.Query("INSERT INTO bench (name) VALUES (?)", "alice").Exec()
 	}
 }
 
-func BenchmarkQueryExecutePrepared(b *testing.B) {
+func BenchmarkQueryExecPrepared(b *testing.B) {
 	mgr := benchMgr(b, nil, nil)
 	defer mgr.Close()
 	setupBenchTable(b, mgr)
 
 	for b.Loop() {
-		mgr.Query("INSERT INTO bench (name) VALUES (?)", "alice").Prepared().Execute()
+		mgr.Query("INSERT INTO bench (name) VALUES (?)", "alice").Prepared().Exec()
 	}
 }
 
-func BenchmarkQueryExecuteWithContext(b *testing.B) {
+func BenchmarkQueryExecWithContext(b *testing.B) {
 	mgr := benchMgr(b, nil, nil)
 	defer mgr.Close()
 	setupBenchTable(b, mgr)
 
 	ctx := context.Background()
 	for b.Loop() {
-		mgr.Query("INSERT INTO bench (name) VALUES (?)", "alice").WithContext(ctx).Execute()
+		mgr.Query("INSERT INTO bench (name) VALUES (?)", "alice").WithContext(ctx).Exec()
 	}
 }
 

@@ -131,7 +131,7 @@ func setupBenchTable(b *testing.B, mgr *Manager) {
 	b.Helper()
 	_, err := mgr.Query(
 		"CREATE TABLE IF NOT EXISTS bench (id INTEGER PRIMARY KEY, name TEXT)",
-	).Execute()
+	).Exec()
 	if err != nil {
 		b.Fatalf("failed to create table: %v", err)
 	}

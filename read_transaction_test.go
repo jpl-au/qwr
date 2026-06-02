@@ -19,7 +19,7 @@ func TestReadTransaction(t *testing.T) {
 		defer mgr.Close()
 
 		setupTable(t, mgr)
-		if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", 1, "alice").Execute(); err != nil {
+		if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", 1, "alice").Exec(); err != nil {
 			t.Fatalf("insert: %v", err)
 		}
 

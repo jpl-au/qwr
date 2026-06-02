@@ -25,7 +25,7 @@ func TestBatchBestEffort(t *testing.T) {
 	setupTable(t, mgr)
 
 	// Seed id 1 so the duplicate below is a terminal constraint failure.
-	if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", 1, "alice").Execute(); err != nil {
+	if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", 1, "alice").Exec(); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 

@@ -44,7 +44,7 @@ func TestBackupVacuumQuoteInPath(t *testing.T) {
 	}
 	defer mgr.Close()
 
-	if _, err := mgr.Query("CREATE TABLE t (a)").Execute(); err != nil {
+	if _, err := mgr.Query("CREATE TABLE t (a)").Exec(); err != nil {
 		t.Fatalf("create table: %v", err)
 	}
 

@@ -30,19 +30,19 @@ func TestAttachBuilder(t *testing.T) {
 	defer mgr.Close()
 
 	// Create a table in main
-	_, err = mgr.Query("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)").Execute()
+	_, err = mgr.Query("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)").Exec()
 	if err != nil {
 		t.Fatalf("create main table: %v", err)
 	}
 
 	// Insert into main
-	_, err = mgr.Query("INSERT INTO users (name) VALUES (?)", "Alice").Execute()
+	_, err = mgr.Query("INSERT INTO users (name) VALUES (?)", "Alice").Exec()
 	if err != nil {
 		t.Fatalf("insert main: %v", err)
 	}
 
 	// Insert into attached database
-	_, err = mgr.Query("INSERT INTO analytics.events (action) VALUES (?)", "login").Execute()
+	_, err = mgr.Query("INSERT INTO analytics.events (action) VALUES (?)", "login").Exec()
 	if err != nil {
 		t.Fatalf("insert attached: %v", err)
 	}
@@ -77,12 +77,12 @@ func TestAttachSecondFileDB(t *testing.T) {
 	defer mgr.Close()
 
 	// Create a table in the attached database
-	_, err = mgr.Query("CREATE TABLE cache.entries (key TEXT, val TEXT)").Execute()
+	_, err = mgr.Query("CREATE TABLE cache.entries (key TEXT, val TEXT)").Exec()
 	if err != nil {
 		t.Fatalf("create cache table: %v", err)
 	}
 
-	_, err = mgr.Query("INSERT INTO cache.entries (key, val) VALUES (?, ?)", "k1", "v1").Execute()
+	_, err = mgr.Query("INSERT INTO cache.entries (key, val) VALUES (?, ?)", "k1", "v1").Exec()
 	if err != nil {
 		t.Fatalf("insert cache: %v", err)
 	}
@@ -148,7 +148,7 @@ func TestAttachTransaction(t *testing.T) {
 	defer mgr.Close()
 
 	// Setup main table
-	_, err = mgr.Query("CREATE TABLE log (msg TEXT)").Execute()
+	_, err = mgr.Query("CREATE TABLE log (msg TEXT)").Exec()
 	if err != nil {
 		t.Fatalf("create table: %v", err)
 	}
@@ -210,7 +210,7 @@ func TestAttachRuntimeAttach(t *testing.T) {
 	}
 
 	// Writer should have immediate access
-	_, err = mgr.Query("INSERT INTO runtime.events (action) VALUES (?)", "dynamic").Execute()
+	_, err = mgr.Query("INSERT INTO runtime.events (action) VALUES (?)", "dynamic").Exec()
 	if err != nil {
 		t.Fatalf("write to runtime-attached db: %v", err)
 	}
@@ -321,7 +321,7 @@ func TestAttachPerSchemaCheckpoint(t *testing.T) {
 	defer mgr.Close()
 
 	// Write some data to trigger WAL
-	_, err = mgr.Query("INSERT INTO ckpt.events (action) VALUES (?)", "data").Execute()
+	_, err = mgr.Query("INSERT INTO ckpt.events (action) VALUES (?)", "data").Exec()
 	if err != nil {
 		t.Fatalf("insert: %v", err)
 	}
@@ -391,7 +391,7 @@ func TestAttachSpecialCharPaths(t *testing.T) {
 			defer mgr.Close()
 
 			// Verify the attached database is usable
-			_, err = mgr.Query("INSERT INTO ext.events (action) VALUES (?)", "test").Execute()
+			_, err = mgr.Query("INSERT INTO ext.events (action) VALUES (?)", "test").Exec()
 			if err != nil {
 				t.Fatalf("insert failed for path %q: %v", tt.path, err)
 			}
@@ -425,7 +425,7 @@ func TestAttachRuntimeWithProfile(t *testing.T) {
 	}
 
 	// Insert succeeding proves the ATTACH + PRAGMAs were applied
-	_, err = mgr.Query("INSERT INTO profiled.events (action) VALUES (?)", "with-profile").Execute()
+	_, err = mgr.Query("INSERT INTO profiled.events (action) VALUES (?)", "with-profile").Exec()
 	if err != nil {
 		t.Fatalf("insert into profiled-attached db: %v", err)
 	}
@@ -572,12 +572,12 @@ func TestResetReaderPoolWithConcurrentReads(t *testing.T) {
 	defer mgr.Close()
 
 	// Create a table and insert data
-	_, err = mgr.Query("CREATE TABLE items (id INTEGER PRIMARY KEY, val TEXT)").Execute()
+	_, err = mgr.Query("CREATE TABLE items (id INTEGER PRIMARY KEY, val TEXT)").Exec()
 	if err != nil {
 		t.Fatalf("create table: %v", err)
 	}
 	for i := range 100 {
-		_, err = mgr.Query("INSERT INTO items (val) VALUES (?)", i).Execute()
+		_, err = mgr.Query("INSERT INTO items (val) VALUES (?)", i).Exec()
 		if err != nil {
 			t.Fatalf("insert: %v", err)
 		}

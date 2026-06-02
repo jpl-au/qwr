@@ -96,7 +96,7 @@ func TestSyncActorCtxCancelDecoupled(t *testing.T) {
 		// A submission with its own context (overriding the cancelled manager
 		// default) still runs to success: the actor is alive and processing.
 		if _, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "ok").
-			WithContext(context.Background()).Execute(); err != nil {
+			WithContext(context.Background()).Exec(); err != nil {
 			t.Fatalf("submission after manager-ctx cancel failed: %v", err)
 		}
 

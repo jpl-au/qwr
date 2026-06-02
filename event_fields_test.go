@@ -24,8 +24,8 @@ func TestEventJobQueuedFields(t *testing.T) {
 		mu.Unlock()
 	}, func(t EventType) bool { return t == EventJobQueued })
 
-	// A blocking Execute is dispatched sync.
-	if _, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "sync").Execute(); err != nil {
+	// A blocking Exec is dispatched sync.
+	if _, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "sync").Exec(); err != nil {
 		t.Fatalf("execute: %v", err)
 	}
 	// A fire-and-forget Async is dispatched async.
@@ -63,7 +63,7 @@ func TestEventJobQueuedFields(t *testing.T) {
 		}
 	}
 	if !sawSync {
-		t.Error("no EventJobQueued with DispatchSync (Execute)")
+		t.Error("no EventJobQueued with DispatchSync (Exec)")
 	}
 	if !sawAsync {
 		t.Error("no EventJobQueued with DispatchAsync (Async)")
@@ -88,7 +88,7 @@ func TestEventJobFailedRetryStrategy(t *testing.T) {
 	}, func(t EventType) bool { return t == EventJobFailed })
 
 	// Writing to a non-existent table is a terminal (non-retriable) failure.
-	_, _ = mgr.Query("INSERT INTO nonexistent (x) VALUES (1)").Execute()
+	_, _ = mgr.Query("INSERT INTO nonexistent (x) VALUES (1)").Exec()
 	if err := mgr.WaitForIdle(context.Background()); err != nil {
 		t.Fatalf("wait: %v", err)
 	}

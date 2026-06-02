@@ -45,7 +45,7 @@ func TestSubmitQueryFailureSurfacesTwice(t *testing.T) {
 
 	// Seed id 1, then submit a duplicate primary key: a terminal constraint
 	// failure that routes to the dead-letter queue.
-	if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", 1, "alice").Execute(); err != nil {
+	if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", 1, "alice").Exec(); err != nil {
 		t.Fatalf("seed insert: %v", err)
 	}
 

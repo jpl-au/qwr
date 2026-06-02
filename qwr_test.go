@@ -68,7 +68,7 @@ func setupTable(t *testing.T, mgr *Manager) {
 
 	_, err := mgr.Query(
 		"CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT)",
-	).Execute()
+	).Exec()
 	if err != nil {
 		t.Fatalf("failed to create table: %v", err)
 	}

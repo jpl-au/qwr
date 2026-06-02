@@ -84,7 +84,7 @@ func TestWorkerSurvivesPanic(t *testing.T) {
 
 	// A write that panics inside the driver must come back as a failed job, not
 	// crash the process.
-	_, err = mgr.Query("INSERT INTO t (a) VALUES (?) /* "+panicSentinel+" */", 1).Execute()
+	_, err = mgr.Query("INSERT INTO t (a) VALUES (?) /* "+panicSentinel+" */", 1).Exec()
 	if err == nil {
 		t.Fatal("expected the panicking job to return an error")
 	}
@@ -93,7 +93,7 @@ func TestWorkerSurvivesPanic(t *testing.T) {
 	}
 
 	// The worker must still be alive: a subsequent benign write succeeds.
-	if _, err := mgr.Query("INSERT INTO t (a) VALUES (?)", 2).Execute(); err != nil {
+	if _, err := mgr.Query("INSERT INTO t (a) VALUES (?)", 2).Exec(); err != nil {
 		t.Fatalf("worker did not survive the panic; follow-up job failed: %v", err)
 	}
 }

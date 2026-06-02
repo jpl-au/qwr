@@ -37,7 +37,7 @@ func TestObserverPattern(t *testing.T) {
 		}
 
 		// Trigger some events
-		_, _ = mgr.Query("CREATE TABLE test (id INT)").Execute()
+		_, _ = mgr.Query("CREATE TABLE test (id INT)").Exec()
 		mgr.WaitForIdle(context.Background())
 
 		if eventCount.Load() == 0 {
@@ -47,7 +47,7 @@ func TestObserverPattern(t *testing.T) {
 		// Unsubscribe and verify no more events are received
 		mgr.Unsubscribe(id)
 		lastCount := eventCount.Load()
-		_, _ = mgr.Query("INSERT INTO test (id) VALUES (1)").Execute()
+		_, _ = mgr.Query("INSERT INTO test (id) VALUES (1)").Exec()
 		mgr.WaitForIdle(context.Background())
 
 		if eventCount.Load() != lastCount {
@@ -73,7 +73,7 @@ func TestObserverPattern(t *testing.T) {
 		}, JobEvents())
 
 		// Execute a query which should trigger Job events
-		_, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "observer_test").Execute()
+		_, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "observer_test").Exec()
 		if err != nil {
 			t.Fatalf("Query failed: %v", err)
 		}
@@ -116,7 +116,7 @@ func TestObserverPattern(t *testing.T) {
 		}, JobEvents())
 
 		sql := "INSERT INTO users (name) VALUES (?)"
-		_, _ = mgr.Query(sql, "data_extraction").Execute()
+		_, _ = mgr.Query(sql, "data_extraction").Exec()
 
 		select {
 		case <-done:
@@ -238,7 +238,7 @@ func TestObserverPattern(t *testing.T) {
 		mgr.Subscribe(func(e Event) { count1.Add(1) })
 		mgr.Subscribe(func(e Event) { count2.Add(1) })
 
-		_, _ = mgr.Query("SELECT 1").Execute()
+		_, _ = mgr.Query("SELECT 1").Exec()
 		mgr.WaitForIdle(context.Background())
 
 		if count1.Load() == 0 || count1.Load() != count2.Load() {

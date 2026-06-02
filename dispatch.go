@@ -6,7 +6,7 @@ package qwr
 type DispatchMode int
 
 const (
-	// DispatchSync is a blocking submission (Execute). The error is returned to
+	// DispatchSync is a blocking submission (Exec). The error is returned to
 	// the caller, who owns handling and retrying it, so it never enters the
 	// error queue.
 	DispatchSync DispatchMode = iota
