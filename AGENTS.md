@@ -32,14 +32,15 @@ Omitting `Options` uses `qwr.DefaultOptions`. Omitting `Reader()` or `Writer()` 
 
 ## Choosing a Write Method
 
-There are four write methods. Pick the right one:
+There are five write methods. Pick the right one:
 
-| Method | Queued | Blocks | Error Return | Use When |
-|--------|--------|--------|--------------|----------|
-| `Write()` | No | Yes | Immediate | You need the result now and don't need serialisation |
-| `Execute()` | Yes | Yes | Immediate | You need serialised writes with error feedback |
-| `Async()` | Yes | No | Submission only | Fire-and-forget; check the failure queues later |
-| `Batch()` | Yes | No | Submission only | High-volume inserts where latency can be deferred |
+| Method | Queued | Blocks | Result | Use When |
+|--------|--------|--------|--------|----------|
+| `Write()` | No | Yes | Returned immediately | You need the result now and don't need serialisation |
+| `Execute()` | Yes | Yes | Returned immediately | You need serialised writes with error feedback |
+| `Async()` | Yes | No | Job ID only; failures via the queues | Fire-and-forget; check the failure queues later |
+| `Submit()` | Yes | No | A typed `*AsyncResult[T]` handle | You want to wait on (or `select` over) one specific job's outcome later |
+| `Batch()` | Yes | No | Job ID only; failures via the queues | High-volume inserts where latency can be deferred |
 
 ```go
 // Direct write - bypasses queue, immediate result
@@ -51,13 +52,17 @@ result, err := manager.Query("INSERT INTO t (a) VALUES (?)", 1).Execute()
 // Async - returns job ID, failures go to the retry/dead-letter queues
 jobID, err := manager.Query("INSERT INTO t (a) VALUES (?)", 1).Async()
 
+// Submit - returns a handle; wait on it (or poll via Done()) for the outcome
+handle := manager.Query("INSERT INTO t (a) VALUES (?)", 1).Submit()
+result, err := handle.Wait() // blocks until resolved
+
 // Batch - collected and flushed by size or timeout
 jobID, err := manager.Query("INSERT INTO t (a) VALUES (?)", 1).Batch()
 ```
 
-`Async()` and `Batch()` return `ErrQueueFull` if the worker queue is saturated. Always check the returned error.
+`Async()`, `Submit()`, and `Batch()` return `ErrQueueTimeout` if the worker queue stays saturated for the whole `QueueSubmitTimeout` window. Always check the returned error.
 
-Async failures are captured in two queues: retriable ones in the **retry queue** (optionally auto-retried via `RetryQueue(...)`) and terminal ones in the **dead-letter queue**. `Execute()` and `Write()` return their error to the caller directly, so their failures never enter either queue and are never auto-retried.
+Async failures are captured in two queues: retriable ones in the **retry queue** (optionally auto-retried via `RetryQueue(...)`) and terminal ones in the **dead-letter queue**. This is the universal backstop: even a `Submit()` failure lands in the queue *as well as* resolving the handle, so dropping the handle never loses the error. `Execute()` and `Write()` return their error to the caller directly, so their failures never enter either queue and are never auto-retried.
 
 ## Reading Data
 
@@ -172,7 +177,9 @@ if jobErr, found := manager.ErrorByID(jobID); found {
 }
 ```
 
-**Batch ignores per-query contexts.** `WithContext()` has no effect on `Batch()` operations. The manager's internal context is used for all batched queries.
+**Batch ignores per-query contexts.** `WithContext()` has no effect on `Batch()` operations. The auto-batcher runs flushes on its own private lifecycle context (cancelled only at shutdown), not the manager's context or yours - cancelling your context never interrupts a batch flush mid-write.
+
+**Batching is best-effort, not atomic.** Each statement in a flushed batch runs in its own implicit transaction: successes commit, and a failing statement isolates to itself rather than rolling back its batch-mates. If you need N statements to be all-or-nothing, use `Transaction()` (you chose the group, so it is the unit), not `Batch()` (the library chose the grouping by size/time). To drop the pending buffer before it flushes, call `manager.DiscardBatch()`; each dropped query surfaces as `ErrDiscarded` in the dead-letter queue.
 
 ## Contexts
 
@@ -188,7 +195,9 @@ rows, err := manager.Query("SELECT ...").WithContext(ctx).Read()
 manager, err := qwr.New("db.sqlite").WithContext(ctx).Open()
 ```
 
-Context cancellation on `Execute()` cancels the *wait*, not the *execution*. The write still happens.
+A context is the single lifecycle-control lever: supplying one (per-call or manager-level) opts a job into cancellation. When you cancel it, a ctx-tier job is interrupted - if it is mid-statement the driver receives the cancellation (`sqlite3_interrupt`), and if it is still queued it runs and returns `context.Canceled` at once; either way the failure routes through the normal path. A job submitted with *no* context cannot be cancelled and runs to completion. Cancelling your context never tears the engine down (that is `Close()` / `Abort()`) and never reaches qwr's internal goroutines.
+
+`*AsyncResult` handles from `Submit()` are observation-only: there is no `Cancel()` method. To abort queued work, supply a context at submission; to drop the whole pending batch buffer, call `DiscardBatch()`.
 
 ## Profiles
 
@@ -213,7 +222,9 @@ manager.SubscribeFiltered(func(e qwr.Event) {
 }, qwr.ErrorEvents())
 ```
 
-Available filters: `JobEvents()`, `ErrorEvents()`, `CacheEvents()`, `RetryEvents()`, `WriteEvents()`, `BatchEvents()`, `BackupEvents()`, `LifecycleEvents()`.
+Available filters: `JobEvents()`, `ErrorEvents()`, `ReadEvents()`, `CacheEvents()`, `RetryEvents()`, `WriteEvents()`, `QueueEvents()`, `BatchEvents()`, `BackupEvents()`, `LifecycleEvents()`.
+
+`QueueEvents()` covers writer-side backpressure: `EventQueueDepthWarn`, `EventQueueDepthCritical`, `EventQueueFull`, `EventQueueDrained` (each carries `Depth` and `Capacity`). They are state-edge events, fired once per crossing, not per submission.
 
 To capture `EventManagerOpened`, use `WithObserver()` during construction:
 
@@ -223,13 +234,36 @@ manager, err := qwr.New("db.sqlite").
     Open()
 ```
 
+## Backup and Maintenance
+
+Backup and the maintenance operations are fluent chains ending in a terminal verb, mirroring queries:
+
+```go
+// Backup: Write() runs it now (direct); Async()/Submit() queue it for write-ordering.
+err := manager.Backup("/path/to/backup.db", backup.Default).Write()
+handle := manager.Backup("/path/to/backup.db", backup.API).Submit()
+
+// Maintenance: queued-only (Exec/Async/Submit), no direct Write().
+err := manager.Vacuum().Exec()
+err = manager.Checkpoint(checkpoint.Truncate).Exec()
+err = manager.IncrementalVacuum(1000).Exec()
+
+// All accept a per-call context and an optional attached-schema name.
+err = manager.Vacuum("analytics").WithContext(ctx).Exec()
+```
+
 ## Shutdown
 
 ```go
 defer manager.Close()
 ```
 
-`Close()` flushes pending batches, drains the worker queue, checkpoints WAL (if configured), and closes all connections. It is idempotent.
+`Close()` is drain-with-deadline: it flushes the pending batch one last time, drains the worker queue (bounded by `CloseDeadline`, default 30s; jobs still queued when it expires route to the dead-letter queue), stops the retry scheduler, checkpoints WAL (if configured), and closes all connections. It is idempotent. Two variants share the same one-shot machinery:
+
+- `CloseContext(ctx)` bounds the drain wait by `ctx` instead of `CloseDeadline`.
+- `Abort()` skips the drain: everything queued (and every pending retry) routes straight to the dead-letter queue.
+
+A job already mid-statement always runs to completion under all three (never a partial write).
 
 To wait for in-flight work before shutdown:
 

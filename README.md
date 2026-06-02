@@ -52,7 +52,7 @@ func main() {
 ### Write Operations
 
 **Direct Write**
-The explicit escape hatch from the serialisation queue. The write runs directly on the writer connection instead of being handed to the worker, so it is *not* serialised: its ordering is not guaranteed relative to queued writes (`Execute`, `Async`, `Batch`), and a `Write()` can commit before work already waiting in the queue. It still shares the single writer connection, so it may block briefly while the worker finishes an in-flight job. Use it when you want the result now and deliberately do not need serialisation.
+The explicit escape hatch from the serialisation queue. The write runs directly on the writer connection instead of being handed to the worker, so it is *not* serialised: its ordering is not guaranteed relative to queued writes (`Execute`, `Async`, `Submit`, `Batch`), and a `Write()` can commit before work already waiting in the queue. It still shares the single writer connection, so it may block briefly while the worker finishes an in-flight job. Use it when you want the result now and deliberately do not need serialisation.
 
 ```go
 result, err := manager.Query("INSERT INTO users (name) VALUES (?)", "Alice").Write()
@@ -75,17 +75,38 @@ Note: a failed async operation is captured in the retry queue (if retriable) or 
 
 ```go
 if jobErr, found := manager.ErrorByID(jobID); found { // terminal failure
-    log.Printf("async job %d failed: %v", jobID, jobErr.Err())
+    log.Printf("async job %d failed: %v", jobID, jobErr.Err)
+}
+```
+
+**Submit (observed async)**
+`Submit()` queues the write like `Async()` but returns a typed `*AsyncResult[T]` handle so you can wait on (or `select` over) that one job's outcome. The handle is observation-only - there is no `Cancel()` - and the error queue is still the backstop: a failed `Submit()` job both resolves the handle and lands in the dead-letter queue, so dropping the handle never loses the failure.
+
+```go
+handle := manager.Query("INSERT INTO users (name) VALUES (?)", "Bob").Submit()
+
+result, err := handle.Wait() // blocks until the job resolves
+
+// Or poll without blocking:
+select {
+case <-handle.Done():
+    result, err := handle.Wait() // returns immediately
+default:
+    // not resolved yet
 }
 ```
 
 **Batch Write**
-Batching creates a slice of queries for deferred processing. Writing occurs either at a timed interval, or once the queue depth reaches a pre-determined threshold. An experimental feature inlines common queries in the batch to optimise the write process.
+Batching collects queries for deferred processing, flushing either at a timed interval or once the buffer reaches `BatchSize`. Flushes are **best-effort, not atomic**: each statement runs in its own implicit transaction, so a failing statement isolates to itself while its batch-mates still commit. (For all-or-nothing across N statements, use `Transaction()`.) By default the batcher also inlines identically-structured INSERTs into one multi-row statement as a latency optimisation; see [Inline INSERT Optimisation](#inline-insert-optimisation).
 
 ```go
 // These will be automatically batched together
 manager.Query("INSERT INTO users (name) VALUES (?)", "Charlie").Batch()
 manager.Query("INSERT INTO users (name) VALUES (?)", "Diana").Batch()
+
+// Drop the pending buffer before it flushes; each query surfaces as
+// ErrDiscarded in the dead-letter queue.
+dropped := manager.DiscardBatch()
 ```
 
 **Transactions**
@@ -292,10 +313,10 @@ Vacuum and checkpoint operations accept an optional schema parameter:
 
 ```go
 // Checkpoint an attached database
-manager.RunCheckpoint(checkpoint.Full, "analytics")
+manager.Checkpoint(checkpoint.Full, "analytics").Exec()
 
 // Vacuum an attached database
-manager.RunVacuum("analytics")
+manager.Vacuum("analytics").Exec()
 ```
 
 ### Important Notes
@@ -344,13 +365,15 @@ Available filter constructors:
 | Filter | Matches |
 |--------|---------|
 | `JobEvents()` | `JobQueued`, `JobStarted`, `JobCompleted`, `JobFailed` |
-| `ErrorEvents()` | `JobFailed`, `ErrorStored`, `ErrorPersisted`, `ErrorQueueOverflow`, `RetryExhausted`, `DirectWriteFailed` |
+| `ErrorEvents()` | `JobFailed`, `DirectWriteFailed`, `ReaderQueryFailed`, `ReaderTransactionFailed`, `RetrySubmitFailed`, `ErrorStored`, `ErrorPersisted`, `ErrorQueueOverflow`, `RetryExhausted` |
+| `ReadEvents()` | `ReaderQueryCompleted`, `ReaderQueryFailed`, `ReaderTransactionCompleted`, `ReaderTransactionFailed` |
 | `CacheEvents()` | `CacheHit`, `CacheMiss`, `CacheEvicted`, `CachePrepError` |
-| `RetryEvents()` | `RetryScheduled`, `RetryStarted`, `RetryExhausted` |
+| `RetryEvents()` | `RetryScheduled`, `RetryStarted`, `RetryExhausted`, `RetrySubmitFailed` |
 | `WriteEvents()` | `JobQueued`, `JobStarted`, `JobCompleted`, `JobFailed`, `DirectWriteCompleted`, `DirectWriteFailed` |
-| `BatchEvents()` | `BatchQueryAdded`, `BatchFlushed`, `BatchInlineOptimized`, `BatchSubmitted`, `BatchSubmitFailed` |
+| `QueueEvents()` | `QueueDepthWarn`, `QueueDepthCritical`, `QueueFull`, `QueueDrained` |
+| `BatchEvents()` | `BatchQueryAdded`, `BatchFlushed`, `BatchInlineOptimised`, `BatchInlineFallback`, `BatchSubmitted`, `BatchSubmitFailed`, `BatchDiscarded` |
 | `BackupEvents()` | `BackupStarted`, `BackupCompleted`, `BackupFailed`, `BackupFallback` |
-| `LifecycleEvents()` | `ManagerOpened`, `ManagerClosing`, `ManagerClosed`, `WorkerStarted`, `WorkerStopped` |
+| `LifecycleEvents()` | `ManagerOpened`, `ShutdownStarted`, `ShutdownDraining`, `ShutdownItemsRouted`, `ShutdownComplete`, `ShutdownAborted`, `WorkerStarted`, `WorkerStopped` |
 
 ## Configuration Options
 
@@ -364,9 +387,9 @@ options := qwr.Options{
     EnableWriter:      true,          // Enable write operations
 
     // Batching
-    BatchSize:         200,           // Queries per batch
-    BatchTimeout:      1*time.Second, // Max batch wait time
-    InlineInserts:     false,         // Experimental: combine INSERT statements
+    BatchSize:         200,            // Queries per batch
+    BatchTimeout:      1*time.Second,  // Max batch wait time
+    Inline:            qwr.InlineOn,   // Combine identical INSERTs (default on)
 
     // Context behaviour
     UseContexts:       false,         // Default context usage
@@ -375,11 +398,16 @@ options := qwr.Options{
     StmtCacheMaxSize:      1000,      // Max cached prepared statements (0 disables the cache)
     UsePreparedStatements: false,     // Use prepared statements for all queries by default
 
-    // Timeouts
-    JobTimeout:         30*time.Second, // Individual job timeout
-    TransactionTimeout: 30*time.Second, // Transaction timeout
-    RetrySubmitTimeout: 5*time.Second,  // Retry submission timeout
-    QueueSubmitTimeout: 10*time.Second, // Timeout for context-free queue submissions
+    // Timeouts and backpressure
+    JobTimeout:             30*time.Second, // Individual job timeout
+    TransactionTimeout:     30*time.Second, // Transaction timeout
+    QueueSubmitTimeout:     10*time.Second, // Submit-step timeout for every queued verb
+    MaxSubmitStallDuration: 5*time.Minute,  // Cap on re-arming a stalled retry submission
+    WarnQueueDepthPct:      75,             // EventQueueDepthWarn threshold (negative disables)
+    CriticalQueueDepthPct:  95,             // EventQueueDepthCritical threshold (negative disables)
+
+    // Shutdown
+    CloseDeadline: 30*time.Second, // Drain bound for Close() (negative waits indefinitely)
 }
 ```
 
@@ -440,14 +468,17 @@ Only async failures enter these queues: synchronous `Execute()` and direct `Writ
 
 ### Inspecting the Queues
 ```go
-// Terminal failures (dead-letter queue)
+// Terminal failures (dead-letter queue). JobError is a flat record with
+// exported fields (refactor §2.7): JobID, JobType, Statements, Err, Category,
+// Attempt; plus Age(), Retriable(), and Strategy() helpers.
 for _, jobErr := range manager.Errors() {
-    sql, args := jobErr.SQL()
-    fmt.Printf("job %d failed: %s %v (category=%s, %s ago)\n",
-        jobErr.ID(), sql, args, jobErr.Category(), jobErr.Age())
+    for _, s := range jobErr.Statements { // one per statement (batch/tx may hold many)
+        fmt.Printf("job %d failed: %s %v (category=%s, %s ago)\n",
+            jobErr.JobID, s.SQL, s.Args, jobErr.Category, jobErr.Age())
+    }
 }
 if jobErr, found := manager.ErrorByID(jobID); found {
-    if errors.Is(jobErr.Err(), context.DeadlineExceeded) {
+    if errors.Is(jobErr.Err, context.DeadlineExceeded) {
         // react to a specific cause
     }
 }
@@ -478,30 +509,34 @@ manager.ClearRetryable() // retry backlog
 ```
 
 ### Automatic Batching
-The batch collector groups multiple operations together and executes them in a single transaction. This reduces the number of database round trips:
+The batch collector groups queued operations to reduce round trips. Batching is **best-effort, not atomic**: each statement runs in its own implicit transaction, so a failing statement isolates to itself and its batch-mates still commit. Failures route to the retry/dead-letter queues at statement granularity. (For all-or-nothing semantics, use `Transaction()`.)
 ```go
 // Configure batching
 options := qwr.Options{
-    BatchSize:    200,                // Execute after 200 queries
+    BatchSize:    200,                // Flush after 200 queries
     BatchTimeout: 1 * time.Second,    // Or after 1 second
-    InlineInserts: true,              // Experimental: opt-in for simple INSERTs
+    Inline:       qwr.InlineOn,       // Combine identical INSERTs (default; InlineOff to disable)
 }
 ```
+
+Call `manager.DiscardBatch()` to drop the pending buffer before it flushes; it returns the count dropped, and each dropped query surfaces as `ErrDiscarded` in the dead-letter queue.
 
 ### Statement Caching
 Prepared statements are cached using ristretto with LRU eviction. The maximum size is controlled by `StmtCacheMaxSize` (default: 1000). Set `StmtCacheMaxSize` to 0 to disable caching entirely; `.Prepared()` queries then execute directly.
 
-### Inline INSERT Optimisation (Experimental)
-Inline INSERT optimises statements with identical SQL are combined into a single multi-value INSERT:
+### Inline INSERT Optimisation
+Within a batch, identically-structured INSERTs are combined into a single multi-row INSERT. This is **on by default** (`Inline: qwr.InlineOn`; set `qwr.InlineOff` to disable):
 ```go
 // These individual statements:
-INSERT INTO users (name) VALUES ('Alice')
-INSERT INTO users (name) VALUES ('Bob')
-INSERT INTO users (name) VALUES ('Charlie')
+INSERT INTO users (name) VALUES (?)   -- "Alice"
+INSERT INTO users (name) VALUES (?)   -- "Bob"
+INSERT INTO users (name) VALUES (?)   -- "Charlie"
 
 // Becomes:
-INSERT INTO users (name) VALUES ('Alice'), ('Bob'), ('Charlie')
+INSERT INTO users (name) VALUES (?), (?), (?)   -- "Alice", "Bob", "Charlie"
 ```
+
+Inlining is a **latency optimisation, not a change to which rows fail**. If a combined group hits a terminal error (e.g. a constraint violation on one row), the router rebuilds the original statements and resubmits them individually (`EventBatchInlineFallback`), so only the offending row is dead-lettered while the good rows commit. A retriable failure (busy/locked) retries the combined group as-is. The combined statement is also chunked to stay within SQLite's bound-parameter limit.
 
 ## Monitoring
 
@@ -528,14 +563,28 @@ manager.SubscribeFiltered(func(e qwr.Event) {
 manager.SubscribeFiltered(func(e qwr.Event) {
     log.Printf("qwr error: %v (job %d)", e.Err, e.JobID)
 }, qwr.ErrorEvents())
+
+// Watch writer-side backpressure (state-edge events carrying Depth/Capacity)
+manager.SubscribeFiltered(func(e qwr.Event) {
+    switch e.Type {
+    case qwr.EventQueueDepthWarn, qwr.EventQueueDepthCritical:
+        log.Printf("queue pressure: %d/%d", e.Depth, e.Capacity)
+    case qwr.EventQueueFull:
+        log.Printf("submission rejected: queue full (%d/%d)", e.Depth, e.Capacity)
+    case qwr.EventQueueDrained:
+        log.Printf("queue drained back below the warn line")
+    }
+}, qwr.QueueEvents())
 ```
+
+The warn and critical thresholds default to 75% and 95% of `WorkerQueueDepth`; set `WarnQueueDepthPct` / `CriticalQueueDepthPct` to tune them, or to a negative value to disable an event. They are state-edge events (one per crossing), not per-submission, so they will not spam under oscillation.
 
 ### Observer Performance & Safety
 
 *   **Synchronous Dispatch:** Event handlers are executed synchronously on the caller's goroutine (e.g., the write worker loop). **Never** perform blocking I/O or slow operations directly in a handler; always offload them to a separate goroutine if they might block.
 *   **Re-entrancy:** It is safe to call `Subscribe` or `Unsubscribe` from within an event handler (the subscriber list is snapshot-copied before dispatch). However, this is not recommended as it makes event flow harder to reason about.
 *   **Panic Isolation:** Panics in event handlers are recovered automatically and will not crash the caller. However, handlers should still handle their own errors gracefully to avoid silent failures.
-*   **Lifecycle Guarantees:** `EventManagerClosed` is the last event emitted and is guaranteed to be delivered before `Close()` returns. After `Close()`, no further events are dispatched.
+*   **Lifecycle Guarantees:** `EventShutdownComplete` (or `EventShutdownAborted` on the `Abort()` path) is the last event emitted and is guaranteed to be delivered before `Close()` returns. After `Close()`, no further events are dispatched.
 
 ### Wait for Queue to Drain
 ```go
@@ -547,6 +596,18 @@ if err := manager.WaitForIdle(ctx); err != nil {
 }
 ```
 
+### Shutdown (Close, CloseContext, Abort)
+
+Closing is drain-with-deadline and idempotent. The three shapes share one-shot machinery (the first call wins):
+
+```go
+manager.Close()              // drain, bounded by CloseDeadline (default 30s)
+manager.CloseContext(ctx)    // drain, bounded by ctx instead of CloseDeadline
+manager.Abort()              // skip the drain: route everything queued to the DLQ, then close
+```
+
+`Close()` flushes the pending batch one last time, drains the worker queue, then (on a clean drain) checkpoints the WAL if configured and closes all connections. Jobs still queued when the deadline expires route to the dead-letter queue rather than being dropped; a job already mid-statement always runs to completion under all three shapes, so a close never produces a partial write. The shutdown sequence emits `EventShutdownStarted`, `EventShutdownDraining`, `EventShutdownItemsRouted`, and finally `EventShutdownComplete` (or `EventShutdownAborted`).
+
 ### Manual Cache Management
 ```go
 // Clear statement cache (frees memory, cache rebuilds on demand)
@@ -554,30 +615,36 @@ manager.ResetCaches()
 ```
 
 ### Database Maintenance
+
+Maintenance is a fluent chain: a builder names the operation, a terminal verb runs it. Maintenance ops are queued-only (`Exec()` blocks, `Async()` fire-and-forget, `Submit()` returns a handle) so they order against other writes; backup additionally offers `Write()` to run directly. All accept `WithContext(ctx)` for cancellation.
+
 ```go
 // Full vacuum (rebuilds entire database)
-err := manager.RunVacuum()
+err := manager.Vacuum().Exec()
 
 // Vacuum an attached database
-err := manager.RunVacuum("analytics")
+err := manager.Vacuum("analytics").Exec()
 
 // Incremental vacuum (reclaims some space)
-err := manager.RunIncrementalVacuum(1000) // 1000 pages
+err := manager.IncrementalVacuum(1000).Exec() // 1000 pages
 
 // Manual WAL checkpoint
-err := manager.RunCheckpoint(checkpoint.Passive)
+err := manager.Checkpoint(checkpoint.Passive).Exec()
 
 // Checkpoint an attached database
-err := manager.RunCheckpoint(checkpoint.Full, "analytics")
+err := manager.Checkpoint(checkpoint.Full, "analytics").Exec()
 
-// Online backup (Default tries API first, falls back to Vacuum)
-err := manager.Backup("/path/to/backup.db", backup.Default)
+// Online backup (Default tries API first, falls back to VACUUM INTO)
+err := manager.Backup("/path/to/backup.db", backup.Default).Write()
 
-// Backup using SQLite backup API (less locking, better for large DBs)
-err := manager.Backup("/path/to/backup.db", backup.API)
+// Backup using the SQLite backup API (less locking, better for large DBs)
+err := manager.Backup("/path/to/backup.db", backup.API).Write()
 
-// Backup using VACUUM INTO (creates optimized/defragmented copy)
-err := manager.Backup("/path/to/backup.db", backup.Vacuum)
+// Backup using VACUUM INTO (creates an optimised/defragmented copy)
+err := manager.Backup("/path/to/backup.db", backup.Vacuum).Write()
+
+// Queue a backup so it orders against other writes (Async, or Submit for a handle)
+jobID, err := manager.Backup("/path/to/backup.db", backup.API).Async()
 ```
 
 ### Automatic WAL Checkpoint on Close

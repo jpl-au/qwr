@@ -23,8 +23,10 @@
 //     the serialisation queue (not ordered relative to queued writes)
 //   - Synchronous Write: Uses the worker pool, blocks until complete
 //   - Async Write: Non-blocking, failures captured in the retry/dead-letter queues
-//   - Batch Write: Groups multiple operations into single transactions
-//   - Transactions: Multi-statement atomic operations
+//   - Submit: Non-blocking, returns a typed *AsyncResult handle to observe one job
+//   - Batch Write: Best-effort grouping; each statement runs in its own implicit
+//     transaction, so a failing statement isolates rather than rolling back its peers
+//   - Transactions: Multi-statement atomic operations (the caller chooses the group)
 //
 // Example writes:
 //
@@ -36,6 +38,10 @@
 //
 //	// Async write (queued, non-blocking)
 //	jobID, err := manager.Query("INSERT INTO users (name) VALUES (?)", "Charlie").Async()
+//
+//	// Submit (queued, non-blocking, returns a handle)
+//	handle := manager.Query("INSERT INTO users (name) VALUES (?)", "Dave").Submit()
+//	result, err := handle.Wait()
 //
 // # Read Operations
 //
