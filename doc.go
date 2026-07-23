@@ -127,6 +127,16 @@
 //		fmt.Printf("error: %v\n", e.Err)
 //	}, qwr.ErrorEvents())
 //
+// Events are eventually consistent, not a strictly ordered log. The worker
+// goroutine and submitting goroutines emit independently, so per-job order is
+// not guaranteed: for a fast job on an empty queue, EventJobCompleted can be
+// delivered before that job's EventJobQueued. Backpressure zone events
+// (EventQueueDepthWarn, EventQueueDepthCritical, EventQueueDrained) are
+// state-edge signals that can momentarily arrive out of order under
+// concurrency. Every event's own fields (Depth, Capacity, InFlightAtSubmit,
+// ExecTime, ...) are accurate for that occurrence; read those rather than
+// inferring state from the arrival order of events.
+//
 // # Profiles
 //
 // Database profiles configure connection pools and SQLite PRAGMA settings.

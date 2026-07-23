@@ -324,6 +324,12 @@ var eventTypeNames = [...]string{
 // not listed for a given event type will be zero-valued. Always check the Type
 // field first to know which other fields are meaningful.
 //
+// Delivery is eventually consistent, not a strictly ordered log: the worker and
+// submitting goroutines emit independently, so per-job order is not guaranteed
+// (EventJobQueued may arrive after that job's Started/Completed) and backpressure
+// zone events may momentarily arrive out of order. Each event's own fields are
+// accurate for that occurrence; rely on them rather than on arrival order.
+//
 // Example handler:
 //
 //	func(e qwr.Event) {
