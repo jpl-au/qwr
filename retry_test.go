@@ -526,3 +526,34 @@ func TestCtxTierRetryProducesRealAttempt(t *testing.T) {
 		t.Fatalf("retry of a ctx-tier job never re-executed: dead-lettered=%v err=%v (original busy error masked by the dead request context)", found, je.Err)
 	}
 }
+
+// TestCtxRetryKeepsJobTimeout proves a scheduled retry of a ctx-tier job
+// stays on the context path: it detaches from the submitting request's
+// context (TestCtxTierRetryProducesRealAttempt) but keeps the JobTimeout the
+// caller opted into. The retried statement is slow but bounded: if the retry
+// had dropped to the bare tier it would complete and leave no failure record,
+// while on the context path the 1ms timeout interrupts it and the terminal
+// timeout dead-letters (timeouts are never auto-retried). The bare-path
+// counterpart (bare retries re-execute with no timeout) is covered by the
+// existing auto-retry tests.
+func TestCtxRetryKeepsJobTimeout(t *testing.T) {
+	mgr, err := New(testDSN(t)).
+		RetryQueue(RetryQueueConfig{MaxSize: 100, AutoRetry: true, MaxRetries: 2, BaseDelay: 50 * time.Millisecond}).
+		Open()
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer mgr.Close()
+
+	slow := "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c LIMIT 1000000) SELECT count(*) FROM c"
+	q := Query{id: "tier-1", SQL: slow, async: true}
+	injectCompletion(mgr, ctxQuery{Query: q, ctx: context.Background(), timeout: time.Millisecond},
+		jobResult{id: q.id, err: codedError{code: 5, msg: "database is locked"}}, DispatchAsync)
+
+	if !eventually(func() bool { _, found := mgr.ErrorByID("tier-1"); return found }) {
+		t.Fatal("retried ctx-tier job left no failure record: the retry lost its JobTimeout (ran unbounded on the bare tier) and completed")
+	}
+	if je, _ := mgr.ErrorByID("tier-1"); je.Retriable() {
+		t.Errorf("timeout failure classified retriable (err=%v); timeouts must be terminal", je.Err)
+	}
+}

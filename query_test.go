@@ -272,3 +272,23 @@ func TestGenIDCorrelatesWithErrorQueue(t *testing.T) {
 		t.Errorf("failed async job not findable via ErrorByID(%s) under the pre-set id", id)
 	}
 }
+
+// TestBareJobIgnoresJobTimeout is the bare-path counterpart of
+// TestJobTimeoutBoundsRunawayQuery: with UseContexts off (the default), a job
+// runs on the non-context path where JobTimeout deliberately does not apply
+// (see the Two Execution Paths section of the package docs). A statement that
+// takes far longer than JobTimeout must still complete successfully.
+func TestBareJobIgnoresJobTimeout(t *testing.T) {
+	opts := DefaultOptions
+	opts.JobTimeout = time.Millisecond // would trip instantly on the ctx path
+	mgr := newTestMgr(t, opts)
+	defer mgr.Close()
+
+	// Bounded recursive CTE: slow enough to exceed JobTimeout many times
+	// over, but terminating on its own (a bare job cannot be interrupted, so
+	// an unbounded statement would hang the test by design).
+	_, err := mgr.Query("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c LIMIT 1000000) SELECT count(*) FROM c").Exec()
+	if err != nil {
+		t.Fatalf("bare job failed: %v (JobTimeout must not apply on the non-context path)", err)
+	}
+}

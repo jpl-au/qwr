@@ -41,7 +41,8 @@ func newBatchCollector(ctx context.Context, a *actor, events *EventBus, options 
 }
 
 // Add adds a query to the current batch for eventual execution.
-// Returns ErrQueueFull if a size-triggered flush cannot submit to the actor queue.
+// Returns ErrQueueTimeout if a size-triggered flush cannot submit to the actor
+// queue within QueueSubmitTimeout, or ErrWorkerNotRunning after shutdown.
 func (bc *batchCollector) Add(q Query) error {
 	q.async = true
 

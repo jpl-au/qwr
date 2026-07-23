@@ -123,14 +123,15 @@ const (
 	// Filter: ErrorEvents() (which also includes EventJobFailed,
 	// EventDirectWriteFailed, and EventRetryExhausted from other categories).
 
-	// EventErrorStored is emitted when a retriable error is added to the queue.
+	// EventErrorStored is emitted when a failure is added to a failure queue
+	// (the retry backlog or the dead-letter queue).
 	// Fields: JobID, Err.
 	EventErrorStored
-	// EventErrorRemoved is emitted when an error is removed from the queue.
-	// Fields: JobID.
+	// EventErrorRemoved is emitted when an error is removed from a failure
+	// queue. Fields: JobID.
 	EventErrorRemoved
-	// EventErrorQueueCleared is emitted when ClearErrors() is called.
-	// No extra fields.
+	// EventErrorQueueCleared is emitted when a failure queue is cleared
+	// (ClearErrors or ClearRetryable). No extra fields.
 	EventErrorQueueCleared
 	// EventErrorQueueOverflow is emitted when the queue exceeds max size
 	// and oldest entries are evicted.
@@ -138,7 +139,7 @@ const (
 	EventErrorQueueOverflow
 	// EventErrorPersisted is emitted when an error is written to the
 	// persistent error log database.
-	// Fields: JobID. May also set Err for non-retriable errors.
+	// Fields: JobID.
 	EventErrorPersisted
 	// EventErrorPersistFailed is emitted when writing to the error log
 	// database fails.
@@ -335,9 +336,9 @@ var eventTypeNames = [...]string{
 //	func(e qwr.Event) {
 //	    switch e.Type {
 //	    case qwr.EventJobCompleted:
-//	        log.Printf("job %d completed in %v: %s", e.JobID, e.ExecTime, e.SQL)
+//	        log.Printf("job %s completed in %v: %s", e.JobID, e.ExecTime, e.SQL)
 //	    case qwr.EventJobFailed:
-//	        log.Printf("job %d failed (attempt %d): %v", e.JobID, e.Attempt, e.Err)
+//	        log.Printf("job %s failed (attempt %d): %v", e.JobID, e.Attempt, e.Err)
 //	    }
 //	}
 type Event struct {

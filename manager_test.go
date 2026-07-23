@@ -291,3 +291,31 @@ func TestContextCancelInterruptsRunningStatement(t *testing.T) {
 		t.Fatalf("writer wedged after cancellation (statement not interrupted): %v", err)
 	}
 }
+
+// TestBareStatementRunsToCompletion is the bare-path counterpart of
+// TestContextCancelInterruptsRunningStatement: a bare job has no cancellation
+// lever at all. Once accepted onto the queue it executes, full stop; the only
+// way to observe it is to wait. This pins the non-context path's contract
+// (see the Two Execution Paths section of the package docs).
+func TestBareStatementRunsToCompletion(t *testing.T) {
+	mgr := newTestMgr(t, Options{})
+	t.Cleanup(func() { mgr.Close() })
+	setupTable(t, mgr)
+
+	release := occupyActor(t, mgr)
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseOnce)
+
+	id, err := mgr.Query("INSERT INTO users (id, name) VALUES (1, 'bare')").Async()
+	if err != nil {
+		t.Fatalf("Async: %v", err)
+	}
+	releaseOnce()
+
+	if !eventually(func() bool { return readCount(t, mgr, "SELECT COUNT(*) FROM users WHERE id = 1") == 1 }) {
+		t.Fatal("accepted bare job did not execute")
+	}
+	if _, found := mgr.ErrorByID(id); found {
+		t.Error("bare job landed in the failure queues despite succeeding")
+	}
+}

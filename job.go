@@ -63,8 +63,14 @@ type queryJob interface {
 	retry() job
 }
 
-// bareQuery is the zero-ctx query variant. Its run has no context on its path:
-// it uses db.Exec / stmt.Exec directly and honours no per-job timeout.
+// bareQuery is the zero-ctx query variant, one half of the two-path design
+// (see the package documentation's Two Execution Paths section). Its run has
+// no context anywhere on its path: it uses db.Exec / stmt.Exec directly and
+// honours no per-job timeout. This is deliberate, not an omission. A bare job
+// is uncancellable by contract: once accepted onto the queue it always runs
+// to completion, because interrupting a write the caller never opted into
+// cancelling has an ambiguous outcome. Cancellation and timeouts live
+// exclusively on the ctx variants below.
 type bareQuery struct {
 	Query
 }

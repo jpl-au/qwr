@@ -207,7 +207,7 @@ rows, err := manager.Query("SELECT ...").WithContext(ctx).Read()
 manager, err := qwr.New("db.sqlite").WithContext(ctx).Open()
 ```
 
-A context is the single lifecycle-control lever: supplying one (per-call or manager-level) opts a job into cancellation. When you cancel it, a ctx-tier job is interrupted - if it is mid-statement the driver receives the cancellation (`sqlite3_interrupt`), and if it is still queued it runs and returns `context.Canceled` at once; either way the failure routes through the normal path. A job submitted with *no* context cannot be cancelled and runs to completion. Cancelling your context never tears the engine down (that is `Close()` / `Abort()`) and never reaches qwr's internal goroutines.
+A context is the single lifecycle-control lever: supplying one (per-call or manager-level) opts a job into cancellation. When you cancel it, a ctx-tier job is interrupted - if it is mid-statement the driver receives the cancellation (`sqlite3_interrupt`), and if it is still queued it runs and returns `context.Canceled` at once; either way the failure routes through the normal path. A job submitted with *no* context cannot be cancelled and runs to completion. A scheduled retry of a ctx-tier job keeps its `JobTimeout` but detaches from the submitting context: the request that queued it is often gone by the time the backoff fires, so a dead context never burns the retry budget. Cancelling your context never tears the engine down (that is `Close()` / `Abort()`) and never reaches qwr's internal goroutines.
 
 `*AsyncResult` handles from `Submit()` are observation-only: there is no `Cancel()` method. To abort queued work, supply a context at submission; to drop the whole pending batch buffer, call `DiscardBatch()`.
 
@@ -270,7 +270,7 @@ err = manager.Vacuum("analytics").WithContext(ctx).Exec()
 defer manager.Close()
 ```
 
-`Close()` is drain-with-deadline: it flushes the pending batch one last time, drains the worker queue (bounded by `CloseDeadline`, default 30s; jobs still queued when it expires route to the dead-letter queue), stops the retry scheduler, checkpoints WAL (if configured), and closes all connections. It is idempotent. Two variants share the same one-shot machinery:
+`Close()` is drain-with-deadline: it flushes the pending batch one last time, queues the close-time WAL checkpoint (if configured) through the worker so it orders after every pending write, and drains the worker queue; the checkpoint wait and the drain share the `CloseDeadline` bound (default 30s; jobs still queued when it expires, the checkpoint included, route to the dead-letter queue). It then stops the retry scheduler and closes all connections. It is idempotent. Two variants share the same one-shot machinery:
 
 - `CloseContext(ctx)` bounds the drain wait by `ctx` instead of `CloseDeadline`.
 - `Abort()` skips the drain: everything queued (and every pending retry) routes straight to the dead-letter queue.

@@ -548,8 +548,9 @@ func (qb *QueryBuilder) ReadRow() (*sql.Row, error) {
 }
 
 // Release manually returns the QueryBuilder to the object pool for reuse.
-// Only call this if you don't execute the query (Write/Async/Exec/Read/ReadRow).
-// All execution methods automatically release the QueryBuilder when complete.
+// Only call this if you don't execute the query. Every terminal verb (Write,
+// Exec, Async, Submit, Batch, Read, ReadClose, ReadRow) releases the builder
+// automatically.
 func (qb *QueryBuilder) Release() {
 	releaseQueryBuilder(qb)
 }

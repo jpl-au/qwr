@@ -75,7 +75,7 @@ Note: a failed async operation is captured in the retry queue (if retriable) or 
 
 ```go
 if jobErr, found := manager.ErrorByID(jobID); found { // terminal failure
-    log.Printf("async job %d failed: %v", jobID, jobErr.Err)
+    log.Printf("async job %s failed: %v", jobID, jobErr.Err)
 }
 ```
 
@@ -195,7 +195,7 @@ result, err := manager.Query("INSERT INTO users (name) VALUES (?)", "Alice").
 
 ### Context Support (Optional)
 
-Contexts can be used for timeouts and cancellation but are not required. The library functions normally without any context usage:
+Contexts can be used for timeouts and cancellation but are not required. The library functions normally without any context usage. This is a deliberate two-path design: a job without a context can never be cancelled or time-bounded and always runs to completion once accepted, while a job with a context opts into cancellation and `JobTimeout`. A scheduled retry of a context job keeps its timeout but detaches from the submitting request's context (which is often gone by the time the backoff fires):
 
 ```go
 ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -473,7 +473,7 @@ Only async failures enter these queues: synchronous `Exec()` and direct `Write()
 // Attempt; plus Age(), Retriable(), and Strategy() helpers.
 for _, jobErr := range manager.Errors() {
     for _, s := range jobErr.Statements { // one per statement (batch/tx may hold many)
-        fmt.Printf("job %d failed: %s %v (category=%s, %s ago)\n",
+        fmt.Printf("job %s failed: %s %v (category=%s, %s ago)\n",
             jobErr.JobID, s.SQL, s.Args, jobErr.Category, jobErr.Age())
     }
 }
@@ -495,9 +495,9 @@ if jobErr, found := manager.RetryByID(jobID); found {
 if err := manager.RetryJob(jobID); err != nil {
     switch {
     case errors.Is(err, qwr.ErrJobNotFound):
-        fmt.Printf("job %d not in the retry backlog\n", jobID)
+        fmt.Printf("job %s not in the retry backlog\n", jobID)
     case errors.Is(err, qwr.ErrRetrySubmissionFailed):
-        fmt.Printf("failed to resubmit job %d\n", jobID)
+        fmt.Printf("failed to resubmit job %s\n", jobID)
     default:
         fmt.Printf("retry error: %v\n", err)
     }
@@ -536,7 +536,7 @@ INSERT INTO users (name) VALUES (?)   -- "Charlie"
 INSERT INTO users (name) VALUES (?), (?), (?)   -- "Alice", "Bob", "Charlie"
 ```
 
-Inlining is a **latency optimisation, not a change to which rows fail**. If a combined group hits a terminal error (e.g. a constraint violation on one row), the router rebuilds the original statements and resubmits them individually (`EventBatchInlineFallback`), so only the offending row is dead-lettered while the good rows commit. A retriable failure (busy/locked) retries the combined group as-is. The combined statement is also chunked to stay within SQLite's bound-parameter limit.
+Inlining is a **latency optimisation, not a change to which rows fail**. If a combined group hits a terminal error (e.g. a constraint violation on one row), the router rebuilds the original statements and resubmits them individually (`EventBatchInlineFallback`), so only the offending row is dead-lettered while the good rows commit. A retriable failure (busy/locked) keeps the combined group intact: with auto-retry on it is retried as-is, and with auto-retry off it is captured whole in the retry backlog for manual replay. The combined statement is also chunked to stay within SQLite's bound-parameter limit.
 
 ## Monitoring
 
@@ -561,7 +561,7 @@ manager.SubscribeFiltered(func(e qwr.Event) {
 
 // Log errors
 manager.SubscribeFiltered(func(e qwr.Event) {
-    log.Printf("qwr error: %v (job %d)", e.Err, e.JobID)
+    log.Printf("qwr error: %v (job %s)", e.Err, e.JobID)
 }, qwr.ErrorEvents())
 
 // Watch writer-side backpressure (state-edge events carrying Depth/Capacity)
@@ -606,7 +606,7 @@ manager.CloseContext(ctx)    // drain, bounded by ctx instead of CloseDeadline
 manager.Abort()              // skip the drain: route everything queued to the DLQ, then close
 ```
 
-`Close()` flushes the pending batch one last time, drains the worker queue, then (on a clean drain) checkpoints the WAL if configured and closes all connections. Jobs still queued when the deadline expires route to the dead-letter queue rather than being dropped; a job already mid-statement always runs to completion under all three shapes, so a close never produces a partial write. The shutdown sequence emits `EventShutdownStarted`, `EventShutdownDraining`, `EventShutdownItemsRouted`, and finally `EventShutdownComplete` (or `EventShutdownAborted`).
+`Close()` flushes the pending batch one last time, queues the close-time WAL checkpoint (if configured) through the worker so it orders after every pending write, and drains the queue; the checkpoint's wait and the drain share the `CloseDeadline` bound. Jobs still queued when the deadline expires route to the dead-letter queue rather than being dropped; a job already mid-statement always runs to completion under all three shapes, so a close never produces a partial write. The shutdown sequence emits `EventShutdownStarted`, `EventShutdownDraining`, `EventShutdownItemsRouted`, and finally `EventShutdownComplete` (or `EventShutdownAborted`).
 
 ### Manual Cache Management
 ```go
@@ -682,7 +682,8 @@ Each failure queue is bounded by its `MaxSize`. When a queue fills, the oldest e
 1. The in-memory queue fills to `MaxSize` (default: 1,000).
 2. A new entry triggers eviction of the oldest.
 3. If the queue is persisted, the evicted entry is written to its DB before removal.
-4. If the queue is not persisted (or the disk write fails), the evicted entry is lost.
+4. An entry evicted from the retry backlog also moves to the dead-letter queue, so a scheduled retry is never silently cancelled by overflow.
+5. An entry evicted from the dead-letter queue itself is lost unless it was persisted.
 
 ## Using Custom SQLite Drivers
 

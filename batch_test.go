@@ -294,3 +294,26 @@ func TestDroppedBatchKeepsCallerJobIDs(t *testing.T) {
 		t.Fatal("dropped batch members are not findable under their Batch() job IDs; they were dead-lettered only under the synthetic combined ID")
 	}
 }
+
+// TestBatchIgnoresPerQueryContext pins the documented boundary between the
+// two execution paths and batching: Batch always runs on the batcher's own
+// lifecycle context, never a per-query one, because flushing decouples
+// submission from execution and the submitting context may be dead by flush
+// time. A query batched under an already-cancelled context must still
+// execute.
+func TestBatchIgnoresPerQueryContext(t *testing.T) {
+	mgr := newTestMgr(t, Options{BatchSize: 10, BatchTimeout: 50 * time.Millisecond})
+	defer mgr.Close()
+	setupTable(t, mgr)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // dead before the query is even batched
+
+	if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (1, 'batched')").WithContext(ctx).Batch(); err != nil {
+		t.Fatalf("Batch: %v", err)
+	}
+
+	if !eventually(func() bool { return readCount(t, mgr, "SELECT COUNT(*) FROM users WHERE id = 1") == 1 }) {
+		t.Fatal("batched query did not execute: a dead per-query context leaked into the flush")
+	}
+}

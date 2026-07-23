@@ -43,6 +43,40 @@
 //	handle := manager.Query("INSERT INTO users (name) VALUES (?)", "Dave").Submit()
 //	result, err := handle.Wait()
 //
+// # Two Execution Paths
+//
+// Every job runs on one of two paths, chosen by the caller: the bare
+// (non-context) path and the context-aware path. The split is deliberate and
+// both paths are first-class. It exists because cancelling a write is a
+// correctness decision only the caller can make: interrupting a statement
+// mid-flight has an ambiguous outcome (the write may or may not have
+// applied), so qwr never imposes cancellation on a job that did not opt in.
+//
+// The bare path is the default. A bare job, once accepted onto the queue, is
+// a promise: it cannot be cancelled, is not subject to JobTimeout or
+// TransactionTimeout, and always runs to completion, even during Close. That
+// makes the queue deterministic (accepted work is applied work) and avoids
+// context plumbing for applications that do not need deadlines. There is no
+// lever to stop a bare job; needing one is the signal to use the context
+// path.
+//
+// The context path is opted into per call (WithContext) or manager-wide
+// (Options.UseContexts). A ctx job gains cancellation (a cancelled context
+// interrupts a running statement via sqlite3_interrupt; a still-queued job
+// resolves with context.Canceled) and the JobTimeout / TransactionTimeout
+// bounds. A scheduled retry of a ctx job stays on the context path, keeping
+// its timeout, but detaches from the submitting request's context: that
+// request is usually gone by the time the backoff fires, and a dead context
+// would burn the retry budget without one real re-execution.
+//
+// Two boundaries follow from the split. Batch always runs on the batcher's
+// own lifecycle context, never a per-query one: batching decouples
+// submission from execution, so by the time a flush runs the submitting
+// contexts may be long dead. And shutdown honours both tiers: jobs still
+// queued when the drain deadline expires are dead-lettered, but the job
+// currently executing (bare or ctx) always runs to completion, and Close
+// never cancels a caller's context.
+//
 // # Read Operations
 //
 // Reads use the connection pool and can be executed concurrently:

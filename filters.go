@@ -12,10 +12,11 @@ func JobEvents() EventFilter {
 	}
 }
 
-// ErrorEvents returns a filter matching all events that indicate something
-// went wrong, across multiple categories. This includes job failures
-// (EventJobFailed, EventDirectWriteFailed) in addition to error queue and
-// retry exhaustion events.
+// ErrorEvents returns a filter matching the job and failure-queue error
+// events. It covers job failures (EventJobFailed, EventDirectWriteFailed),
+// reader failures, and the error-queue lifecycle; subsystem-specific failures
+// (cache prep, batch submit, maintenance, backup) are matched by their own
+// category filters instead.
 //
 // Matches: EventJobFailed, EventDirectWriteFailed, EventReaderQueryFailed,
 // EventReaderTransactionFailed, EventRetrySubmitFailed, EventErrorStored,

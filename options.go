@@ -65,7 +65,9 @@ type Options struct {
 	// by default. When false, context methods are only used when the caller
 	// explicitly calls WithContext(). The non-context path avoids the
 	// overhead of context propagation for applications that don't need
-	// cancellation or deadlines.
+	// cancellation or deadlines; it also means those jobs cannot be
+	// cancelled or time-bounded at all (see the package documentation's
+	// Two Execution Paths section for the full contract of each path).
 	// Default: false.
 	UseContexts bool
 
