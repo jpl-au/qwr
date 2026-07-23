@@ -72,10 +72,22 @@ func (bc *batchCollector) Add(q Query) error {
 	return nil
 }
 
-// startBatchTimer starts the timeout timer for batch flushing
+// startBatchTimer starts the timeout timer for batch flushing.
+//
+// The callback guards on timer identity: a timer that has already fired but is
+// blocked on bc.mutex survives the timer.Stop() a size flush (or Close/Discard)
+// performs, so without the guard it could wake to find a fresh batch already
+// started and flush it prematurely as a "timeout". Any path that retires the
+// timer sets bc.timer to nil (or a new timer), so a stale callback sees
+// bc.timer != t and does nothing.
 func (bc *batchCollector) startBatchTimer() {
-	bc.timer = time.AfterFunc(bc.options.BatchTimeout, func() {
+	var t *time.Timer
+	t = time.AfterFunc(bc.options.BatchTimeout, func() {
 		bc.mutex.Lock()
+		if bc.timer != t {
+			bc.mutex.Unlock()
+			return
+		}
 		bj, ok := bc.takeBatch()
 		bc.timer = nil
 		bc.mutex.Unlock()
@@ -84,6 +96,7 @@ func (bc *batchCollector) startBatchTimer() {
 			bc.dispatchBatch(bj, "timeout") // error emitted via EventBatchSubmitFailed
 		}
 	})
+	bc.timer = t
 }
 
 // takeBatch snapshots and clears the pending buffer as a batchJob, stopping
