@@ -523,6 +523,12 @@ func (m *Manager) routeAbandoned(items []workItem) {
 			for _, q := range j.batchQueries() {
 				m.deadLetterAbandoned(q)
 			}
+		case txJob:
+			// A declarative transaction abandoned at shutdown captures its
+			// whole statement set in one grouped entry, matching how a failed
+			// async transaction routes (§2.7). Callback transactions have no
+			// statements to record and surface only through their handle.
+			m.deadLetter(shutdownTxError(j.id(), j.statements()))
 		}
 
 		// Balance the acquire taken when the item was enqueued; the release
@@ -551,6 +557,19 @@ func shutdownJobError(q Query) JobError {
 	return queryJobError(q, ErrManagerClosed, 0)
 }
 
+// shutdownTxError builds a grouped dead-letter entry for a declarative
+// transaction abandoned at shutdown.
+func shutdownTxError(id int64, statements []Statement) JobError {
+	return JobError{
+		JobID:      id,
+		JobType:    JobTypeTransaction,
+		Statements: statements,
+		Err:        ErrManagerClosed,
+		Category:   ClassifyError(ErrManagerClosed, "shutdown_transaction").Category,
+		timestamp:  time.Now(),
+	}
+}
+
 // queryJobError builds a single-statement JobError for a failed query, with the
 // error classified for routing (Retriable, Strategy) and inspection (Category).
 func queryJobError(q Query, runErr error, execTime time.Duration) JobError {
@@ -558,7 +577,7 @@ func queryJobError(q Query, runErr error, execTime time.Duration) JobError {
 	return JobError{
 		JobID:      q.ID(),
 		JobType:    JobTypeQuery,
-		Statements: []Statement{{SQL: q.SQL, Args: q.Args}},
+		Statements: []Statement{{SQL: q.SQL, Args: copyArgs(q.Args)}},
 		Err:        runErr,
 		Category:   qwrErr.Category,
 		Attempt:    q.retries,

@@ -105,7 +105,7 @@ func (tf *TransactionFunc) Write() (*TransactionFuncResult, error) {
 	}
 
 	start := time.Now()
-	result := tf.execute(tf.ctx, tf.manager.writer)
+	result := tf.execute(tf.effectiveCtx(), tf.manager.writer)
 
 	execTime := time.Since(start)
 

@@ -157,9 +157,21 @@ type txJob interface {
 func statementsOf(queries []Query) []Statement {
 	stmts := make([]Statement, len(queries))
 	for i, q := range queries {
-		stmts[i] = Statement{SQL: q.SQL, Args: q.Args}
+		stmts[i] = Statement{SQL: q.SQL, Args: copyArgs(q.Args)}
 	}
 	return stmts
+}
+
+// copyArgs returns a shallow copy of args so a JobError handed to the caller
+// never shares backing storage with the live query that is also queued for
+// retry: mutating the returned slice must not race the pending resubmission.
+func copyArgs(args []any) []any {
+	if len(args) == 0 {
+		return nil
+	}
+	cp := make([]any, len(args))
+	copy(cp, args)
+	return cp
 }
 
 // bareTx / ctxTx wrap a declarative Transaction. Both delegate to

@@ -179,3 +179,34 @@ func TestMemoryPathRejected(t *testing.T) {
 		t.Fatalf("New(\":memory:\").Open() err = %v, want ErrMemoryPath", err)
 	}
 }
+
+// TestOpenSingleUse verifies a builder is single-use: a second Open returns
+// ErrBuilderConsumed rather than leaking the first generation's goroutines.
+func TestOpenSingleUse(t *testing.T) {
+	b := New(testDSN(t))
+	mgr, err := b.Open()
+	if err != nil {
+		t.Fatalf("first Open: %v", err)
+	}
+	defer mgr.Close()
+
+	if _, err := b.Open(); !errors.Is(err, ErrBuilderConsumed) {
+		t.Errorf("second Open err = %v, want ErrBuilderConsumed", err)
+	}
+}
+
+// TestCopyArgsIndependence verifies statement args handed out in a JobError do
+// not alias the source query's backing array, so mutating one cannot race the
+// other (the pending retry).
+func TestCopyArgsIndependence(t *testing.T) {
+	src := []any{"a", "b"}
+	je := queryJobError(Query{id: 1, SQL: "INSERT INTO t VALUES (?, ?)", Args: src}, codedError{code: 5, msg: "database is locked"}, 0)
+	got := je.Statements[0].Args
+	if len(got) != 2 {
+		t.Fatalf("got %d args, want 2", len(got))
+	}
+	got[0] = "mutated"
+	if src[0] != "a" {
+		t.Error("mutating the JobError args changed the source query's args (aliased backing array)")
+	}
+}

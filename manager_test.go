@@ -95,11 +95,7 @@ func TestEventsEmitted(t *testing.T) {
 // TestCheckpointOnClose verifies WAL checkpoint runs on close.
 func TestCheckpointOnClose(t *testing.T) {
 	// Create temp directory for test database
-	tmpDir, err := os.MkdirTemp("", "qwr-checkpoint-test-*")
-	if err != nil {
-		t.Fatalf("failed to create temp dir: %v", err)
-	}
-	defer os.RemoveAll(tmpDir)
+	tmpDir := t.TempDir()
 
 	dbPath := filepath.Join(tmpDir, "test.db")
 	walPath := dbPath + "-wal"

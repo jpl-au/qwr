@@ -2,6 +2,7 @@ package qwr
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -744,5 +745,22 @@ func setupAttachDB(t *testing.T, path string) {
 
 	if _, err := db.Exec("CREATE TABLE events (id INTEGER PRIMARY KEY, action TEXT)"); err != nil {
 		t.Fatalf("create events table: %v", err)
+	}
+}
+
+// TestAttachDuplicateAliasCaseInsensitive verifies aliases differing only in
+// case are rejected at Open with ErrAttachDuplicateAlias, matching SQLite's
+// case-insensitive schema names, rather than failing later in the connector.
+func TestAttachDuplicateAliasCaseInsensitive(t *testing.T) {
+	dir := t.TempDir()
+	a := filepath.Join(dir, "a.db")
+	b := filepath.Join(dir, "b.db")
+
+	_, err := New(filepath.Join(dir, "main.db")).
+		Attach("Cache", a).
+		Attach("cache", b).
+		Open()
+	if !errors.Is(err, ErrAttachDuplicateAlias) {
+		t.Fatalf("Open err = %v, want ErrAttachDuplicateAlias", err)
 	}
 }

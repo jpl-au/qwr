@@ -26,11 +26,7 @@ func TestBackup(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			tmpDir, err := os.MkdirTemp("", "qwr-backup-test-*")
-			if err != nil {
-				t.Fatalf("failed to create temp dir: %v", err)
-			}
-			defer os.RemoveAll(tmpDir)
+			tmpDir := t.TempDir()
 
 			src := filepath.Join(tmpDir, "source.db")
 			dest := filepath.Join(tmpDir, "backup.db")
@@ -201,11 +197,7 @@ func validateBackupWithCLI(t *testing.T, dbPath string, expectedRows int) {
 
 // TestBackupDestinationExists verifies backup fails if destination exists.
 func TestBackupDestinationExists(t *testing.T) {
-	tmpDir, err := os.MkdirTemp("", "qwr-backup-exists-test-*")
-	if err != nil {
-		t.Fatalf("failed to create temp dir: %v", err)
-	}
-	defer os.RemoveAll(tmpDir)
+	tmpDir := t.TempDir()
 
 	src := filepath.Join(tmpDir, "source.db")
 	dest := filepath.Join(tmpDir, "backup.db")

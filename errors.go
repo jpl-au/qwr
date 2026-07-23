@@ -41,6 +41,7 @@ var (
 	ErrSubmitStalled             = errors.New("retry submission stalled: queue saturated past the stall deadline")
 	ErrDiscarded                 = errors.New("batch entry discarded before flush")
 	ErrMemoryPath                = errors.New(":memory: databases are per-connection and cannot be shared across the pool - use file::memory:?cache=shared instead")
+	ErrBuilderConsumed           = errors.New("builder already used: create a new one with New or NewSQL")
 )
 
 // ErrorCategory provides granular error classification for better handling

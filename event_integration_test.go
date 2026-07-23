@@ -10,7 +10,6 @@ package qwr
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -167,11 +166,7 @@ func TestObserverCacheEvents(t *testing.T) {
 }
 
 func TestObserverBackupEvents(t *testing.T) {
-	tmpDir, err := os.MkdirTemp("", "qwr-observer-backup-*")
-	if err != nil {
-		t.Fatalf("failed to create temp dir: %v", err)
-	}
-	defer os.RemoveAll(tmpDir)
+	tmpDir := t.TempDir()
 
 	dbPath := filepath.Join(tmpDir, "test.db")
 	mgr, err := New(dbPath).Open()

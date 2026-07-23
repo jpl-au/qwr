@@ -339,3 +339,42 @@ func TestSubmitDuringCloseNeverStrandsJob(t *testing.T) {
 		}
 	}
 }
+
+// TestAbortRoutesDeclarativeTransactionToDLQ verifies an abandoned declarative
+// transaction Submit is dead-lettered as one grouped entry. Regression test:
+// routeAbandoned handled only queryJob and batchOp, so a queued transaction
+// resolved its handle with ErrManagerClosed but never reached the DLQ.
+func TestAbortRoutesDeclarativeTransactionToDLQ(t *testing.T) {
+	mgr := newTestMgr(t, Options{})
+	setupTable(t, mgr)
+
+	release := occupyActor(t, mgr)
+
+	tx := mgr.Transaction().
+		Add("INSERT INTO users (name) VALUES (?)", "a").
+		Add("INSERT INTO users (name) VALUES (?)", "b")
+	txID := tx.ID()
+	tx.Submit()
+
+	done := make(chan error, 1)
+	go func() { done <- mgr.Abort() }()
+	waitForAbandon(t, mgr)
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("Abort: %v", err)
+	}
+
+	je, found := mgr.ErrorByID(txID)
+	if !found {
+		t.Fatalf("abandoned transaction %d missing from dead-letter queue", txID)
+	}
+	if je.JobType != JobTypeTransaction {
+		t.Errorf("JobType = %v, want JobTypeTransaction", je.JobType)
+	}
+	if len(je.Statements) != 2 {
+		t.Errorf("grouped entry has %d statements, want 2", len(je.Statements))
+	}
+	if !errors.Is(je.Err, ErrManagerClosed) {
+		t.Errorf("err = %v, want ErrManagerClosed", je.Err)
+	}
+}

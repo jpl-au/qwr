@@ -67,7 +67,7 @@ func (t *Transaction) Write() (*TransactionResult, error) {
 	}
 
 	start := time.Now()
-	result := t.execute(t.ctx, t.manager.writer)
+	result := t.execute(t.effectiveCtx(), t.manager.writer)
 
 	execTime := time.Since(start)
 

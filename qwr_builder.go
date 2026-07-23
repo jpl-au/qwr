@@ -33,6 +33,7 @@ type qwrBuilder struct {
 	errorQueueConfig QueueConfig
 	retryQueueSet    bool
 	errorQueueSet    bool
+	opened           bool // set on the first Open call; the builder is single-use
 }
 
 // New creates a new qwr Manager instance builder
@@ -391,6 +392,16 @@ func (mb *qwrBuilder) Checkpoint(mode checkpoint.Mode) *qwrBuilder {
 // After Open() is called, all options become immutable and cannot be changed.
 // The manager must be closed and recreated to modify configuration.
 func (mb *qwrBuilder) Open() (*Manager, error) {
+	// The builder is single-use. A second Open would overwrite the manager's
+	// actor/batcher/event bus while the first generation's goroutines keep
+	// running (a leak), and a retry after a failed Open would reuse
+	// half-closed connections. Reject any call after the first; create a fresh
+	// builder with New/NewSQL instead.
+	if mb.opened {
+		return nil, ErrBuilderConsumed
+	}
+	mb.opened = true
+
 	// Re-validate: the fluent setters may have changed option fields since New
 	// applied defaults, so normalise the final set before anything reads it.
 	mb.m.options.Validate()
@@ -434,13 +445,17 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 		return nil, errors.Join(mb.attachErrs...)
 	}
 
-	// Check for duplicate aliases
+	// Check for duplicate aliases. SQLite schema names are case-insensitive, so
+	// compare case-folded: Attach("Cache") and Attach("cache") collide and must
+	// be rejected here with ErrAttachDuplicateAlias, not later inside the
+	// connector with a raw driver error.
 	seen := make(map[string]bool, len(mb.attachments))
 	for _, att := range mb.attachments {
-		if seen[att.alias] {
+		key := strings.ToLower(att.alias)
+		if seen[key] {
 			return nil, fmt.Errorf("%w: %q", ErrAttachDuplicateAlias, att.alias)
 		}
-		seen[att.alias] = true
+		seen[key] = true
 	}
 
 	// Ensure internalCtx is never nil - required by batchCollector
