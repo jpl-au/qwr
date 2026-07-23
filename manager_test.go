@@ -2,6 +2,7 @@ package qwr
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -207,5 +208,46 @@ func TestCheckpointMode(t *testing.T) {
 		if string(tt.mode) != tt.want {
 			t.Errorf("checkpoint.Mode %q != %q", tt.mode, tt.want)
 		}
+	}
+}
+
+// TestFreshDatabaseUsesWriterPageSize verifies the writer profile's page_size
+// takes effect when a fresh database file is created. Regression test: the
+// reader pool used to open (and ping) first, and the modernc driver applies
+// DSN _pragma parameters in sorted order (journal_mode before page_size), so
+// a fresh file was always initialised at the 4096 default instead of
+// WriteBalanced's 8192.
+func TestFreshDatabaseUsesWriterPageSize(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fresh.db")
+	mgr, err := New(path).Open()
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	// First touch is a write, so the writer connection initialises the file.
+	setupTable(t, mgr)
+	if err := mgr.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	// Inspect the file with a plain connection carrying no DSN pragmas, on a
+	// single connection so the header read and the pragma query share it.
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatalf("raw open: %v", err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+
+	var n int
+	if err := db.QueryRow("SELECT COUNT(*) FROM users").Scan(&n); err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	var pageSize int
+	if err := db.QueryRow("PRAGMA page_size").Scan(&pageSize); err != nil {
+		t.Fatalf("page_size: %v", err)
+	}
+	if pageSize != 8192 {
+		t.Errorf("fresh database page_size = %d, want 8192 (WriteBalanced)", pageSize)
 	}
 }

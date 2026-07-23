@@ -431,3 +431,49 @@ func TestCustomPragmaInvalidNameSkipped(t *testing.T) {
 		t.Error("Apply should reject invalid pragma name")
 	}
 }
+
+// TestDSNPragmasDeterministicOrder verifies initialisation-sensitive pragmas
+// are emitted first: page_size, then auto_vacuum, then journal_mode.
+// Regression test: random map order could emit page_size after
+// journal_mode(WAL), where it is silently ignored on a fresh database.
+func TestDSNPragmasDeterministicOrder(t *testing.T) {
+	params := WriteBalanced().DSNPragmas()
+	if len(params) < 3 {
+		t.Fatalf("got %d params, want at least 3", len(params))
+	}
+	want := []string{
+		"_pragma=page_size(8192)",
+		"_pragma=auto_vacuum(NONE)",
+		"_pragma=journal_mode(WAL)",
+	}
+	for i, w := range want {
+		if params[i] != w {
+			t.Errorf("params[%d] = %q, want %q", i, params[i], w)
+		}
+	}
+}
+
+// TestInitStatements verifies the initialisation-sensitive pragmas come out
+// as statements in the order a fresh database file needs them: page_size and
+// auto_vacuum before the journal_mode switch that initialises the file.
+func TestInitStatements(t *testing.T) {
+	got := WriteBalanced().InitStatements()
+	want := []string{
+		"PRAGMA page_size = 8192",
+		"PRAGMA auto_vacuum = NONE",
+		"PRAGMA journal_mode = WAL",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d statements %v, want %d", len(got), got, len(want))
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("stmts[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+
+	// A profile with no initialisation-sensitive pragmas yields none.
+	if stmts := New().WithCacheSize(-1024).InitStatements(); len(stmts) != 0 {
+		t.Errorf("got %v, want no statements", stmts)
+	}
+}

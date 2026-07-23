@@ -12,10 +12,12 @@
 package profile
 
 import (
+	"cmp"
 	"database/sql"
 	"fmt"
 	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -107,17 +109,50 @@ func New() *Profile {
 	}
 }
 
+// orderedPragmaNames returns the profile's pragma names in a deterministic
+// apply order. Pragmas that must be in place before the database file is
+// initialised come first (page_size, then auto_vacuum: both are baked into the
+// file header at creation), followed by journal_mode (switching a fresh
+// database to WAL is what initialises the file), then everything else
+// alphabetically. Go map iteration order is random, and applying page_size
+// after journal_mode silently loses it, so every place that execs pragmas
+// (Apply, SchemaStatements, InitStatements) iterates in this order.
+func (p *Profile) orderedPragmaNames() []Pragma {
+	names := slices.Collect(maps.Keys(p.pragmas))
+	slices.SortFunc(names, func(a, b Pragma) int {
+		if c := cmp.Compare(pragmaRank(a), pragmaRank(b)); c != 0 {
+			return c
+		}
+		return cmp.Compare(a, b)
+	})
+	return names
+}
+
+// pragmaRank orders initialisation-sensitive pragmas ahead of the rest.
+func pragmaRank(name Pragma) int {
+	switch name {
+	case PragmaPageSize:
+		return 0
+	case PragmaAutoVacuum:
+		return 1
+	case PragmaJournalMode:
+		return 2
+	default:
+		return 3
+	}
+}
+
 // Apply configures a database connection with this profile.
 // Sets pool parameters and runs PRAGMAs via db.Exec. Note that PRAGMAs
 // applied this way only reach one connection in the pool. For reliable
 // per-connection PRAGMAs, prefer DSNPragmas with a custom connector.
 func (p *Profile) Apply(db *sql.DB) error {
 	p.ApplyPool(db)
-	for name, value := range p.pragmas {
+	for _, name := range p.orderedPragmaNames() {
 		if !validPragmaName.MatchString(string(name)) {
 			return fmt.Errorf("pragma name %q is not a valid identifier", name)
 		}
-		query := fmt.Sprintf("PRAGMA %s = %v", name, value)
+		query := fmt.Sprintf("PRAGMA %s = %v", name, p.pragmas[name])
 		if _, err := db.Exec(query); err != nil {
 			return err
 		}
@@ -139,16 +174,42 @@ func (p *Profile) ApplyPool(db *sql.DB) {
 // DSNPragmas returns the profile's PRAGMAs formatted for the modernc.org/sqlite
 // DSN query string. Each entry is a key=value pair like "_pragma=journal_mode(WAL)".
 // The driver applies these on every new connection, solving the per-connection
-// PRAGMA problem that Apply has with pooled connections.
+// PRAGMA problem that Apply has with pooled connections. Entries are emitted
+// in a deterministic order so DSNs are stable. Note that the driver applies
+// _pragma parameters in its own sorted order (journal_mode before page_size),
+// so a fresh database file cannot get its page_size or auto_vacuum from the
+// DSN alone; callers creating a database file must exec [Profile.InitStatements]
+// on it first.
 func (p *Profile) DSNPragmas() []string {
 	params := make([]string, 0, len(p.pragmas))
-	for name, value := range p.pragmas {
+	for _, name := range p.orderedPragmaNames() {
 		if !validPragmaName.MatchString(string(name)) {
 			continue
 		}
-		params = append(params, fmt.Sprintf("_pragma=%s(%v)", name, value))
+		params = append(params, fmt.Sprintf("_pragma=%s(%v)", name, p.pragmas[name]))
 	}
 	return params
+}
+
+// InitStatements returns the profile's initialisation-sensitive pragmas
+// (page_size, auto_vacuum, journal_mode, in that order) as PRAGMA statements.
+// A fresh database file takes its page_size and auto_vacuum from the values
+// pending when the file is first written, and switching a fresh database to
+// WAL is itself such a write, so these three must run in exactly this order
+// on the connection that creates the file. Drivers that reorder DSN pragmas
+// (modernc.org/sqlite sorts them, journal_mode before page_size) cannot
+// guarantee that, so callers exec these explicitly before pooled connections
+// touch a database file that does not exist yet. On an existing database the
+// statements are harmless: page_size and auto_vacuum no longer apply, and
+// journal_mode re-states the mode every pooled connection sets anyway.
+func (p *Profile) InitStatements() []string {
+	var stmts []string
+	for _, name := range []Pragma{PragmaPageSize, PragmaAutoVacuum, PragmaJournalMode} {
+		if value, ok := p.pragmas[name]; ok {
+			stmts = append(stmts, fmt.Sprintf("PRAGMA %s = %v", name, value))
+		}
+	}
+	return stmts
 }
 
 // SchemaStatements returns the profile's PRAGMAs as schema-qualified SQL
@@ -156,11 +217,11 @@ func (p *Profile) DSNPragmas() []string {
 // a cache_size pragma becomes "PRAGMA analytics.cache_size = -30720".
 func (p *Profile) SchemaStatements(schema string) []string {
 	stmts := make([]string, 0, len(p.pragmas))
-	for name, value := range p.pragmas {
+	for _, name := range p.orderedPragmaNames() {
 		if !validPragmaName.MatchString(string(name)) {
 			continue
 		}
-		stmts = append(stmts, fmt.Sprintf("PRAGMA %s.%s = %v", schema, name, value))
+		stmts = append(stmts, fmt.Sprintf("PRAGMA %s.%s = %v", schema, name, p.pragmas[name]))
 	}
 	return stmts
 }

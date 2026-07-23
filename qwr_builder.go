@@ -468,6 +468,43 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 		}
 	}
 
+	// Open the writer database before the reader: when the target file does
+	// not yet exist, the first connection initialises it, and the on-disk
+	// parameters (page_size, auto_vacuum) must come from the writer profile,
+	// not the reader's.
+	if mb.m.options.EnableWriter {
+		if mb.m.writerProfile == nil {
+			mb.m.writerProfile = profile.WriteBalanced()
+		}
+
+		// Open database if not already provided by user
+		if mb.m.writer == nil {
+			// A fresh database file must take its on-disk parameters from
+			// the writer profile; the DSN alone cannot guarantee that.
+			if err := initialiseDatabase(mb.path, mb.m.writerProfile); err != nil {
+				cleanup()
+				return nil, fmt.Errorf("failed to initialise database: %w", err)
+			}
+			var err error
+			mb.m.writer, mb.m.writerConnector, err = openWithConnector(mb.path, mb.m.writerProfile, mb.attachments)
+			if err != nil {
+				cleanup()
+				return nil, err
+			}
+		} else {
+			// Apply profile to user-provided database
+			if err := mb.m.writerProfile.Apply(mb.m.writer); err != nil {
+				cleanup()
+				return nil, fmt.Errorf("failed to apply writer profile: %w", err)
+			}
+		}
+
+		// SQLite only supports one concurrent writer per database file.
+		// The write serialiser depends on this - enforce it regardless
+		// of what the profile requests.
+		mb.m.writer.SetMaxOpenConns(1)
+	}
+
 	// Initialise reader if enabled
 	if mb.m.options.EnableReader {
 		if mb.m.readerProfile == nil {
@@ -476,6 +513,14 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 
 		// Open database if not already provided by user
 		if mb.m.reader == nil {
+			// With no writer, the reader profile owns a fresh database
+			// file's on-disk parameters.
+			if !mb.m.options.EnableWriter {
+				if err := initialiseDatabase(mb.path, mb.m.readerProfile); err != nil {
+					cleanup()
+					return nil, fmt.Errorf("failed to initialise database: %w", err)
+				}
+			}
 			var err error
 			mb.m.reader, mb.m.readerConnector, err = openWithConnector(mb.path, mb.m.readerProfile, mb.attachments)
 			if err != nil {
@@ -499,33 +544,10 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 		}
 	}
 
-	// Initialise writer if enabled
+	// Initialise the writer's components if enabled (the database itself was
+	// opened above, before the reader)
 	if mb.m.options.EnableWriter {
 		var err error
-
-		if mb.m.writerProfile == nil {
-			mb.m.writerProfile = profile.WriteBalanced()
-		}
-
-		// Open database if not already provided by user
-		if mb.m.writer == nil {
-			mb.m.writer, mb.m.writerConnector, err = openWithConnector(mb.path, mb.m.writerProfile, mb.attachments)
-			if err != nil {
-				cleanup()
-				return nil, err
-			}
-		} else {
-			// Apply profile to user-provided database
-			if err := mb.m.writerProfile.Apply(mb.m.writer); err != nil {
-				cleanup()
-				return nil, fmt.Errorf("failed to apply writer profile: %w", err)
-			}
-		}
-
-		// SQLite only supports one concurrent writer per database file.
-		// The write serialiser depends on this - enforce it regardless
-		// of what the profile requests.
-		mb.m.writer.SetMaxOpenConns(1)
 
 		// Initialise writer statement cache
 		mb.m.writeStmtCache, err = newStmtCache(mb.m.events, mb.m.options)
@@ -619,6 +641,60 @@ func openWithConnector(path string, p *profile.Profile, attachments []attachment
 	return db, connector, nil
 }
 
+// fileURI converts a database path into modernc.org/sqlite file: URI form,
+// leaving existing file: DSNs untouched. Relative paths must be resolved to
+// absolute before building the URI, otherwise url.URL produces an invalid
+// authority component.
+func fileURI(path string) string {
+	if strings.HasPrefix(path, "file:") {
+		return path
+	}
+	if path == ":memory:" {
+		return "file::memory:"
+	}
+	p := path
+	if !filepath.IsAbs(p) {
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+	}
+	u := &url.URL{Scheme: "file", Path: fileURIPath(p)}
+	return u.String()
+}
+
+// initialiseDatabase applies the profile's initialisation-sensitive pragmas
+// (page_size, auto_vacuum, journal_mode, in order) on a short-lived plain
+// connection before the pools open. A WAL profile's journal_mode pragma
+// initialises a fresh database file the moment it runs, and the modernc
+// driver applies DSN _pragma parameters in sorted order (journal_mode before
+// page_size), so without this step a fresh file is always created with the
+// default 4096 page size no matter how the DSN is arranged. On an existing
+// database the statements are harmless. Memory databases are skipped: they
+// are per-connection and have no file to initialise.
+func initialiseDatabase(path string, p *profile.Profile) error {
+	if path == ":memory:" || strings.Contains(path, "mode=memory") {
+		return nil
+	}
+	stmts := p.InitStatements()
+	if len(stmts) == 0 {
+		return nil
+	}
+
+	db, err := sql.Open("sqlite", fileURI(path))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+
+	for _, stmt := range stmts {
+		if _, err := db.Exec(stmt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // buildDSN constructs a modernc.org/sqlite DSN with _pragma parameters
 // from the profile. This ensures PRAGMAs are applied on every new connection.
 func buildDSN(path string, p *profile.Profile) string {
@@ -631,26 +707,8 @@ func buildDSN(path string, p *profile.Profile) string {
 		return path
 	}
 
-	// Use file: URI format for the DSN. Relative paths must be
-	// resolved to absolute before building the URI, otherwise
-	// url.URL produces an invalid authority component.
 	var b strings.Builder
-	if !strings.HasPrefix(path, "file:") {
-		if path == ":memory:" {
-			b.WriteString("file::memory:")
-		} else {
-			p := path
-			if !filepath.IsAbs(p) {
-				if abs, err := filepath.Abs(p); err == nil {
-					p = abs
-				}
-			}
-			u := &url.URL{Scheme: "file", Path: fileURIPath(p)}
-			b.WriteString(u.String())
-		}
-	} else {
-		b.WriteString(path)
-	}
+	b.WriteString(fileURI(path))
 
 	// Use & if the DSN built so far already has a query string, ? otherwise.
 	// This checks the built string, not the original path: a plain path's "?"
