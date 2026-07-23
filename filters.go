@@ -128,15 +128,16 @@ func BackupEvents() EventFilter {
 }
 
 // LifecycleEvents returns a filter matching manager and worker lifecycle events:
-// EventManagerOpened, the EventShutdown* family, EventWorkerStarted, and
-// EventWorkerStopped.
+// EventManagerOpened, the EventShutdown* family, EventWorkerStarted,
+// EventWorkerStopped, and EventUncancellableWork.
 func LifecycleEvents() EventFilter {
 	return func(t EventType) bool {
 		switch t {
 		case EventManagerOpened,
 			EventShutdownStarted, EventShutdownDraining, EventShutdownItemsRouted,
 			EventShutdownComplete, EventShutdownAborted,
-			EventWorkerStarted, EventWorkerStopped:
+			EventWorkerStarted, EventWorkerStopped,
+			EventUncancellableWork:
 			return true
 		}
 		return false

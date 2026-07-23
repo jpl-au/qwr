@@ -96,8 +96,10 @@ func (j bareQuery) run(e execEnv) jobResult {
 			res.duration = time.Since(start)
 			return jobResult{id: j.Query.id, err: err, value: res, sql: j.SQL, attempt: j.retries}
 		}
+		// Deferred so a driver panic (recovered by runJob) cannot skip the
+		// release and pin the cached statement forever.
+		defer lease.Release()
 		res.SQLResult, res.err = lease.Stmt().Exec(j.Args...)
-		lease.Release()
 	} else {
 		res.SQLResult, res.err = e.db.Exec(j.SQL, j.Args...)
 	}
@@ -143,8 +145,10 @@ func (j ctxQuery) run(e execEnv) jobResult {
 			res.duration = time.Since(start)
 			return jobResult{id: j.Query.id, err: err, value: res, sql: j.SQL, attempt: j.retries}
 		}
+		// Deferred so a driver panic (recovered by runJob) cannot skip the
+		// release and pin the cached statement forever.
+		defer lease.Release()
 		res.SQLResult, res.err = lease.Stmt().ExecContext(ctx, j.Args...)
-		lease.Release()
 	} else {
 		res.SQLResult, res.err = e.db.ExecContext(ctx, j.SQL, j.Args...)
 	}

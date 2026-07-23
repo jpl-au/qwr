@@ -195,7 +195,7 @@ result, err := manager.Query("INSERT INTO users (name) VALUES (?)", "Alice").
 
 ### Context Support (Optional)
 
-Contexts can be used for timeouts and cancellation but are not required. The library functions normally without any context usage. This is a deliberate two-path design: a job without a context can never be cancelled or time-bounded and always runs to completion once accepted, while a job with a context opts into cancellation and `JobTimeout`. A scheduled retry of a context job keeps its timeout but detaches from the submitting request's context (which is often gone by the time the backoff fires):
+Contexts can be used for timeouts and cancellation but are not required. The library functions normally without any context usage. This is a deliberate two-path design: a job without a context can never be cancelled or time-bounded and always runs to completion once accepted, while a job with a context opts into cancellation and `JobTimeout`. A scheduled retry of a context job keeps its timeout but detaches from the submitting request's context (which is often gone by the time the backoff fires). Cancelling a manager-level context emits `EventUncancellableWork` (once) if work is still queued or executing at that moment, since that work continues rather than stopping:
 
 ```go
 ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -373,7 +373,7 @@ Available filter constructors:
 | `QueueEvents()` | `QueueDepthWarn`, `QueueDepthCritical`, `QueueFull`, `QueueDrained` |
 | `BatchEvents()` | `BatchQueryAdded`, `BatchFlushed`, `BatchInlineOptimised`, `BatchInlineFallback`, `BatchSubmitted`, `BatchSubmitFailed`, `BatchDiscarded` |
 | `BackupEvents()` | `BackupStarted`, `BackupCompleted`, `BackupFailed`, `BackupFallback` |
-| `LifecycleEvents()` | `ManagerOpened`, `ShutdownStarted`, `ShutdownDraining`, `ShutdownItemsRouted`, `ShutdownComplete`, `ShutdownAborted`, `WorkerStarted`, `WorkerStopped` |
+| `LifecycleEvents()` | `ManagerOpened`, `ShutdownStarted`, `ShutdownDraining`, `ShutdownItemsRouted`, `ShutdownComplete`, `ShutdownAborted`, `WorkerStarted`, `WorkerStopped`, `UncancellableWork` |
 
 ## Configuration Options
 
@@ -584,7 +584,7 @@ The warn and critical thresholds default to 75% and 95% of `WorkerQueueDepth`; s
 *   **Synchronous Dispatch:** Event handlers are executed synchronously on the caller's goroutine (e.g., the write worker loop). **Never** perform blocking I/O or slow operations directly in a handler; always offload them to a separate goroutine if they might block.
 *   **Re-entrancy:** It is safe to call `Subscribe` or `Unsubscribe` from within an event handler (the subscriber list is snapshot-copied before dispatch). However, this is not recommended as it makes event flow harder to reason about.
 *   **Panic Isolation:** Panics in event handlers are recovered automatically and will not crash the caller. However, handlers should still handle their own errors gracefully to avoid silent failures.
-*   **Lifecycle Guarantees:** `EventShutdownComplete` (or `EventShutdownAborted` on the `Abort()` path) is the last event emitted and is guaranteed to be delivered before `Close()` returns. After `Close()`, no further events are dispatched.
+*   **Lifecycle Guarantees:** `EventShutdownComplete` (or `EventShutdownAborted` on the `Abort()` path) is the last engine-emitted event and is delivered before `Close()` returns. An operation racing `Close()` on its own goroutine (a direct `Write()`, a read, a submission) may emit its completion event concurrently with the shutdown sequence, so a subscriber can observe such an event after `EventShutdownComplete`. Once `Close()` has returned and those in-flight calls have completed, no further events are dispatched.
 
 ### Wait for Queue to Drain
 ```go

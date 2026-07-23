@@ -663,6 +663,26 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 		// context never governs its lifecycle (refactor §2.3).
 		mb.m.actor.Start()
 
+		// A cancelled manager-level context does not stop accepted work (see
+		// Two Execution Paths in the package docs): bare jobs have no
+		// cancellation lever at all. Rather than ignoring the cancellation
+		// silently, surface the moment once: how much work remains that will
+		// keep running or cancel itself. Subscription-gated like every event,
+		// so it costs nothing unless someone listens.
+		if mb.m.ctx != nil {
+			manager := mb.m
+			go func() {
+				select {
+				case <-manager.ctx.Done():
+					depth := len(manager.actor.queue) + int(manager.actor.inFlight.Load())
+					if depth > 0 && !manager.closed.Load() {
+						manager.events.Emit(Event{Type: EventUncancellableWork, Depth: depth, Err: manager.ctx.Err()})
+					}
+				case <-manager.actor.quit:
+				}
+			}()
+		}
+
 		// The retry scheduler only exists when auto-retry is enabled; the
 		// router always runs to drain the actor's failure channel and route
 		// captures to the backlog / dead-letter queue (refactor §2.12).

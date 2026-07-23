@@ -475,6 +475,16 @@ func (m *Manager) doClose(drainCtx context.Context, abort bool) error {
 		m.routerWg.Wait()
 	}
 
+	// Dead-letter anything still in the batcher's buffer. A query accepted in
+	// the instant before the closed flag was set can land after the final
+	// flush took the buffer; nothing would ever flush it again, so capture it
+	// here while the failure queues are still open to persist it.
+	if m.batcher != nil {
+		for _, q := range m.batcher.Discard() {
+			m.deadLetter(queryJobError(q, ErrManagerClosed, 0))
+		}
+	}
+
 	// Stop the scheduler last among the write components: it routes any pending
 	// heap entries to the DLQ (§2.3).
 	if m.scheduler != nil {
@@ -990,8 +1000,19 @@ func (m *Manager) ResetReaderPool() error {
 		return errors.Join(fmt.Errorf("failed to create reader statement cache: %w", err), newReader.Close())
 	}
 
-	// Swap under the lock so concurrent reads observe a consistent pair.
+	// Swap under the lock so concurrent reads observe a consistent pair. The
+	// closed flag is re-checked under the same lock: Close fetches the pair it
+	// will tear down under readerMu too, so without this check a reset racing
+	// Close could install a fresh pool after Close had already fetched (and
+	// would only ever close) the old one, leaking the new pool for the process
+	// lifetime. That interleaving cannot be produced deterministically in a
+	// test, so this ordering argument is the proof.
 	m.readerMu.Lock()
+	if m.closed.Load() {
+		m.readerMu.Unlock()
+		newCache.Close()
+		return errors.Join(ErrManagerClosed, newReader.Close())
+	}
 	oldReader := m.reader
 	oldCache := m.readStmtCache
 	m.reader = newReader

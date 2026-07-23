@@ -143,12 +143,14 @@ func (qb *QueryBuilder) Write() (*QueryResult, error) {
 		if cacheErr != nil {
 			result.err = cacheErr
 		} else {
+			// Deferred so a driver panic cannot skip the release and pin the
+			// cached statement forever.
+			defer lease.Release()
 			if ctx != nil {
 				result.SQLResult, result.err = lease.Stmt().ExecContext(ctx, qb.query.Args...)
 			} else {
 				result.SQLResult, result.err = lease.Stmt().Exec(qb.query.Args...)
 			}
-			lease.Release()
 		}
 	} else {
 		if ctx != nil {
@@ -409,12 +411,14 @@ func (qb *QueryBuilder) Read() (*sql.Rows, error) {
 
 		// Releasing after the query call is safe: open rows keep the driver
 		// statement alive even if the cache evicts and closes the lease.
+		// Deferred so a driver panic cannot skip the release and pin the
+		// cached statement forever.
+		defer lease.Release()
 		if ctx != nil {
 			rows, err = lease.Stmt().QueryContext(ctx, qb.query.Args...)
 		} else {
 			rows, err = lease.Stmt().Query(qb.query.Args...)
 		}
-		lease.Release()
 	} else {
 		if ctx != nil {
 			rows, err = reader.QueryContext(ctx, qb.query.SQL, qb.query.Args...)
@@ -518,13 +522,14 @@ func (qb *QueryBuilder) ReadRow() (*sql.Row, error) {
 		}
 
 		// QueryRow executes eagerly, so releasing straight after is safe: the
-		// pending row keeps the driver statement alive until Scan.
+		// pending row keeps the driver statement alive until Scan. Deferred so
+		// a driver panic cannot skip the release and pin the cached statement.
+		defer lease.Release()
 		if ctx != nil {
 			row = lease.Stmt().QueryRowContext(ctx, qb.query.Args...)
 		} else {
 			row = lease.Stmt().QueryRow(qb.query.Args...)
 		}
-		lease.Release()
 	} else {
 		if ctx != nil {
 			row = reader.QueryRowContext(ctx, qb.query.SQL, qb.query.Args...)

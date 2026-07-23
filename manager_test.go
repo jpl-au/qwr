@@ -319,3 +319,62 @@ func TestBareStatementRunsToCompletion(t *testing.T) {
 		t.Error("bare job landed in the failure queues despite succeeding")
 	}
 }
+
+// TestManagerContextCancelSignalsUncancellableWork verifies the cancellation
+// signal for the two-path design: cancelling a manager-level context while
+// work is still queued or executing emits EventUncancellableWork once with the
+// remaining depth, because that work continues rather than stopping (ctx-tier
+// jobs cancel themselves; bare work, like the op occupying the worker here,
+// has no cancellation lever at all). Companion case: cancelling an idle
+// manager emits nothing.
+func TestManagerContextCancelSignalsUncancellableWork(t *testing.T) {
+	t.Run("work queued", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		mgr, err := New(testDSN(t)).WithContext(ctx).Open()
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		t.Cleanup(func() { mgr.Close() })
+		getEvents := collectEvents(mgr)
+		setupTable(t, mgr)
+
+		release := occupyActor(t, mgr)
+		releaseOnce := sync.OnceFunc(func() { close(release) })
+		t.Cleanup(releaseOnce)
+		if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (1, 'queued')").Async(); err != nil {
+			t.Fatalf("Async: %v", err)
+		}
+
+		cancel()
+		if !eventually(func() bool {
+			for _, e := range getEvents() {
+				if e.Type == EventUncancellableWork {
+					return e.Depth >= 1
+				}
+			}
+			return false
+		}) {
+			t.Fatal("cancelling the manager context with work queued did not emit EventUncancellableWork")
+		}
+		releaseOnce()
+	})
+
+	t.Run("idle", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		mgr, err := New(testDSN(t)).WithContext(ctx).Open()
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		defer mgr.Close()
+		getEvents := collectEvents(mgr)
+
+		cancel()
+		time.Sleep(50 * time.Millisecond) // give the watcher a chance to (wrongly) fire
+		for _, e := range getEvents() {
+			if e.Type == EventUncancellableWork {
+				t.Fatal("EventUncancellableWork emitted with no work queued or executing")
+			}
+		}
+	})
+}
