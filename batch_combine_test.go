@@ -3,6 +3,7 @@ package qwr
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // testBatchCollector creates a minimal batchCollector for combineInsertGroup tests.
@@ -359,4 +360,48 @@ func TestChunkByParamBudget(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestInlineCombineRejectsCommentedValues: findWord skips quoted literals but
+// not SQL comments, so a VALUES keyword inside a comment is mistaken for a
+// real VALUES clause and an INSERT ... SELECT is combined. The combiner's own
+// doc says such statements are "never" combined.
+func TestInlineCombineRejectsCommentedValues(t *testing.T) {
+	stmts := []string{
+		"INSERT INTO archive /* legacy VALUES (1) */ SELECT id, name FROM users",
+		"INSERT INTO archive -- VALUES (1)\nSELECT id, name FROM users",
+	}
+	for _, s := range stmts {
+		if _, _, ok := (&batchCollector{}).combineInsertGroup([]Query{{SQL: s}, {SQL: s}}); ok {
+			t.Errorf("combineInsertGroup combined an INSERT ... SELECT because VALUES appears inside a comment:\n%s", s)
+		}
+	}
+}
+
+// TestInlineCombineCommentedValuesEndToEnd: the observable consequence of the
+// comment-parsing gap. Two batched INSERT ... SELECT statements must each run
+// (best-effort batching executes every member); combining them silently loses
+// one write.
+func TestInlineCombineCommentedValuesEndToEnd(t *testing.T) {
+	mgr := newTestMgr(t, Options{BatchSize: 2, BatchTimeout: 50 * time.Millisecond})
+	defer mgr.Close()
+	setupTable(t, mgr)
+	if _, err := mgr.Query("CREATE TABLE archive (id INTEGER, name TEXT)").Exec(); err != nil {
+		t.Fatalf("create archive: %v", err)
+	}
+	if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (1, 'a')").Exec(); err != nil {
+		t.Fatalf("seed users: %v", err)
+	}
+
+	stmt := "INSERT INTO archive /* legacy VALUES (1) */ SELECT id, name FROM users"
+	for i := range 2 {
+		if _, err := mgr.Query(stmt).Batch(); err != nil {
+			t.Fatalf("Batch %d: %v", i, err)
+		}
+	}
+
+	if !eventually(func() bool { return readCount(t, mgr, "SELECT COUNT(*) FROM archive") == 2 }) {
+		t.Fatalf("expected 2 archive rows, got %d: the two INSERT ... SELECT statements were combined and a write was silently lost",
+			readCount(t, mgr, "SELECT COUNT(*) FROM archive"))
+	}
 }

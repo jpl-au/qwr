@@ -1,6 +1,9 @@
 package qwr
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -107,5 +110,83 @@ func TestFluentOptionsAllSetters(t *testing.T) {
 	}
 	if mgr.WriterProfile() != wp {
 		t.Error("Writer() did not store the supplied profile")
+	}
+}
+
+// TestOpenSupportsFileURIWithMissingDirectory: fileURI passes file: DSNs
+// through untouched, so they are first-class inputs, but Open's directory
+// creation treats the URI as a plain path: it creates a junk directory named
+// after the scheme and never creates the real parent directory.
+func TestOpenSupportsFileURIWithMissingDirectory(t *testing.T) {
+	t.Chdir(t.TempDir()) // sandbox any stray directory the path handling creates
+
+	dir := t.TempDir()
+	path := "file:" + filepath.Join(dir, "sub", "app.db")
+	mgr, err := New(path).Open()
+
+	if _, statErr := os.Stat("file:"); statErr == nil {
+		t.Error("Open created a junk directory named after the URI scheme in the working directory")
+	}
+	if err != nil {
+		t.Fatalf("Open failed for a file: URI whose parent directory does not exist yet: %v", err)
+	}
+	defer mgr.Close()
+
+	if _, err := mgr.Query("CREATE TABLE t (id INTEGER)").Exec(); err != nil {
+		t.Fatalf("write on file: URI manager: %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, "sub", "app.db")); statErr != nil {
+		t.Errorf("database file not created at the URI's real path: %v", statErr)
+	}
+}
+
+// TestMemoryURIFormsRejected: bare :memory: is rejected because every pooled
+// connection would get its own private database, but the equivalent URI forms
+// sail past the guard and produce exactly that failure mode (reads never see
+// writes, data vanishes on connection recycle).
+func TestMemoryURIFormsRejected(t *testing.T) {
+	for _, path := range []string{"file::memory:", "file:audit_mem?mode=memory"} {
+		mgr, err := New(path).Open()
+		if err == nil {
+			mgr.Close()
+		}
+		if !errors.Is(err, ErrMemoryPath) {
+			t.Errorf("New(%q).Open() err = %v; want ErrMemoryPath (without cache=shared every pooled connection gets its own private in-memory database)", path, err)
+		}
+	}
+}
+
+// TestPragmaFreeProfilePathWithQueryMetachar: buildDSN returns the raw path
+// when a profile contributes no DSN pragmas, while initialiseDatabase always
+// percent-encodes via fileURI. A path containing '?' then splits into a
+// different filename plus bogus DSN parameters, so the two sides operate on
+// different files.
+func TestPragmaFreeProfilePathWithQueryMetachar(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "my?db.sqlite")
+
+	mgr, err := New(path).Reader(profile.New().WithMaxOpenConns(2)).Open()
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer mgr.Close()
+	setupTable(t, mgr)
+	if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (1, 'a')").Exec(); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+
+	row, err := mgr.Query("SELECT COUNT(*) FROM users").ReadRow()
+	if err != nil {
+		t.Fatalf("read on path %q failed: %v (the pragma-free reader profile's raw DSN split at '?' and opened a different file)", path, err)
+	}
+	var got int
+	if err := row.Scan(&got); err != nil {
+		t.Fatalf("reader cannot see the writer's table for path %q: %v (the pragma-free reader profile's raw DSN split at '?' and opened a different file)", path, err)
+	}
+	if got != 1 {
+		t.Errorf("reader sees %d rows where the writer wrote 1: reader and writer opened different files for path %q", got, path)
+	}
+	if _, statErr := os.Stat(filepath.Join(dir, "my")); statErr == nil {
+		t.Errorf("stray database file %q created: the raw path was split at '?' as a DSN", filepath.Join(dir, "my"))
 	}
 }

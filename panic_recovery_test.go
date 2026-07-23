@@ -97,3 +97,28 @@ func TestWorkerSurvivesPanic(t *testing.T) {
 		t.Fatalf("worker did not survive the panic; follow-up job failed: %v", err)
 	}
 }
+
+// TestPanickedBatchRoutesMembersToFailureQueues: a panic recovered by runJob
+// produces a completion whose value is nil, and route's batchOp case silently
+// returns when the *batchResult assertion fails. AGENTS.md's backstop says
+// async failures are always captured; the members must be findable under the
+// job IDs the caller was given, as the shutdown abandonment path already
+// guarantees.
+func TestPanickedBatchRoutesMembersToFailureQueues(t *testing.T) {
+	mgr := newTestMgr(t, Options{})
+	defer mgr.Close()
+
+	q1 := Query{id: nextJobID(), SQL: "INSERT INTO users (id) VALUES (1)", async: true}
+	q2 := Query{id: nextJobID(), SQL: "INSERT INTO users (id) VALUES (2)", async: true}
+	injectCompletion(mgr,
+		bareBatch{batch: batchJob{Queries: []Query{q1, q2}, id: nextJobID()}},
+		jobResult{err: ErrJobPanicked}, DispatchAsync)
+
+	if !eventually(func() bool {
+		_, f1 := mgr.ErrorByID(q1.id)
+		_, f2 := mgr.ErrorByID(q2.id)
+		return f1 && f2
+	}) {
+		t.Fatal("panicked batch left no member statements in the failure queues; the writes vanished without a trace")
+	}
+}

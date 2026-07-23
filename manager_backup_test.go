@@ -4,14 +4,17 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jpl-au/qwr/backup"
 )
@@ -389,5 +392,94 @@ func TestBackupDefaultFallback(t *testing.T) {
 	}
 	if info, err := os.Stat(dest); err != nil || info.Size() == 0 {
 		t.Errorf("fallback backup produced no output (err=%v)", err)
+	}
+}
+
+// TestQueuedBackupPreservesExistingDestination: validateDest runs at submit
+// time but a queued backup executes later, and the failure cleanup trusts that
+// stale check ("anything in the file after a failure was written by this
+// backup"). Two queued backups to the same destination both validate while it
+// is empty; the second one's failure then truncates the completed backup the
+// first one wrote.
+func TestQueuedBackupPreservesExistingDestination(t *testing.T) {
+	mgr := newTestMgr(t, Options{})
+	// Registered before the occupier's release cleanup so LIFO ordering frees
+	// the actor first and Close does not stall on its drain deadline.
+	t.Cleanup(func() { mgr.Close() })
+	setupTable(t, mgr)
+	if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (1, 'a')").Exec(); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	dest := filepath.Join(t.TempDir(), "backup.db")
+	release := occupyActor(t, mgr)
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseOnce)
+
+	if _, err := mgr.Backup(dest, backup.Vacuum).Async(); err != nil {
+		t.Fatalf("first backup: %v", err)
+	}
+	if _, err := mgr.Backup(dest, backup.Vacuum).Async(); err != nil {
+		t.Fatalf("second backup: %v", err)
+	}
+	releaseOnce()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := mgr.WaitForIdle(ctx); err != nil {
+		t.Fatalf("WaitForIdle: %v", err)
+	}
+
+	info, err := os.Stat(dest)
+	if err != nil {
+		t.Fatalf("backup destination missing after a successful backup: %v", err)
+	}
+	if info.Size() == 0 {
+		t.Fatal("a later failed backup truncated the completed backup at the same destination to zero bytes")
+	}
+}
+
+// TestBackupVacuumWriteRequiresWriter: Write's doc says "for backup.Vacuum it
+// uses the writer pool, which VACUUM INTO requires", but with the writer
+// disabled it silently substitutes the reader pool instead of returning
+// ErrWriterDisabled.
+func TestBackupVacuumWriteRequiresWriter(t *testing.T) {
+	path := testDSN(t)
+	seed, err := New(path).Open()
+	if err != nil {
+		t.Fatalf("seed open: %v", err)
+	}
+	setupTable(t, seed)
+	if _, err := seed.Query("INSERT INTO users (id, name) VALUES (1, 'a')").Exec(); err != nil {
+		t.Fatalf("seed insert: %v", err)
+	}
+	if err := seed.Close(); err != nil {
+		t.Fatalf("seed close: %v", err)
+	}
+
+	mgr, err := New(path, Options{EnableReader: true}).Open()
+	if err != nil {
+		t.Fatalf("reader-only open: %v", err)
+	}
+	defer mgr.Close()
+
+	dest := filepath.Join(t.TempDir(), "backup.db")
+	if err := mgr.Backup(dest, backup.Vacuum).Write(); !errors.Is(err, ErrWriterDisabled) {
+		t.Errorf("Backup(backup.Vacuum).Write() on a reader-only manager = %v; want ErrWriterDisabled per the doc", err)
+	}
+}
+
+// TestBackupAfterCloseReturnsErrManagerClosed: backup verbs skip the closed
+// check that maintenance operations perform, so a backup on a closed manager
+// surfaces a raw driver error instead of ErrManagerClosed.
+func TestBackupAfterCloseReturnsErrManagerClosed(t *testing.T) {
+	mgr := newTestMgr(t, Options{})
+	if err := mgr.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	err := mgr.Backup(filepath.Join(t.TempDir(), "b.db"), backup.Vacuum).Write()
+	if !errors.Is(err, ErrManagerClosed) {
+		t.Errorf("Backup(...).Write() on a closed manager = %v; want ErrManagerClosed", err)
 	}
 }

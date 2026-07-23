@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jpl-au/qwr/checkpoint"
 )
 
 // occupyActor submits a blocking operation that holds the actor until release
@@ -465,5 +467,49 @@ func TestCloseDeadlineExpiryRoutesToDLQ(t *testing.T) {
 	}
 	if got := mgr.errorQueue.Count(); got != n {
 		t.Errorf("dead-letter count = %d, want %d after CloseDeadline expiry", got, n)
+	}
+}
+
+// TestCloseCheckpointHonoursCloseDeadline: Close is documented as
+// drain-with-deadline ("jobs still queued when it expires route to the
+// dead-letter queue", AGENTS.md), but a configured close-time checkpoint is
+// submitted through the actor with a nil context and waited on unbounded,
+// behind every queued write, before the drain deadline is ever consulted.
+func TestCloseCheckpointHonoursCloseDeadline(t *testing.T) {
+	mgr, err := New(testDSN(t), Options{CloseDeadline: 300 * time.Millisecond}).
+		Checkpoint(checkpoint.Truncate).
+		Open()
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	getEvents := collectEvents(mgr)
+	setupTable(t, mgr)
+
+	release := occupyActor(t, mgr)
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseOnce)
+
+	const queued = 3
+	for i := range queued {
+		if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", i+100, "x").Async(); err != nil {
+			t.Fatalf("Async %d: %v", i, err)
+		}
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- mgr.Close() }()
+
+	// 300ms deadline plus generous scheduling slack.
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Error("Close blocked far past CloseDeadline: the close-time checkpoint waits unbounded behind the queue before the drain deadline is consulted")
+		releaseOnce()
+		<-done
+	}
+	releaseOnce()
+
+	if rc := routedCount(getEvents()); rc < queued {
+		t.Errorf("expected the %d jobs still queued at the deadline to route to the dead-letter queue, got RoutedCount=%d", queued, rc)
 	}
 }

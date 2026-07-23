@@ -35,3 +35,15 @@ func TestMaintenanceMainDatabase(t *testing.T) {
 		t.Errorf("Vacuum on main database: %v", err)
 	}
 }
+
+// TestCheckpointNoneStillValidatesSchema: every other maintenance path routes
+// an invalid schema name to buildErr, but the checkpoint.None short-circuit
+// returns before validation, so a typo'd schema silently reports success.
+func TestCheckpointNoneStillValidatesSchema(t *testing.T) {
+	mgr := newTestMgr(t, Options{})
+	defer mgr.Close()
+
+	if err := mgr.Checkpoint(checkpoint.None, "not a valid schema!").Exec(); err == nil {
+		t.Error("Checkpoint(checkpoint.None) accepted an invalid schema name; every other maintenance path rejects it")
+	}
+}

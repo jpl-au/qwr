@@ -3,6 +3,7 @@ package qwr
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -252,5 +253,44 @@ func TestBatchAfterCloseRejected(t *testing.T) {
 	id, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "x").Batch()
 	if !errors.Is(err, ErrWorkerNotRunning) {
 		t.Errorf("Batch after Close = (%s, %v), want ErrWorkerNotRunning", id, err)
+	}
+}
+
+// TestDroppedBatchKeepsCallerJobIDs: when a batch flush cannot submit (queue
+// saturated), the members are dead-lettered, but a combined inline group is
+// recorded only under the combiner's synthetic job ID, which no caller holds.
+// The shutdown abandonment path already expands the group so callers can look
+// up the IDs they were given; the submit-failure path must do the same.
+func TestDroppedBatchKeepsCallerJobIDs(t *testing.T) {
+	// A large BatchSize keeps the flush off the Batch() call path (a
+	// size-triggered flush returns its submit error to that caller); the timer
+	// flush is the fire-and-forget path that must dead-letter what it drops.
+	mgr := newTestMgr(t, Options{WorkerQueueDepth: 1, QueueSubmitTimeout: 50 * time.Millisecond, BatchSize: 10, BatchTimeout: 50 * time.Millisecond})
+	t.Cleanup(func() { mgr.Close() })
+	setupTable(t, mgr)
+
+	release := occupyActor(t, mgr)
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseOnce)
+	// Fill the single queue slot so the flush's submit times out.
+	if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (100, 'x')").Async(); err != nil {
+		t.Fatalf("Async: %v", err)
+	}
+
+	id1, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", 1, "a").Batch()
+	if err != nil {
+		t.Fatalf("Batch 1: %v", err)
+	}
+	id2, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", 2, "b").Batch()
+	if err != nil {
+		t.Fatalf("Batch 2: %v", err)
+	}
+
+	if !eventually(func() bool {
+		_, f1 := mgr.ErrorByID(id1)
+		_, f2 := mgr.ErrorByID(id2)
+		return f1 && f2
+	}) {
+		t.Fatal("dropped batch members are not findable under their Batch() job IDs; they were dead-lettered only under the synthetic combined ID")
 	}
 }

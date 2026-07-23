@@ -3,6 +3,7 @@ package qwr
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -311,5 +312,217 @@ func TestRetryExhaustionToDLQ(t *testing.T) {
 	}
 	if exhausted.Load() == 0 {
 		t.Error("EventRetryExhausted not emitted")
+	}
+}
+
+// TestEvictedRetryIsNotSilentlyLost: the README promises that with AutoRetry
+// every retriable failure schedules its own resubmission and that exhausted
+// failures move to the dead-letter queue. Backlog eviction (overflow) must not
+// silently cancel a scheduled retry: the scheduler treats a missing backlog
+// entry as "claimed by a manual retry" and skips it, so an evicted failure
+// currently vanishes from every queue with no event.
+func TestEvictedRetryIsNotSilentlyLost(t *testing.T) {
+	mgr, err := New(testDSN(t)).
+		RetryQueue(RetryQueueConfig{MaxSize: 2, AutoRetry: true, MaxRetries: 3, BaseDelay: 200 * time.Millisecond}).
+		Open()
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer mgr.Close()
+
+	// Three retriable failures inside one backoff window; MaxSize 2 evicts the
+	// oldest (job-a) while its resubmission is still on the retry heap.
+	injectFailure(mgr, "job-a", DispatchAsync, codedError{code: 5, msg: "database is locked"})
+	if !eventually(func() bool { _, found := mgr.RetryByID("job-a"); return found }) {
+		t.Fatal("first failure was not captured in the retry backlog")
+	}
+	injectFailure(mgr, "job-b", DispatchAsync, codedError{code: 5, msg: "database is locked"})
+	injectFailure(mgr, "job-c", DispatchAsync, codedError{code: 5, msg: "database is locked"})
+	if !eventually(func() bool { _, found := mgr.RetryByID("job-a"); return !found }) {
+		t.Fatal("job-a was not evicted by the backlog bound")
+	}
+
+	// The evicted failure must still surface somewhere: back in the backlog
+	// (retried and failed again) or in the dead-letter queue.
+	if !eventually(func() bool {
+		_, retrying := mgr.RetryByID("job-a")
+		_, dead := mgr.ErrorByID("job-a")
+		return retrying || dead
+	}) {
+		t.Fatal("evicted retriable failure vanished: never retried, never dead-lettered, no longer inspectable anywhere")
+	}
+}
+
+// TestExhaustedFailureBypassesRetryBacklog: routeClassified stores every
+// retriable failure into the retry backlog before checking exhaustion, then
+// removes it again. That transit opens a window for a concurrent RetryJob to
+// claim and run the job past MaxRetries, and emits a spurious stored/removed
+// event pair. An exhausted failure must go straight to the dead-letter queue.
+func TestExhaustedFailureBypassesRetryBacklog(t *testing.T) {
+	mgr, err := New(testDSN(t)).
+		RetryQueue(RetryQueueConfig{MaxSize: 100, AutoRetry: true, MaxRetries: 2, BaseDelay: time.Hour}).
+		Open()
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer mgr.Close()
+	getEvents := collectEvents(mgr)
+
+	q := Query{id: "exhausted-1", SQL: "INSERT INTO users (id) VALUES (1)", retries: 2, async: true}
+	mgr.routeClassified(queryJobError(q, codedError{code: 5, msg: "database is locked"}, 0), bareQuery{Query: q})
+
+	if _, found := mgr.ErrorByID("exhausted-1"); !found {
+		t.Fatal("exhausted failure was not dead-lettered")
+	}
+	var stored, removed int
+	for _, e := range getEvents() {
+		if e.JobID != JobID("exhausted-1") {
+			continue
+		}
+		switch e.Type {
+		case EventErrorStored:
+			stored++
+		case EventErrorRemoved:
+			removed++
+		}
+	}
+	if stored != 1 || removed != 0 {
+		t.Errorf("exhausted failure transited the retry backlog (EventErrorStored=%d, EventErrorRemoved=%d); want a single store into the dead-letter queue", stored, removed)
+	}
+}
+
+// TestRetryJobDoesNotAliasInspectedArgs: copyArgs documents the invariant that
+// a JobError handed to the caller never shares backing storage with a pending
+// resubmission, but RetryJob's rebuild path reuses the stored Args slice
+// directly, so mutating an inspected JobError changes what the queued retry
+// writes.
+func TestRetryJobDoesNotAliasInspectedArgs(t *testing.T) {
+	mgr := newTestMgr(t, Options{})
+	t.Cleanup(func() { mgr.Close() })
+	setupTable(t, mgr)
+
+	q := Query{id: "alias-1", SQL: "INSERT INTO users (id, name) VALUES (?, ?)", Args: []any{1, "alice"}, async: true}
+	injectCompletion(mgr, bareQuery{Query: q},
+		jobResult{id: q.id, err: codedError{code: 5, msg: "database is locked"}}, DispatchAsync)
+	if !eventually(func() bool { _, found := mgr.RetryByID("alias-1"); return found }) {
+		t.Fatal("failure was not captured in the retry backlog")
+	}
+	held, _ := mgr.RetryByID("alias-1")
+
+	release := occupyActor(t, mgr)
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseOnce)
+
+	if err := mgr.RetryJob("alias-1"); err != nil {
+		t.Fatalf("RetryJob: %v", err)
+	}
+	// The caller mutates the record it was handed for inspection while the
+	// resubmitted job is still queued.
+	held.Statements[0].Args[1] = "EVIL"
+	releaseOnce()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := mgr.WaitForIdle(ctx); err != nil {
+		t.Fatalf("WaitForIdle: %v", err)
+	}
+
+	row, err := mgr.Query("SELECT name FROM users WHERE id = 1").ReadRow()
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	var name string
+	if err := row.Scan(&name); err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if name != "alice" {
+		t.Fatalf("retried write used caller-mutated args (name=%q): the queued retry aliases the inspected JobError's Args", name)
+	}
+}
+
+// TestManualRetryOfInlinedGroupKeepsPerRowFallback: the README promises that
+// on a terminal failure of a combined INSERT group "only the offending row is
+// dead-lettered while the good rows commit". RetryJob's rebuild drops the
+// group's original statements, so a manual retry that then fails terminally
+// dead-letters the whole group and the good rows never commit.
+func TestManualRetryOfInlinedGroupKeepsPerRowFallback(t *testing.T) {
+	mgr, err := New(testDSN(t)).
+		RetryQueue(RetryQueueConfig{MaxSize: 100, AutoRetry: true, MaxRetries: 3, BaseDelay: time.Hour}).
+		Open()
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer mgr.Close()
+	setupTable(t, mgr)
+	// Row id=2 already exists, so the combined INSERT can only fail on its
+	// second tuple (primary-key violation: terminal).
+	if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (2, 'existing')").Exec(); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	row1 := Query{id: nextJobID(), SQL: "INSERT INTO users (id, name) VALUES (?, ?)", Args: []any{1, "a"}, async: true}
+	row2 := Query{id: nextJobID(), SQL: "INSERT INTO users (id, name) VALUES (?, ?)", Args: []any{2, "b"}, async: true}
+	combined := Query{
+		id:      nextJobID(),
+		SQL:     "INSERT INTO users (id, name) VALUES (?, ?), (?, ?)",
+		Args:    []any{1, "a", 2, "b"},
+		async:   true,
+		inlined: []Query{row1, row2},
+	}
+
+	// A retriable failure parks the combined group in the retry backlog
+	// (BaseDelay 1h keeps the auto-retry from claiming it first).
+	injectCompletion(mgr, bareQuery{Query: combined},
+		jobResult{id: combined.id, err: codedError{code: 5, msg: "database is locked"}}, DispatchAsync)
+	if !eventually(func() bool { _, found := mgr.RetryByID(combined.id); return found }) {
+		t.Fatal("combined-group failure was not captured in the retry backlog")
+	}
+
+	if err := mgr.RetryJob(combined.id); err != nil {
+		t.Fatalf("RetryJob: %v", err)
+	}
+
+	if !eventually(func() bool { return readCount(t, mgr, "SELECT COUNT(*) FROM users WHERE id = 1") == 1 }) {
+		t.Error("row 1 of the combined group never committed: the manual retry lost the group's originals and dead-lettered everything together")
+	}
+	if !eventually(func() bool { _, found := mgr.ErrorByID(row2.id); return found }) {
+		t.Error("failing row not dead-lettered under its own job ID after the per-row fallback")
+	}
+}
+
+// TestCtxTierRetryProducesRealAttempt: the README promises each retriable
+// failure schedules its own resubmission. A retry of a ctx-tier job reuses the
+// caller's original context; once that request context is cancelled every
+// scheduled retry fails instantly with context.Canceled, which classifies as
+// terminal and masks the original busy error. The retry budget must produce a
+// real attempt (or at minimum a dead-letter record that preserves the original
+// failure).
+func TestCtxTierRetryProducesRealAttempt(t *testing.T) {
+	mgr, err := New(testDSN(t), Options{UseContexts: true}).
+		RetryQueue(RetryQueueConfig{MaxSize: 100, AutoRetry: true, MaxRetries: 2, BaseDelay: 50 * time.Millisecond}).
+		Open()
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer mgr.Close()
+	setupTable(t, mgr)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	q := Query{id: "ctx-1", SQL: "INSERT INTO users (id, name) VALUES (?, ?)", Args: []any{9, "z"}, async: true}
+	injectCompletion(mgr, ctxQuery{Query: q, ctx: ctx, timeout: 30 * time.Second},
+		jobResult{id: q.id, err: codedError{code: 5, msg: "database is locked"}}, DispatchAsync)
+	cancel() // the request that submitted the job has finished
+
+	if !eventually(func() bool {
+		if readCount(t, mgr, "SELECT COUNT(*) FROM users WHERE id = 9") == 1 {
+			return true
+		}
+		if je, found := mgr.ErrorByID("ctx-1"); found {
+			return !errors.Is(je.Err, context.Canceled)
+		}
+		return false
+	}) {
+		je, found := mgr.ErrorByID("ctx-1")
+		t.Fatalf("retry of a ctx-tier job never re-executed: dead-lettered=%v err=%v (original busy error masked by the dead request context)", found, je.Err)
 	}
 }

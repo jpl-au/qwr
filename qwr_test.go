@@ -269,3 +269,38 @@ func TestQueueDepthPercentagesValidated(t *testing.T) {
 	}
 	mgr.Close()
 }
+
+// injectCompletion pushes a synthetic completion for an arbitrary job through
+// the failure router. It mirrors injectFailure but lets a test choose the job
+// shape (ctx-tier, combined inline group, batch) rather than a bare query.
+func injectCompletion(mgr *Manager, j job, res jobResult, dispatch DispatchMode) {
+	mgr.actor.acquire()
+	mgr.actor.done <- completion{job: j, result: res, dispatch: dispatch}
+}
+
+// TestFailedOpenClosesNewSQLConnections: NewSQL's doc says the manager takes
+// full ownership of the provided connections. Open's later failure paths close
+// them via cleanup, but the early validation failures return with both
+// connections still open, so the caller cannot know the state of their handles
+// after a failed Open.
+func TestFailedOpenClosesNewSQLConnections(t *testing.T) {
+	reader, err := sql.Open("sqlite", testDSN(t))
+	if err != nil {
+		t.Fatalf("open reader: %v", err)
+	}
+	writer, err := sql.Open("sqlite", testDSN(t))
+	if err != nil {
+		t.Fatalf("open writer: %v", err)
+	}
+
+	if _, err := NewSQL(reader, writer, Options{WarnQueueDepthPct: 150}).Open(); err == nil {
+		t.Fatal("expected Open to fail for an out-of-range WarnQueueDepthPct")
+	}
+
+	if pingErr := reader.Ping(); pingErr == nil {
+		t.Error("reader connection still open after a failed Open; the ownership contract says qwr closes what it was given")
+	}
+	if pingErr := writer.Ping(); pingErr == nil {
+		t.Error("writer connection still open after a failed Open; the ownership contract says qwr closes what it was given")
+	}
+}

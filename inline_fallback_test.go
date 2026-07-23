@@ -63,3 +63,39 @@ func TestInlineFallbackOnTerminalFailure(t *testing.T) {
 		t.Errorf("dead-letter entry = %v, want the id=2 row", je.Statements)
 	}
 }
+
+// TestRetriableInlinedFailureNotFannedOutByDefault: the README promises "a
+// retriable failure (busy/locked) retries the combined group as-is". With the
+// default config (AutoRetry off) MaxRetries stays 0, so the retry-as-group
+// branch is unreachable and every transient failure immediately fans out
+// per-row into an already-contended writer.
+func TestRetriableInlinedFailureNotFannedOutByDefault(t *testing.T) {
+	mgr := newTestMgr(t, Options{})
+	defer mgr.Close()
+	getEvents := collectEvents(mgr)
+	setupTable(t, mgr)
+
+	row1 := Query{id: nextJobID(), SQL: "INSERT INTO users (id, name) VALUES (?, ?)", Args: []any{5, "a"}, async: true}
+	row2 := Query{id: nextJobID(), SQL: "INSERT INTO users (id, name) VALUES (?, ?)", Args: []any{6, "b"}, async: true}
+	combined := Query{
+		id:      nextJobID(),
+		SQL:     "INSERT INTO users (id, name) VALUES (?, ?), (?, ?)",
+		Args:    []any{5, "a", 6, "b"},
+		async:   true,
+		inlined: []Query{row1, row2},
+	}
+	injectCompletion(mgr, bareQuery{Query: combined},
+		jobResult{id: combined.id, err: codedError{code: 5, msg: "database is locked"}}, DispatchAsync)
+
+	// With AutoRetry off the group must still be captured as one unit for
+	// manual retry, not exploded per-row.
+	if !eventually(func() bool { _, found := mgr.RetryByID(combined.id); return found }) {
+		t.Error("retriable combined-group failure was not captured for retry as a group")
+	}
+	for _, e := range getEvents() {
+		if e.Type == EventBatchInlineFallback {
+			t.Error("EventBatchInlineFallback fired for a retriable failure: the group was fanned out per-row instead of being retried as-is")
+			break
+		}
+	}
+}

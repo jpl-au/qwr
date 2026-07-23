@@ -1,7 +1,10 @@
 package qwr
 
 import (
+	"errors"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/jpl-au/qwr/backup"
 )
@@ -78,5 +81,34 @@ func TestSubmitBackup(t *testing.T) {
 	}
 	if res == nil {
 		t.Fatal("expected a non-nil OpResult")
+	}
+}
+
+// TestSubmitEnqueueFailureIsDeadLettered: AGENTS.md promises "even a Submit()
+// failure lands in the queue as well as resolving the handle, so dropping the
+// handle never loses the error". A submit-step failure (queue saturated for
+// the whole QueueSubmitTimeout) currently only resolves the handle.
+func TestSubmitEnqueueFailureIsDeadLettered(t *testing.T) {
+	mgr := newTestMgr(t, Options{WorkerQueueDepth: 1, QueueSubmitTimeout: 50 * time.Millisecond})
+	t.Cleanup(func() { mgr.Close() })
+	setupTable(t, mgr)
+
+	release := occupyActor(t, mgr)
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseOnce)
+	// Fill the single queue slot so the Submit enqueue times out.
+	if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (100, 'x')").Async(); err != nil {
+		t.Fatalf("Async: %v", err)
+	}
+
+	qb := mgr.Query("INSERT INTO users (id, name) VALUES (2, 'y')").GenID()
+	id := qb.ID()
+	handle := qb.Submit()
+	if _, err := handle.Wait(); !errors.Is(err, ErrQueueTimeout) {
+		t.Fatalf("handle.Wait() = %v; want ErrQueueTimeout", err)
+	}
+
+	if !eventually(func() bool { _, found := mgr.ErrorByID(id); return found }) {
+		t.Fatal("submit-step failure resolved the handle but was never captured in the dead-letter queue; a dropped handle loses the write")
 	}
 }
