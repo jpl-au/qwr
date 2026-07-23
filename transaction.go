@@ -178,7 +178,14 @@ func (t *Transaction) execute(ctx context.Context, db *sql.DB) *TransactionResul
 		defer cancel()
 	}
 
+	// Leases are held for the whole transaction so cache eviction cannot
+	// close a statement between fetch and use.
 	preparedStmts := t.fetchPreparedStmts(db)
+	defer func() {
+		for _, lease := range preparedStmts {
+			lease.Release()
+		}
+	}()
 
 	tx, err := t.beginTx(ctx, db)
 	if err != nil {
@@ -230,16 +237,17 @@ func (t *Transaction) beginTx(ctx context.Context, db *sql.DB) (*sql.Tx, error) 
 	return db.BeginTx(ctx, &sql.TxOptions{ReadOnly: false})
 }
 
-// fetchPreparedStmts pre-fetches cached prepared statements for all
+// fetchPreparedStmts pre-fetches cached prepared statement leases for all
 // queries that request them. Called before beginning the transaction
-// to avoid cache lookups inside the critical section.
-func (t *Transaction) fetchPreparedStmts(db *sql.DB) map[string]*sql.Stmt {
-	stmts := make(map[string]*sql.Stmt)
+// to avoid cache lookups inside the critical section. The caller releases
+// every lease once the transaction has completed.
+func (t *Transaction) fetchPreparedStmts(db *sql.DB) map[string]*stmtLease {
+	stmts := make(map[string]*stmtLease)
 	for _, query := range t.queries {
 		if query.prepared && t.manager.writeStmtCache != nil {
 			if _, exists := stmts[query.SQL]; !exists {
-				if stmt, err := t.manager.writeStmtCache.Get(db, query.SQL); err == nil {
-					stmts[query.SQL] = stmt
+				if lease, err := t.manager.writeStmtCache.Get(db, query.SQL); err == nil {
+					stmts[query.SQL] = lease
 				}
 			}
 		}
@@ -249,15 +257,15 @@ func (t *Transaction) fetchPreparedStmts(db *sql.DB) map[string]*sql.Stmt {
 
 // execQuery runs a single query within a transaction, using context-aware
 // methods when ctx is non-nil.
-func (t *Transaction) execQuery(ctx context.Context, tx *sql.Tx, query Query, stmts map[string]*sql.Stmt) (sql.Result, error) {
+func (t *Transaction) execQuery(ctx context.Context, tx *sql.Tx, query Query, stmts map[string]*stmtLease) (sql.Result, error) {
 	if query.prepared {
-		if stmt, exists := stmts[query.SQL]; exists {
+		if lease, exists := stmts[query.SQL]; exists {
 			if ctx != nil {
-				txStmt := tx.StmtContext(ctx, stmt)
+				txStmt := tx.StmtContext(ctx, lease.Stmt())
 				defer txStmt.Close()
 				return txStmt.ExecContext(ctx, query.Args...)
 			}
-			txStmt := tx.Stmt(stmt)
+			txStmt := tx.Stmt(lease.Stmt())
 			defer txStmt.Close()
 			return txStmt.Exec(query.Args...)
 		}

@@ -106,15 +106,16 @@ func (qb *QueryBuilder) Write() (*QueryResult, error) {
 
 	// Handle prepared statement execution
 	if qb.query.prepared && qb.manager.writeStmtCache != nil {
-		stmt, cacheErr := qb.manager.writeStmtCache.Get(qb.manager.writer, qb.query.SQL)
+		lease, cacheErr := qb.manager.writeStmtCache.Get(qb.manager.writer, qb.query.SQL)
 		if cacheErr != nil {
 			result.err = cacheErr
 		} else {
 			if qb.useContexts && qb.ctx != nil {
-				result.SQLResult, result.err = stmt.ExecContext(qb.ctx, qb.query.Args...)
+				result.SQLResult, result.err = lease.Stmt().ExecContext(qb.ctx, qb.query.Args...)
 			} else {
-				result.SQLResult, result.err = stmt.Exec(qb.query.Args...)
+				result.SQLResult, result.err = lease.Stmt().Exec(qb.query.Args...)
 			}
+			lease.Release()
 		}
 	} else {
 		if qb.useContexts && qb.ctx != nil {
@@ -338,11 +339,11 @@ func (qb *QueryBuilder) Read() (*sql.Rows, error) {
 	start := time.Now()
 	var rows *sql.Rows
 	var err error
-	var stmt *sql.Stmt
 
 	// Execute read query
 	if qb.query.prepared && cache != nil {
-		stmt, err = cache.Get(reader, qb.query.SQL)
+		var lease *stmtLease
+		lease, err = cache.Get(reader, qb.query.SQL)
 		if err != nil {
 			duration := time.Since(start)
 			qb.manager.events.Emit(Event{
@@ -356,11 +357,14 @@ func (qb *QueryBuilder) Read() (*sql.Rows, error) {
 			return nil, err
 		}
 
+		// Releasing after the query call is safe: open rows keep the driver
+		// statement alive even if the cache evicts and closes the lease.
 		if qb.useContexts && qb.ctx != nil {
-			rows, err = stmt.QueryContext(qb.ctx, qb.query.Args...)
+			rows, err = lease.Stmt().QueryContext(qb.ctx, qb.query.Args...)
 		} else {
-			rows, err = stmt.Query(qb.query.Args...)
+			rows, err = lease.Stmt().Query(qb.query.Args...)
 		}
+		lease.Release()
 	} else {
 		if qb.useContexts && qb.ctx != nil {
 			rows, err = reader.QueryContext(qb.ctx, qb.query.SQL, qb.query.Args...)
@@ -447,8 +451,8 @@ func (qb *QueryBuilder) ReadRow() (*sql.Row, error) {
 
 	// Execute read query
 	if qb.query.prepared && cache != nil {
-		var stmt *sql.Stmt
-		stmt, err = cache.Get(reader, qb.query.SQL)
+		var lease *stmtLease
+		lease, err = cache.Get(reader, qb.query.SQL)
 		if err != nil {
 			duration := time.Since(start)
 			qb.manager.events.Emit(Event{
@@ -462,11 +466,14 @@ func (qb *QueryBuilder) ReadRow() (*sql.Row, error) {
 			return nil, err
 		}
 
+		// QueryRow executes eagerly, so releasing straight after is safe: the
+		// pending row keeps the driver statement alive until Scan.
 		if qb.useContexts && qb.ctx != nil {
-			row = stmt.QueryRowContext(qb.ctx, qb.query.Args...)
+			row = lease.Stmt().QueryRowContext(qb.ctx, qb.query.Args...)
 		} else {
-			row = stmt.QueryRow(qb.query.Args...)
+			row = lease.Stmt().QueryRow(qb.query.Args...)
 		}
+		lease.Release()
 	} else {
 		if qb.useContexts && qb.ctx != nil {
 			row = reader.QueryRowContext(qb.ctx, qb.query.SQL, qb.query.Args...)

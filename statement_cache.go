@@ -1,79 +1,139 @@
 package qwr
 
 import (
+	"container/list"
 	"database/sql"
-	"sync/atomic"
+	"sync"
 	"time"
-
-	"github.com/dgraph-io/ristretto/v2"
 )
 
-// stmtCache is a high-performance prepared statement cache using ristretto
-// for optimal concurrent access with LRU eviction. Stores SQL prepared
-// statements keyed by their query string.
+// stmtCache is a prepared statement cache with exact LRU eviction, keyed by the
+// query string. Entries are handed out as refcounted leases: an evicted
+// statement is closed only after its last lease is released, so a caller can
+// never be handed a statement that eviction then closes under it. The mutex is
+// never held across a database call or an event emit.
 type stmtCache struct {
-	cache   *ristretto.Cache[string, *sql.Stmt] // LRU cache with eviction
 	events  *EventBus
-	options Options
-	closed  atomic.Bool
+	maxSize int
+
+	mu      sync.Mutex
+	entries map[string]*list.Element // query -> element; element value is *cacheEntry
+	lru     *list.List               // front = least recently used, back = most recent
+	closed  bool
 }
 
-// newStmtCache creates a prepared statement cache with LRU eviction, sized by
-// options.StmtCacheMaxSize. A non-positive size disables caching entirely: it
-// returns a nil cache, and callers fall back to direct (uncached) execution.
+// cacheEntry is the LRU element payload: the key is carried so eviction can
+// delete the map entry from the list element alone.
+type cacheEntry struct {
+	key string
+	cs  *cachedStmt
+}
+
+// cachedStmt wraps a prepared statement with the refcount that defers closing
+// until the last lease is released. evict marks the statement for closing;
+// whichever of evict and the final release happens second performs the Close.
+type cachedStmt struct {
+	mu      sync.Mutex
+	stmt    *sql.Stmt
+	refs    int
+	evicted bool
+}
+
+// acquire records one more lease holder.
+func (cs *cachedStmt) acquire() {
+	cs.mu.Lock()
+	cs.refs++
+	cs.mu.Unlock()
+}
+
+// release drops one lease holder, closing the statement if it was evicted
+// while leased.
+func (cs *cachedStmt) release() {
+	cs.mu.Lock()
+	cs.refs--
+	last := cs.refs == 0 && cs.evicted
+	cs.mu.Unlock()
+	if last {
+		cs.stmt.Close()
+	}
+}
+
+// evict marks the statement as removed from the cache, closing it immediately
+// only when no lease is outstanding. Idempotent.
+func (cs *cachedStmt) evict() {
+	cs.mu.Lock()
+	if cs.evicted {
+		cs.mu.Unlock()
+		return
+	}
+	cs.evicted = true
+	idle := cs.refs == 0
+	cs.mu.Unlock()
+	if idle {
+		cs.stmt.Close()
+	}
+}
+
+// stmtLease is a checked-out cached statement. Release it when done with the
+// statement (safe immediately after the Exec/Query call: database/sql keeps
+// the driver statement alive while rows are open or an execution is in
+// flight). Release is idempotent and nil-safe.
+type stmtLease struct {
+	cs       *cachedStmt
+	released bool
+}
+
+// Stmt returns the leased prepared statement.
+func (l *stmtLease) Stmt() *sql.Stmt {
+	return l.cs.stmt
+}
+
+// Release returns the lease; the statement is closed once it has also been
+// evicted from the cache.
+func (l *stmtLease) Release() {
+	if l == nil || l.released {
+		return
+	}
+	l.released = true
+	l.cs.release()
+}
+
+// newStmtCache creates a prepared statement cache holding up to
+// options.StmtCacheMaxSize statements. A non-positive size disables caching
+// entirely: it returns a nil cache, and callers fall back to direct
+// (uncached) execution.
 func newStmtCache(events *EventBus, options Options) (*stmtCache, error) {
-	maxSize := options.StmtCacheMaxSize
-	if maxSize <= 0 {
+	if options.StmtCacheMaxSize <= 0 {
 		return nil, nil // caching disabled
 	}
 
-	cache := &stmtCache{
+	return &stmtCache{
 		events:  events,
-		options: options,
-	}
-
-	// Create ristretto cache with eviction and rejection callbacks.
-	// OnReject is critical: when TinyLFU rejects a Set(), the statement
-	// never enters the cache, so the eviction callback never fires.
-	// Without OnReject, rejected statements leak - database/sql does not
-	// set a GC finaliser on *sql.Stmt.
-	c, err := ristretto.NewCache(&ristretto.Config[string, *sql.Stmt]{
-		NumCounters: int64(maxSize * 10), // 10x max size for frequency tracking
-		MaxCost:     int64(maxSize),      // Each statement has cost of 1
-		BufferItems: 64,                  // Internal buffer size
-		OnEvict: func(item *ristretto.Item[*sql.Stmt]) {
-			if item.Value != nil {
-				item.Value.Close()
-			}
-			cache.events.Emit(Event{Type: EventCacheEvicted})
-		},
-		OnReject: func(item *ristretto.Item[*sql.Stmt]) {
-			if item.Value != nil {
-				item.Value.Close()
-			}
-		},
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	cache.cache = c
-	return cache, nil
+		maxSize: options.StmtCacheMaxSize,
+		entries: make(map[string]*list.Element),
+		lru:     list.New(),
+	}, nil
 }
 
-// Get retrieves a prepared statement from cache or prepares it if not found
-func (c *stmtCache) Get(db *sql.DB, query string) (*sql.Stmt, error) {
-	if c.closed.Load() {
+// Get returns a lease on the cached prepared statement for query, preparing
+// and caching it on a miss. The caller must Release the lease when done.
+func (c *stmtCache) Get(db *sql.DB, query string) (*stmtLease, error) {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
 		return nil, ErrCacheClosed
 	}
-
-	// Fast path: check cache
-	if value, found := c.cache.Get(query); found {
+	if elem, found := c.entries[query]; found {
+		c.lru.MoveToBack(elem)
+		cs := elem.Value.(*cacheEntry).cs
+		cs.acquire()
+		c.mu.Unlock()
 		c.events.Emit(Event{Type: EventCacheHit, CacheQuery: query})
-		return value, nil
+		return &stmtLease{cs: cs}, nil
 	}
+	c.mu.Unlock()
 
-	// Cache miss - prepare the statement
+	// Miss: prepare outside the lock so a slow prepare never blocks hits.
 	start := time.Now()
 	stmt, err := db.Prepare(query)
 	prepDuration := time.Since(start)
@@ -83,26 +143,75 @@ func (c *stmtCache) Get(db *sql.DB, query string) (*sql.Stmt, error) {
 		return nil, err
 	}
 
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		stmt.Close()
+		return nil, ErrCacheClosed
+	}
+
+	// A concurrent miss for the same query may have inserted while we were
+	// preparing; lease that entry and discard our never-shared duplicate.
+	if elem, found := c.entries[query]; found {
+		c.lru.MoveToBack(elem)
+		cs := elem.Value.(*cacheEntry).cs
+		cs.acquire()
+		c.mu.Unlock()
+		stmt.Close()
+		c.events.Emit(Event{Type: EventCacheHit, CacheQuery: query})
+		return &stmtLease{cs: cs}, nil
+	}
+
+	// Insert born-leased (refs 1), so even an immediate eviction cannot close
+	// the statement before this caller has used it.
+	cs := &cachedStmt{stmt: stmt, refs: 1}
+	c.entries[query] = c.lru.PushBack(&cacheEntry{key: query, cs: cs})
+
+	// Evict least recently used entries beyond capacity. The just-inserted
+	// entry is at the back and maxSize >= 1, so it is never its own victim.
+	var victims []*cachedStmt
+	for len(c.entries) > c.maxSize {
+		front := c.lru.Front()
+		entry := front.Value.(*cacheEntry)
+		c.lru.Remove(front)
+		delete(c.entries, entry.key)
+		victims = append(victims, entry.cs)
+	}
+	c.mu.Unlock()
+
+	for _, v := range victims {
+		v.evict()
+		c.events.Emit(Event{Type: EventCacheEvicted})
+	}
 	c.events.Emit(Event{Type: EventCacheMiss, CacheQuery: query, CachePrepTime: prepDuration})
 
-	// Store in cache and wait for the entry to be available. Without
-	// Wait(), ristretto's async Set may not propagate before the next
-	// Get(), causing the same statement to be prepared twice.
-	c.cache.Set(query, stmt, 1)
-	c.cache.Wait()
-
-	return stmt, nil
+	return &stmtLease{cs: cs}, nil
 }
 
-// Clear closes all cached statements and clears the cache.
-// The cache remains usable after Clear() - new statements will be prepared on demand.
+// Clear evicts every cached statement. Statements checked out on a lease close
+// when that lease is released; the rest close immediately. The cache remains
+// usable - new statements are prepared on demand.
 func (c *stmtCache) Clear() {
-	c.cache.Clear()
+	c.mu.Lock()
+	victims := make([]*cachedStmt, 0, len(c.entries))
+	for _, elem := range c.entries {
+		victims = append(victims, elem.Value.(*cacheEntry).cs)
+	}
+	c.entries = make(map[string]*list.Element)
+	c.lru.Init()
+	c.mu.Unlock()
+
+	for _, v := range victims {
+		v.evict()
+		c.events.Emit(Event{Type: EventCacheEvicted})
+	}
 }
 
-// Close gracefully shuts down the cache.
-// After Close(), the cache cannot be used - Get() will return ErrCacheClosed.
+// Close shuts the cache down: every cached statement is evicted and Get
+// returns ErrCacheClosed from then on.
 func (c *stmtCache) Close() {
-	c.closed.Store(true)
-	c.cache.Close()
+	c.mu.Lock()
+	c.closed = true
+	c.mu.Unlock()
+	c.Clear()
 }

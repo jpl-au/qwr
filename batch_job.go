@@ -31,19 +31,25 @@ func (b batchJob) execute(ctx context.Context, db *sql.DB) *batchResult {
 		ctx = context.Background()
 	}
 
-	// Pre-fetch prepared statements from the cache once.
-	var preparedStmts map[string]*sql.Stmt
+	// Pre-fetch prepared statement leases from the cache once, held for the
+	// whole batch so eviction cannot close a statement mid-run.
+	var preparedStmts map[string]*stmtLease
 	if b.stmtCache != nil {
-		preparedStmts = make(map[string]*sql.Stmt)
+		preparedStmts = make(map[string]*stmtLease)
 		for _, q := range b.Queries {
 			if q.prepared {
 				if _, exists := preparedStmts[q.SQL]; !exists {
-					if stmt, err := b.stmtCache.Get(db, q.SQL); err == nil {
-						preparedStmts[q.SQL] = stmt
+					if lease, err := b.stmtCache.Get(db, q.SQL); err == nil {
+						preparedStmts[q.SQL] = lease
 					}
 				}
 			}
 		}
+		defer func() {
+			for _, lease := range preparedStmts {
+				lease.Release()
+			}
+		}()
 	}
 
 	for i, q := range b.Queries {
@@ -53,8 +59,8 @@ func (b batchJob) execute(ctx context.Context, db *sql.DB) *batchResult {
 		var sqlResult sql.Result
 		var err error
 
-		if stmt, ok := preparedStmts[q.SQL]; q.prepared && ok {
-			sqlResult, err = stmt.ExecContext(ctx, q.Args...)
+		if lease, ok := preparedStmts[q.SQL]; q.prepared && ok {
+			sqlResult, err = lease.Stmt().ExecContext(ctx, q.Args...)
 		} else {
 			sqlResult, err = db.ExecContext(ctx, q.SQL, q.Args...)
 		}

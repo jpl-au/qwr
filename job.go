@@ -84,13 +84,14 @@ func (j bareQuery) run(e execEnv) jobResult {
 	res := &QueryResult{id: j.Query.id}
 
 	if j.prepared && e.writeCache != nil {
-		stmt, err := e.writeCache.Get(e.db, j.SQL)
+		lease, err := e.writeCache.Get(e.db, j.SQL)
 		if err != nil {
 			res.err = err
 			res.duration = time.Since(start)
 			return jobResult{id: j.Query.id, err: err, value: res, sql: j.SQL, attempt: j.retries}
 		}
-		res.SQLResult, res.err = stmt.Exec(j.Args...)
+		res.SQLResult, res.err = lease.Stmt().Exec(j.Args...)
+		lease.Release()
 	} else {
 		res.SQLResult, res.err = e.db.Exec(j.SQL, j.Args...)
 	}
@@ -125,13 +126,14 @@ func (j ctxQuery) run(e execEnv) jobResult {
 	defer cancel()
 
 	if j.prepared && e.writeCache != nil {
-		stmt, err := e.writeCache.Get(e.db, j.SQL)
+		lease, err := e.writeCache.Get(e.db, j.SQL)
 		if err != nil {
 			res.err = err
 			res.duration = time.Since(start)
 			return jobResult{id: j.Query.id, err: err, value: res, sql: j.SQL, attempt: j.retries}
 		}
-		res.SQLResult, res.err = stmt.ExecContext(ctx, j.Args...)
+		res.SQLResult, res.err = lease.Stmt().ExecContext(ctx, j.Args...)
+		lease.Release()
 	} else {
 		res.SQLResult, res.err = e.db.ExecContext(ctx, j.SQL, j.Args...)
 	}

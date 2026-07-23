@@ -3,13 +3,11 @@ module github.com/jpl-au/qwr
 go 1.25.0
 
 require (
-	github.com/dgraph-io/ristretto/v2 v2.4.0
 	github.com/fxamacker/cbor/v2 v2.9.0
 	modernc.org/sqlite v1.50.1
 )
 
 require (
-	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/mattn/go-isatty v0.0.22 // indirect
