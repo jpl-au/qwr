@@ -376,28 +376,43 @@ func (bc *batchCollector) combineInsertGroup(queries []Query) (string, []any, bo
 }
 
 // findWord returns the byte index of the first case-insensitive occurrence of
-// word in s that stands as a whole word, meaning neither neighbouring byte is a
-// SQL identifier character. It returns -1 when there is no such occurrence. This
-// lets VALUES detection ignore the keyword when it appears inside an identifier
-// such as my_values_table.
+// word in s that stands as a whole word (neither neighbouring byte is a SQL
+// identifier character) and lies outside any single-quoted string literal. It
+// returns -1 when there is no such occurrence. Skipping literals (mirroring
+// matchParen, where ” escapes a quote) is what stops a "values (" inside a
+// string from being mistaken for a real VALUES clause: only ordinary
+// INSERT ... VALUES statements are ever combined, never an INSERT ... SELECT
+// whose text happens to contain the word. The identifier-boundary check
+// additionally ignores the keyword inside an identifier such as
+// my_values_table.
 func findWord(s, word string) int {
-	lower := strings.ToLower(s)
 	w := strings.ToLower(word)
+	n := len(w)
 
-	for from := 0; from <= len(lower)-len(w); {
-		rel := strings.Index(lower[from:], w)
-		if rel == -1 {
-			return -1
+	inString := false
+	for i := 0; i < len(s); i++ {
+		if inString {
+			if s[i] == '\'' {
+				if i+1 < len(s) && s[i+1] == '\'' {
+					i++ // '' is an escaped quote, stay in the literal
+					continue
+				}
+				inString = false
+			}
+			continue
 		}
-		i := from + rel
+		if s[i] == '\'' {
+			inString = true
+			continue
+		}
 
-		beforeOK := i == 0 || !isIdentByte(s[i-1])
-		after := i + len(w)
-		afterOK := after >= len(s) || !isIdentByte(s[after])
-		if beforeOK && afterOK {
-			return i
+		if i+n <= len(s) && strings.EqualFold(s[i:i+n], w) {
+			beforeOK := i == 0 || !isIdentByte(s[i-1])
+			afterOK := i+n >= len(s) || !isIdentByte(s[i+n])
+			if beforeOK && afterOK {
+				return i
+			}
 		}
-		from = i + 1
 	}
 	return -1
 }

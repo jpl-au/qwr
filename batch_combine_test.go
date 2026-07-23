@@ -198,6 +198,42 @@ func TestCombineInsertGroup(t *testing.T) {
 		}
 	})
 
+	t.Run("INSERT SELECT is never combined", func(t *testing.T) {
+		// Inline batching is only for ordinary INSERT ... VALUES. An
+		// INSERT ... SELECT has no VALUES clause and must be rejected, even
+		// when a string literal contains the word "values" followed by a
+		// parenthesis: findWord must not mistake the literal for a real VALUES
+		// clause (it skips single-quoted literals, like matchParen).
+		queries := []Query{
+			{SQL: "INSERT INTO t (a) SELECT x FROM s WHERE label = 'has values (1)'", Args: nil},
+			{SQL: "INSERT INTO t (a) SELECT x FROM s WHERE label = 'has values (1)'", Args: nil},
+		}
+		if _, _, ok := bc.combineInsertGroup(queries); ok {
+			t.Error("combined an INSERT ... SELECT; only INSERT ... VALUES may combine")
+		}
+
+		// A plain INSERT ... SELECT (no literal) is likewise rejected.
+		plain := []Query{
+			{SQL: "INSERT INTO t (a) SELECT x FROM s", Args: nil},
+			{SQL: "INSERT INTO t (a) SELECT x FROM s", Args: nil},
+		}
+		if _, _, ok := bc.combineInsertGroup(plain); ok {
+			t.Error("combined a plain INSERT ... SELECT")
+		}
+	})
+
+	t.Run("findWord ignores VALUES inside a literal", func(t *testing.T) {
+		// The keyword search must not find a VALUES that lives inside a string.
+		if got := findWord("INSERT INTO t (a) SELECT 1 WHERE x = 'values (9)'", "VALUES"); got != -1 {
+			t.Errorf("findWord matched a VALUES inside a literal at %d, want -1", got)
+		}
+		// The real keyword is still found.
+		real := "INSERT INTO t (a) VALUES (?)"
+		if got := findWord(real, "VALUES"); got != strings.Index(real, "VALUES") {
+			t.Errorf("findWord = %d, want the real VALUES index", got)
+		}
+	})
+
 	// --- Suffix preservation (ON CONFLICT, RETURNING) ---
 
 	t.Run("ON CONFLICT suffix preserved", func(t *testing.T) {
