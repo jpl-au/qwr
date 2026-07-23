@@ -598,10 +598,10 @@ func (m *Manager) WaitForIdle(ctx context.Context) error {
 }
 
 // isIdle reports whether there is no outstanding write work. It checks the
-// batcher's pending count first, under the batcher's mutex, then the actor.s
-// in-flight count. That order matters: a flush clears the batcher and bumps the
-// in-flight count under the same mutex, so checking the batcher first guarantees
-// a waiter never sees both as zero across the handoff.
+// batcher's pending count first, under the batcher's mutex, then the actor's
+// in-flight count. That order matters: takeBatch clears the buffer and takes
+// an in-flight hold under the same mutex, so checking the batcher first
+// guarantees a waiter never sees both as zero across the flush handoff.
 func (m *Manager) isIdle() bool {
 	if m.batcher != nil {
 		m.batcher.mutex.Lock()

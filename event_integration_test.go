@@ -273,3 +273,64 @@ func TestObserverVacuumEvents(t *testing.T) {
 		t.Error("missing EventVacuumCompleted")
 	}
 }
+
+// TestErrorQueueHandlerReentrancy verifies an event handler may call back into
+// the queue that emitted the event. Regression test: Store emitted
+// EventErrorStored while holding the queue's write lock, so a handler calling
+// Errors() (a read lock on the same mutex) deadlocked the emitting goroutine,
+// which is the failure router: routing stopped and Close hung forever.
+func TestErrorQueueHandlerReentrancy(t *testing.T) {
+	mgr := newTestMgr(t, Options{})
+	defer mgr.Close()
+	setupTable(t, mgr)
+
+	reentered := make(chan int, 8)
+	mgr.SubscribeFiltered(func(e Event) {
+		reentered <- len(mgr.Errors()) // calls back into the emitting queue
+	}, func(et EventType) bool { return et == EventErrorStored })
+
+	// Drive a terminal failure through the router into the dead-letter queue.
+	if _, err := mgr.Query("INSERT INTO missing_table (x) VALUES (1)").Async(); err != nil {
+		t.Fatalf("async: %v", err)
+	}
+
+	select {
+	case n := <-reentered:
+		if n == 0 {
+			t.Error("handler saw 0 errors; the stored entry should be visible")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("handler never ran; emitting under the queue lock deadlocked the router")
+	}
+}
+
+// TestBatchHandlerReentrancy verifies an event handler may call back into the
+// batcher. Regression test: EventBatchQueryAdded and the flush events were
+// emitted under the batcher mutex, so a handler calling DiscardBatch (or
+// WaitForIdle, which reads the pending count under the same mutex) deadlocked.
+func TestBatchHandlerReentrancy(t *testing.T) {
+	mgr := newTestMgr(t, Options{BatchSize: 100, BatchTimeout: time.Hour})
+	defer mgr.Close()
+	setupTable(t, mgr)
+
+	discarded := make(chan int, 1)
+	mgr.SubscribeFiltered(func(e Event) {
+		select {
+		case discarded <- mgr.DiscardBatch(): // calls back into the batcher
+		default:
+		}
+	}, func(et EventType) bool { return et == EventBatchQueryAdded })
+
+	if _, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "x").Batch(); err != nil {
+		t.Fatalf("batch: %v", err)
+	}
+
+	select {
+	case n := <-discarded:
+		if n != 1 {
+			t.Errorf("DiscardBatch from handler = %d, want 1", n)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("handler never completed; emitting under the batcher mutex deadlocked")
+	}
+}

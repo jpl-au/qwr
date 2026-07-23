@@ -15,7 +15,9 @@ import (
 // optional persistence to a SQLite file. The Manager runs two: one for
 // retriable failures (the retry backlog) and one for terminal failures (the
 // dead-letter queue). Routing between them happens in the Manager; the queue
-// itself just holds what it is given.
+// itself just holds what it is given. Events are emitted (and evicted entries
+// persisted) only after the queue's lock is released, so an event handler may
+// call back into the queue without deadlocking the emitting goroutine.
 type ErrorQueue struct {
 	mu        sync.RWMutex
 	errors    map[int64]*list.Element
@@ -74,20 +76,25 @@ func (eq *ErrorQueue) Close() {
 // just retains it, bounded by maxSize.
 func (eq *ErrorQueue) Store(jobErr JobError) {
 	eq.mu.Lock()
-	defer eq.mu.Unlock()
-
 	if elem, exists := eq.errors[jobErr.JobID]; exists {
 		elem.Value = jobErr
 		eq.errorList.MoveToBack(elem)
+		eq.mu.Unlock()
 		return
 	}
 
 	elem := eq.errorList.PushBack(jobErr)
 	eq.errors[jobErr.JobID] = elem
+	evicted := eq.evictExcess()
+	eq.mu.Unlock()
 
 	eq.events.Emit(Event{Type: EventErrorStored, JobID: jobErr.JobID, Err: jobErr.Err})
-
-	eq.enforceMaxSize()
+	if len(evicted) > 0 {
+		eq.events.Emit(Event{Type: EventErrorQueueOverflow, EvictedCount: len(evicted)})
+		for _, old := range evicted {
+			eq.PersistError(old, "queue_overflow")
+		}
+	}
 }
 
 // Get retrieves a specific error by job ID
@@ -108,15 +115,17 @@ func (eq *ErrorQueue) Get(jobID int64) (JobError, bool) {
 // Remove removes an error from the queue
 func (eq *ErrorQueue) Remove(jobID int64) bool {
 	eq.mu.Lock()
-	defer eq.mu.Unlock()
-
-	if elem, exists := eq.errors[jobID]; exists {
+	elem, exists := eq.errors[jobID]
+	if exists {
 		eq.errorList.Remove(elem)
 		delete(eq.errors, jobID)
-		eq.events.Emit(Event{Type: EventErrorRemoved, JobID: jobID})
-		return true
 	}
-	return false
+	eq.mu.Unlock()
+
+	if exists {
+		eq.events.Emit(Event{Type: EventErrorRemoved, JobID: jobID})
+	}
+	return exists
 }
 
 // GetAll returns all errors in the queue in chronological order
@@ -144,26 +153,28 @@ func (eq *ErrorQueue) Count() int {
 // Clear removes all errors from the queue
 func (eq *ErrorQueue) Clear() {
 	eq.mu.Lock()
-	defer eq.mu.Unlock()
-
-	eq.events.Emit(Event{Type: EventErrorQueueCleared})
 	eq.errors = make(map[int64]*list.Element)
 	eq.errorList = list.New()
+	eq.mu.Unlock()
+
+	eq.events.Emit(Event{Type: EventErrorQueueCleared})
 }
 
-// enforceMaxSize removes oldest entries when queue exceeds max size
-func (eq *ErrorQueue) enforceMaxSize() {
+// evictExcess removes the oldest entries beyond maxSize and returns them for
+// the caller to persist and announce once the lock is released: persistence
+// is a synchronous SQLite write and event handlers may call back into the
+// queue, so neither may run under the lock. Must be called with eq.mu held.
+func (eq *ErrorQueue) evictExcess() []JobError {
 	if eq.maxSize <= 0 {
-		return
+		return nil
 	}
 
 	excess := eq.errorList.Len() - eq.maxSize
 	if excess <= 0 {
-		return
+		return nil
 	}
 
-	eq.events.Emit(Event{Type: EventErrorQueueOverflow, EvictedCount: excess})
-
+	evicted := make([]JobError, 0, excess)
 	for i := 0; i < excess && eq.errorList.Front() != nil; i++ {
 		oldest := eq.errorList.Front()
 		jobErr, ok := oldest.Value.(JobError)
@@ -173,10 +184,11 @@ func (eq *ErrorQueue) enforceMaxSize() {
 			continue
 		}
 
-		eq.PersistError(jobErr, "queue_overflow")
+		evicted = append(evicted, jobErr)
 		eq.errorList.Remove(oldest)
 		delete(eq.errors, jobErr.JobID)
 	}
+	return evicted
 }
 
 // PersistError logs a failure to the database. The full statement slice is

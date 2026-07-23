@@ -46,7 +46,6 @@ func (bc *batchCollector) Add(q Query) error {
 	q.async = true
 
 	bc.mutex.Lock()
-	defer bc.mutex.Unlock()
 
 	// Start timer if this is the first item
 	if len(bc.queries) == 0 {
@@ -55,12 +54,20 @@ func (bc *batchCollector) Add(q Query) error {
 
 	// Add to batch
 	bc.queries = append(bc.queries, q)
+	added := len(bc.queries)
 
-	bc.events.Emit(Event{Type: EventBatchQueryAdded, BatchSize: len(bc.queries)})
+	// Take the batch for a size-triggered flush while still under the lock.
+	var bj batchJob
+	var flush bool
+	if added >= bc.options.BatchSize {
+		bj, flush = bc.takeBatch()
+	}
+	bc.mutex.Unlock()
 
-	// Check if we need to flush due to size
-	if len(bc.queries) >= bc.options.BatchSize {
-		return bc.flushBatch("size_limit")
+	bc.events.Emit(Event{Type: EventBatchQueryAdded, BatchSize: added})
+
+	if flush {
+		return bc.dispatchBatch(bj, "size_limit")
 	}
 	return nil
 }
@@ -69,23 +76,26 @@ func (bc *batchCollector) Add(q Query) error {
 func (bc *batchCollector) startBatchTimer() {
 	bc.timer = time.AfterFunc(bc.options.BatchTimeout, func() {
 		bc.mutex.Lock()
-		defer bc.mutex.Unlock()
-
-		if len(bc.queries) > 0 {
-			bc.flushBatch("timeout") // error emitted via EventBatchSubmitFailed
-		}
+		bj, ok := bc.takeBatch()
 		bc.timer = nil
+		bc.mutex.Unlock()
+
+		if ok {
+			bc.dispatchBatch(bj, "timeout") // error emitted via EventBatchSubmitFailed
+		}
 	})
 }
 
-// flushBatch processes and submits the current batch (must be called with mutex held).
-// Returns ErrQueueFull if the actor queue cannot accept the batch.
-func (bc *batchCollector) flushBatch(reason string) error {
+// takeBatch snapshots and clears the pending buffer as a batchJob, stopping
+// the flush timer. It takes one in-flight hold on behalf of the batch so a
+// WaitForIdle waiter can never observe idle in the handoff gap between the
+// buffer emptying and the submit landing; dispatchBatch releases the hold.
+// Must be called with bc.mutex held. Returns false when the buffer is empty.
+func (bc *batchCollector) takeBatch() (batchJob, bool) {
 	if len(bc.queries) == 0 {
-		return nil
+		return batchJob{}, false
 	}
 
-	batchSize := len(bc.queries)
 	bj := batchJob{
 		Queries:   make([]Query, len(bc.queries)),
 		id:        nextJobID(),
@@ -93,15 +103,33 @@ func (bc *batchCollector) flushBatch(reason string) error {
 	}
 	copy(bj.Queries, bc.queries)
 
+	bc.queries = bc.queries[:0]
+	if bc.timer != nil {
+		bc.timer.Stop()
+		bc.timer = nil
+	}
+
+	bc.actor.acquire()
+	return bj, true
+}
+
+// dispatchBatch emits the flush events, applies inline combining, and submits
+// the batch, all outside bc.mutex: event handlers may call back into the
+// batcher (DiscardBatch, WaitForIdle) and a submit can block on a saturated
+// queue, so neither may run under the lock. Releases the in-flight hold taken
+// by takeBatch once the submit has resolved either way.
+func (bc *batchCollector) dispatchBatch(bj batchJob, reason string) error {
+	defer bc.actor.release()
+
 	bc.events.Emit(Event{
 		Type:        EventBatchFlushed,
 		BatchID:     bj.id,
-		BatchSize:   batchSize,
+		BatchSize:   len(bj.Queries),
 		BatchReason: reason,
 	})
 
 	// Process batch (inline inserts if enabled)
-	if bc.options.Inline == InlineOn && batchSize > 1 {
+	if bc.options.Inline == InlineOn && len(bj.Queries) > 1 {
 		if combined, ok := bc.inlineInserts(bj.Queries); ok {
 			bc.events.Emit(Event{
 				Type:          EventBatchInlineOptimised,
@@ -111,13 +139,6 @@ func (bc *batchCollector) flushBatch(reason string) error {
 			})
 			bj.Queries = combined
 		}
-	}
-
-	// Reset batch state
-	bc.queries = bc.queries[:0]
-	if bc.timer != nil {
-		bc.timer.Stop()
-		bc.timer = nil
 	}
 
 	// Submit to actor queue
@@ -162,14 +183,17 @@ func (bc *batchCollector) routeDropped(queries []Query, err error) {
 // the submit error is returned.
 func (bc *batchCollector) Close() error {
 	bc.mutex.Lock()
-	defer bc.mutex.Unlock()
-
 	if bc.timer != nil {
 		bc.timer.Stop()
 		bc.timer = nil
 	}
+	bj, ok := bc.takeBatch()
+	bc.mutex.Unlock()
 
-	return bc.flushBatch("close")
+	if !ok {
+		return nil
+	}
+	return bc.dispatchBatch(bj, "close")
 }
 
 // Discard drops the pending buffer in one shot and returns the dropped queries.
