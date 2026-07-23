@@ -60,7 +60,7 @@ result, err := handle.Wait() // blocks until resolved
 jobID, err := manager.Query("INSERT INTO t (a) VALUES (?)", 1).Batch()
 ```
 
-`Async()`, `Submit()`, and `Batch()` return `ErrQueueTimeout` if the worker queue stays saturated for the whole `QueueSubmitTimeout` window. Always check the returned error.
+`Async()` and `Batch()` return `ErrQueueTimeout` if the worker queue stays saturated for the whole `QueueSubmitTimeout` window; always check their returned error. `Submit()` has no error return, so the same timeout surfaces through its handle instead (`handle.Wait()` returns it).
 
 Async failures are captured in two queues: retriable ones in the **retry queue** (optionally auto-retried via `RetryQueue(...)`) and terminal ones in the **dead-letter queue**. This is the universal backstop: even a `Submit()` failure lands in the queue *as well as* resolving the handle, so dropping the handle never loses the error. `Exec()` and `Write()` return their error to the caller directly, so their failures never enter either queue and are never auto-retried.
 
@@ -134,9 +134,21 @@ pos := result.Value.(int)
 
 qwr manages `BeginTx`/`Commit`/`Rollback`. Return a non-nil error from the callback to trigger rollback. Both `Exec()` (queued) and `Write()` (direct) are supported.
 
+**Read-only** - a consistent snapshot across several reads, on the reader pool:
+
+```go
+err := manager.ReadTransaction(func(tx *sql.Tx) error {
+    // every statement here sees one consistent snapshot
+    var n int
+    return tx.QueryRow("SELECT COUNT(*) FROM users").Scan(&n)
+}).Run()
+```
+
+`ReadTransaction` runs on the reader pool, so it never queues and runs concurrently with writes. It has a single verb, `Run()` (reads are not jobs, so there is no `Exec`/`Async`/`Submit`), and returns `ErrNoReaderConfigured` when no reader pool exists.
+
 ## Common Mistakes
 
-**Do not reuse a QueryBuilder after execution.** Every terminal method (`Write`, `Exec`, `Async`, `Batch`, `Read`, `ReadClose`, `ReadRow`) releases the builder back to an internal pool. Using it afterwards is undefined behaviour.
+**Do not reuse a QueryBuilder after execution.** Every terminal method (`Write`, `Exec`, `Async`, `Submit`, `Batch`, `Read`, `ReadClose`, `ReadRow`) releases the builder back to an internal pool. Using it afterwards is undefined behaviour.
 
 ```go
 // WRONG

@@ -307,12 +307,13 @@ func (p *Profile) WithForeignKeys(enabled bool) *Profile {
 	return p
 }
 
-// WithCacheSize sets the cache_size pragma for SQLite's page cache.
-// Positive values specify cache size in KiB, negative values specify number of pages.
-// Larger cache improves read performance but uses more memory.
+// WithCacheSize sets the cache_size pragma for SQLite's page cache, following
+// SQLite's own sign convention: a positive value is a number of pages, a
+// negative value is an absolute size in KiB (its magnitude). Larger cache
+// improves read performance but uses more memory.
 // Example: -102400 = 100MB cache (recommended for most applications)
-func (p *Profile) WithCacheSize(kibibytes int) *Profile {
-	p.pragmas[PragmaCacheSize] = kibibytes
+func (p *Profile) WithCacheSize(size int) *Profile {
+	p.pragmas[PragmaCacheSize] = size
 	return p
 }
 

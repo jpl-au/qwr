@@ -26,17 +26,17 @@ func main() {
     defer manager.Close()
 
     // Write bypassing queue
-    result, err := manager.Query("INSERT INTO users (name) VALUES (?)", "Alice").Write()
+    if _, err := manager.Query("INSERT INTO users (name) VALUES (?)", "Alice").Write(); err != nil {
+        log.Fatal(err)
+    }
 
     // Synchronous write
-    result, err := manager.Query("INSERT INTO users (name) VALUES (?)", "Jane").Exec()
-    if err != nil {
+    if _, err := manager.Query("INSERT INTO users (name) VALUES (?)", "Jane").Exec(); err != nil {
         log.Fatal(err)
     }
 
     // Asynchronous write
-    jobID, err := manager.Query("INSERT INTO users (name) VALUES (?)", "Bob").Async()
-    if err != nil {
+    if _, err := manager.Query("INSERT INTO users (name) VALUES (?)", "Bob").Async(); err != nil {
         log.Fatal(err)
     }
 
@@ -616,7 +616,7 @@ manager.ResetCaches()
 
 ### Database Maintenance
 
-Maintenance is a fluent chain: a builder names the operation, a terminal verb runs it. Maintenance ops are queued-only (`Exec()` blocks, `Async()` fire-and-forget, `Submit()` returns a handle) so they order against other writes; backup additionally offers `Write()` to run directly. All accept `WithContext(ctx)` for cancellation.
+Maintenance is a fluent chain: a builder names the operation, a terminal verb runs it. Maintenance ops are queued-only (`Exec()` blocks, `Async()` fire-and-forget, `Submit()` returns a handle) so they order against other writes; they have no direct `Write()`. Backup is the mirror image: it offers a direct `Write()` (plus `Async()`/`Submit()`) but no `Exec()`. All accept `WithContext(ctx)` for cancellation.
 
 ```go
 // Full vacuum (rebuilds entire database)

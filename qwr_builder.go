@@ -82,7 +82,7 @@ func New(path string, opts ...Options) *qwrBuilder {
 //   - You should not use these connections directly after passing them to NewSQL()
 //   - Profiles will be applied to your connections (including SQLite PRAGMAs)
 //   - If you provide a non-SQLite database, PRAGMA errors are your responsibility
-//   - Use WithErrorLogPath() to enable persistent error logging to disk
+//   - Use RetryQueue()/ErrorQueue() with a QueueConfig.DBPath to persist failures to disk
 //   - Attach() is not supported with NewSQL - manage ATTACH statements on your own connections
 //
 // Example with mattn/go-sqlite3:
@@ -91,10 +91,10 @@ func New(path string, opts ...Options) *qwrBuilder {
 //
 //	readerDB, _ := sql.Open("sqlite3", "mydb.db")
 //	writerDB, _ := sql.Open("sqlite3", "mydb.db")
-//	opts := qwr.Options{ErrorLogPath: "errors.db"} // Optional error logging
-//	manager, err := qwr.NewSQL(readerDB, writerDB, opts).
+//	manager, err := qwr.NewSQL(readerDB, writerDB).
 //	    Reader(profile.ReadBalanced()).
 //	    Writer(profile.WriteBalanced()).
+//	    ErrorQueue(qwr.QueueConfig{DBPath: "errors.db"}). // optional: persist failures
 //	    Open()
 func NewSQL(reader, writer *sql.DB, opts ...Options) *qwrBuilder {
 	// Create a manager with base configuration
@@ -293,7 +293,7 @@ func (mb *qwrBuilder) UsePreparedStatements(enable bool) *qwrBuilder {
 //	    Attach("analytics", "analytics.db", profile.Attached().
 //	        WithJournalMode(profile.JournalWal).
 //	        WithCacheSize(-30720)).
-//	    Attach("cache", ":memory:").
+//	    Attach("cache", "file::memory:?cache=shared").
 //	    Open()
 func (mb *qwrBuilder) Attach(alias, path string, p ...*profile.Profile) *qwrBuilder {
 	var prof *profile.Profile

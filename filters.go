@@ -100,7 +100,8 @@ func QueueEvents() EventFilter {
 
 // BatchEvents returns a filter matching batch lifecycle events:
 // EventBatchQueryAdded, EventBatchFlushed, EventBatchInlineOptimised,
-// EventBatchSubmitted, EventBatchSubmitFailed, EventBatchDiscarded.
+// EventBatchInlineFallback, EventBatchSubmitted, EventBatchSubmitFailed,
+// EventBatchDiscarded.
 func BatchEvents() EventFilter {
 	return func(t EventType) bool {
 		switch t {

@@ -53,6 +53,16 @@
 //	}
 //	defer rows.Close()
 //
+// For several reads that must see one consistent snapshot, use
+// [Manager.ReadTransaction]. It pins a single reader connection for the
+// callback's lifetime and bypasses the writer entirely, so it runs
+// concurrently with writes and never queues:
+//
+//	err := manager.ReadTransaction(func(tx *sql.Tx) error {
+//		// every statement here sees the same snapshot
+//		return nil
+//	}).Run()
+//
 // # Attached Databases
 //
 // qwr supports SQLite's ATTACH DATABASE for working with multiple database
@@ -90,8 +100,9 @@
 // its own isolated in-memory database. Use file::memory:?cache=shared for a
 // shared in-memory attached database.
 //
-// Do not use [Query.Prepared] for schema-qualified queries before the schema
-// is attached - the preparation will fail on every call until the schema exists.
+// Do not use [QueryBuilder.Prepared] for schema-qualified queries before the
+// schema is attached - the preparation will fail on every call until the
+// schema exists.
 //
 // For parallel writes to independent databases, use separate [Manager]
 // instances rather than ATTACH. Attached databases share a single serialised
@@ -125,6 +136,30 @@
 //   - profile.WriteLight(), WriteBalanced(), WriteHeavy()
 //   - profile.Attached() for per-schema PRAGMAs on attached databases
 //
+// # Maintenance
+//
+// Maintenance operations are fluent chains that run through the writer, ordered
+// against other writes. [Manager.Vacuum], [Manager.IncrementalVacuum], and
+// [Manager.Checkpoint] end in a queued verb (Exec, Async, or Submit);
+// [Manager.Backup] ends in a direct Write (or Async/Submit).
+// [Manager.SetSecureDelete] toggles the secure_delete PRAGMA through the same
+// ordered path:
+//
+//	err := manager.Vacuum().Exec()
+//	err = manager.Checkpoint(checkpoint.Truncate).Exec()
+//	err = manager.SetSecureDelete(true)
+//
+// # Health Checks
+//
+// [Manager.Ping] reports whether each pool can produce a working connection,
+// returning an independent error per pool. [Manager.ReaderStats] and
+// [Manager.WriterStats] expose the underlying sql.DBStats for pool saturation,
+// and [Manager.WaitForIdle] blocks until all queued and batched writes drain.
+//
+//	if writerErr, _ := manager.Ping(); writerErr != nil {
+//		log.Printf("writer unreachable: %v", writerErr)
+//	}
+//
 // # Error Handling
 //
 // Failed async writes are captured in two queues: retriable failures in the
@@ -133,8 +168,16 @@
 // Configure them with RetryQueue and ErrorQueue; both are in-memory and bounded
 // by default, with optional per-queue persistence via DBPath.
 //
-//	if jobErr, found := manager.ErrorByID(jobID); found {
-//		log.Printf("job %d failed: %v", jobID, jobErr.Err)
+// Inspect a specific job with [Manager.ErrorByID] or [Manager.RetryByID], query
+// its state with [Manager.JobStatus] ("retrying", "failed", or "unknown"), and
+// drop a handled entry with [Manager.RemoveError]:
+//
+//	switch status, _ := manager.JobStatus(jobID); status {
+//	case "failed":
+//		if jobErr, found := manager.ErrorByID(jobID); found {
+//			log.Printf("job %d failed: %v", jobID, jobErr.Err)
+//		}
+//		manager.RemoveError(jobID) // stop tracking it once handled
 //	}
 //
 // # Custom SQLite Drivers
