@@ -21,7 +21,9 @@ import (
 // The actor selects on queue + quit only; a manager-level context never governs
 // its lifecycle, so a cancelled context can no longer strand it (refactor §2.3).
 // The queue is never closed, so a submit racing shutdown cannot panic on a
-// closed channel: submitters select on quit and back out instead.
+// closed channel: submitters select on quit and back out instead, and the
+// stopMu/stopped gate guarantees any send that does win its select lands
+// before drainAndStop collects the leftovers.
 type actor struct {
 	db           *sql.DB
 	queue        chan workItem
@@ -32,6 +34,18 @@ type actor struct {
 	writeCache   *stmtCache
 	shutdownOnce sync.Once
 	abandonOnce  sync.Once
+
+	// stopMu and stopped close the submit-vs-shutdown race. enqueue holds the
+	// read lock across its send; drainAndStop sets stopped under the write
+	// lock after the worker has exited and before collecting leftovers. A
+	// send that wins its select therefore lands before collection, and a
+	// submitter arriving later is turned away, so an accepted job can never
+	// be stranded on the queue. Without the gate, quit closed plus a queue
+	// with space makes both select cases ready and Go picks randomly.
+	// In-flight read lockers resolve promptly once quit is closed (every
+	// blocking select includes quit), so the closer is never held up.
+	stopMu  sync.RWMutex
+	stopped bool
 
 	// inFlight counts jobs that have been accepted but not yet completed: those
 	// still queued, the one executing, plus any failed async completion handed to
@@ -182,6 +196,13 @@ func (a *actor) drainAndStop(drainCtx context.Context, abort bool) []workItem {
 
 	a.events.Emit(Event{Type: EventWorkerStopped})
 
+	// The worker has exited. Bar further sends before collecting: in-flight
+	// enqueues (holding the read lock) finish first, so every accepted job is
+	// either already in the queue for collection below or was rejected.
+	a.stopMu.Lock()
+	a.stopped = true
+	a.stopMu.Unlock()
+
 	// Collect whatever is still buffered; these jobs never ran.
 	var remaining []workItem
 	for {
@@ -295,6 +316,15 @@ func (a *actor) running() bool {
 // acquire/release balance for a failed submit.
 func (a *actor) enqueue(ctx context.Context, item workItem) error {
 	a.acquire()
+
+	// Hold the read lock across the send so a successful enqueue is
+	// guaranteed to happen before drainAndStop's leftover collection.
+	a.stopMu.RLock()
+	defer a.stopMu.RUnlock()
+	if a.stopped {
+		a.release()
+		return ErrWorkerNotRunning
+	}
 
 	// Fast path: the queue has space.
 	select {

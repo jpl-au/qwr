@@ -2,7 +2,10 @@ package qwr
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -170,5 +173,169 @@ func TestCloseIdempotentAcrossShapes(t *testing.T) {
 	}
 	if err := mgr.CloseContext(context.Background()); err != nil {
 		t.Errorf("CloseContext after Close: %v", err)
+	}
+}
+
+// TestAbortReleasesInFlight verifies abandoned jobs release their in-flight
+// accounting so WaitForIdle cannot hang after an abort. Regression test:
+// routeAbandoned used to leak one acquisition per abandoned job.
+func TestAbortReleasesInFlight(t *testing.T) {
+	mgr := newTestMgr(t, Options{})
+	setupTable(t, mgr)
+
+	release := occupyActor(t, mgr)
+
+	for i := range 3 {
+		if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", i, "x").Async(); err != nil {
+			t.Fatalf("Async %d: %v", i, err)
+		}
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- mgr.Abort() }()
+
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+
+	if err := <-done; err != nil {
+		t.Fatalf("Abort: %v", err)
+	}
+
+	if got := mgr.actor.inFlight.Load(); got != 0 {
+		t.Errorf("inFlight = %d after Abort, want 0", got)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := mgr.WaitForIdle(ctx); err != nil {
+		t.Errorf("WaitForIdle after Abort: %v", err)
+	}
+}
+
+// TestAbortRoutesPendingBatchToDLQ verifies the pending auto-batch buffer is
+// flushed onto the queue at shutdown and, under Abort, routed to the
+// dead-letter queue. Regression test: Close used to clear the buffer before a
+// non-blocking submit (dropping it silently on failure) and otherwise waited
+// unboundedly for the batch to execute, defeating Abort's no-drain contract.
+func TestAbortRoutesPendingBatchToDLQ(t *testing.T) {
+	mgr := newTestMgr(t, Options{BatchSize: 100, BatchTimeout: time.Hour})
+	setupTable(t, mgr)
+
+	release := occupyActor(t, mgr)
+
+	const n = 3
+	ids := make([]int64, 0, n)
+	for i := range n {
+		id, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", i, "x").Batch()
+		if err != nil {
+			t.Fatalf("Batch %d: %v", i, err)
+		}
+		ids = append(ids, id)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- mgr.Abort() }()
+
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+
+	if err := <-done; err != nil {
+		t.Fatalf("Abort: %v", err)
+	}
+
+	for _, id := range ids {
+		je, found := mgr.ErrorByID(id)
+		if !found {
+			t.Errorf("batched query %d missing from dead-letter queue", id)
+			continue
+		}
+		if !errors.Is(je.Err, ErrManagerClosed) {
+			t.Errorf("batched query %d err = %v, want ErrManagerClosed", id, je.Err)
+		}
+	}
+}
+
+// TestCloseRunsPendingBatch verifies a clean Close executes the pending batch
+// buffer (flushed onto the queue and drained) so no batched write is lost.
+func TestCloseRunsPendingBatch(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "close_batch.db")
+	mgr, err := New(path, Options{BatchSize: 100, BatchTimeout: time.Hour}).Open()
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	setupTable(t, mgr)
+
+	for i := range 2 {
+		if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", i, "x").Batch(); err != nil {
+			t.Fatalf("Batch %d: %v", i, err)
+		}
+	}
+
+	if err := mgr.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatalf("raw open: %v", err)
+	}
+	defer db.Close()
+	var got int
+	if err := db.QueryRow("SELECT COUNT(*) FROM users").Scan(&got); err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if got != 2 {
+		t.Errorf("row count = %d after Close, want 2 (final batch must run)", got)
+	}
+}
+
+// TestSubmitDuringCloseNeverStrandsJob hammers Async submissions while the
+// manager closes and verifies every accepted job is accounted for: executed
+// (a completion event) or dead-lettered. Regression test: a submit racing
+// shutdown could land its job on the queue after the drain had collected the
+// leftovers, stranding it forever.
+func TestSubmitDuringCloseNeverStrandsJob(t *testing.T) {
+	mgr := newTestMgr(t, Options{})
+	getEvents := collectEvents(mgr)
+	setupTable(t, mgr)
+
+	var mu sync.Mutex
+	var accepted []int64
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for {
+				id, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "x").Async()
+				if err != nil {
+					return // shutdown reached this goroutine
+				}
+				mu.Lock()
+				accepted = append(accepted, id)
+				mu.Unlock()
+			}
+		})
+	}
+
+	time.Sleep(10 * time.Millisecond)
+	if err := mgr.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	wg.Wait()
+
+	completed := make(map[int64]bool)
+	for _, e := range getEvents() {
+		if e.Type == EventJobCompleted || e.Type == EventJobFailed {
+			completed[e.JobID] = true
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, id := range accepted {
+		if completed[id] {
+			continue
+		}
+		if _, found := mgr.ErrorByID(id); !found {
+			t.Errorf("job %d accepted but neither executed nor dead-lettered (stranded)", id)
+		}
 	}
 }

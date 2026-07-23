@@ -153,8 +153,13 @@ func (bc *batchCollector) routeDropped(queries []Query, err error) {
 	}
 }
 
-// Close flushes any pending batch and stops the timer.
-// Returns ErrQueueFull if the final batch cannot be submitted.
+// Close flushes any pending batch onto the actor queue and stops the timer.
+// It does not wait for the batch to execute: the shutdown drain that follows
+// decides its fate. A clean close drains the queue, running the batch ordered
+// after every earlier write; Abort (or an expired drain deadline) abandons the
+// queue and the batch's queries route to the dead-letter queue with the rest.
+// A batch that cannot be submitted at all is dead-lettered by submitBatch and
+// the submit error is returned.
 func (bc *batchCollector) Close() error {
 	bc.mutex.Lock()
 	defer bc.mutex.Unlock()
@@ -164,64 +169,7 @@ func (bc *batchCollector) Close() error {
 		bc.timer = nil
 	}
 
-	if len(bc.queries) == 0 {
-		return nil
-	}
-
-	bj := batchJob{
-		Queries:   make([]Query, len(bc.queries)),
-		id:        nextJobID(),
-		stmtCache: bc.actor.writeCache,
-	}
-	copy(bj.Queries, bc.queries)
-
-	bc.events.Emit(Event{
-		Type:        EventBatchFlushed,
-		BatchID:     bj.id,
-		BatchSize:   len(bc.queries),
-		BatchReason: "close",
-	})
-
-	// Process final batch
-	if bc.options.Inline == InlineOn && len(bc.queries) > 1 {
-		if combined, ok := bc.inlineInserts(bj.Queries); ok {
-			bc.events.Emit(Event{
-				Type:          EventBatchInlineOptimised,
-				BatchID:       bj.id,
-				OriginalCount: len(bj.Queries),
-				CombinedCount: len(combined),
-			})
-			bj.Queries = combined
-		}
-	}
-
-	bc.queries = bc.queries[:0]
-
-	// Synchronous submission for close
-	if !bc.actor.running() {
-		bc.events.Emit(Event{Type: EventBatchSubmitFailed, BatchID: bj.id, BatchReason: "worker_not_running"})
-		return ErrWorkerNotRunning
-	}
-
-	sink := newPendingResult()
-	item := workItem{
-		job:      bareBatch{batch: bj},
-		dispatch: DispatchAsync,
-		queuedAt: time.Now(),
-		sink:     sink,
-	}
-
-	bc.actor.acquire()
-	select {
-	case bc.actor.queue <- item:
-		bc.actor.emitQueued(item.job, DispatchAsync)
-		<-sink.done // Wait for completion during close
-		return nil
-	default:
-		bc.actor.release()
-		bc.events.Emit(Event{Type: EventBatchSubmitFailed, BatchID: bj.id, BatchReason: "queue_full"})
-		return ErrQueueFull
-	}
+	return bc.flushBatch("close")
 }
 
 // Discard drops the pending buffer in one shot and returns the dropped queries.

@@ -518,13 +518,32 @@ func (m *Manager) routeAbandoned(items []workItem) {
 
 		switch j := item.job.(type) {
 		case queryJob:
-			m.deadLetter(shutdownJobError(j.query()))
+			m.deadLetterAbandoned(j.query())
 		case batchOp:
 			for _, q := range j.batchQueries() {
-				m.deadLetter(shutdownJobError(q))
+				m.deadLetterAbandoned(q)
 			}
 		}
+
+		// Balance the acquire taken when the item was enqueued; the release
+		// normally happens in processJob, which abandoned items never reach.
+		// Without it inFlight never returns to zero and WaitForIdle hangs.
+		m.actor.release()
 	}
+}
+
+// deadLetterAbandoned records an abandoned query in the dead-letter queue,
+// expanding a combined inlined INSERT group back to its original per-row
+// queries (matching routeInlinedFailure) so callers can look up the job IDs
+// they were given at submission.
+func (m *Manager) deadLetterAbandoned(q Query) {
+	if len(q.inlined) > 0 {
+		for _, orig := range q.inlined {
+			m.deadLetter(shutdownJobError(orig))
+		}
+		return
+	}
+	m.deadLetter(shutdownJobError(q))
 }
 
 // shutdownJobError builds a dead-letter entry for a query abandoned at shutdown.
