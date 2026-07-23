@@ -35,10 +35,7 @@ func TestTransactionFuncCommit(t *testing.T) {
 	}
 
 	// Verify the row persisted.
-	row, _ := mgr.Query("SELECT COUNT(*) FROM users").ReadRow()
-	var count int
-	row.Scan(&count)
-	if count != 1 {
+	if count := readCount(t, mgr, "SELECT COUNT(*) FROM users"); count != 1 {
 		t.Errorf("got %d rows, want 1", count)
 	}
 }
@@ -60,10 +57,7 @@ func TestTransactionFuncRollback(t *testing.T) {
 	}
 
 	// Row should not exist - transaction was rolled back.
-	row, _ := mgr.Query("SELECT COUNT(*) FROM users").ReadRow()
-	var count int
-	row.Scan(&count)
-	if count != 0 {
+	if count := readCount(t, mgr, "SELECT COUNT(*) FROM users"); count != 0 {
 		t.Errorf("got %d rows, want 0 (rollback expected)", count)
 	}
 }
@@ -101,9 +95,14 @@ func TestTransactionFuncInterleavedReadWrite(t *testing.T) {
 	}
 
 	// Verify the derived row exists.
-	row, _ := mgr.Query("SELECT name FROM users WHERE id = ?", insertedID).ReadRow()
+	row, err := mgr.Query("SELECT name FROM users WHERE id = ?", insertedID).ReadRow()
+	if err != nil {
+		t.Fatalf("read derived row: %v", err)
+	}
 	var name string
-	row.Scan(&name)
+	if err := row.Scan(&name); err != nil {
+		t.Fatalf("scan derived name: %v", err)
+	}
 	if name != "derived" {
 		t.Errorf("name = %q, want derived", name)
 	}
@@ -170,10 +169,7 @@ func TestTransactionFuncPanicWrite(t *testing.T) {
 	}
 
 	// Row should not exist - transaction was rolled back.
-	row, _ := mgr.Query("SELECT COUNT(*) FROM users").ReadRow()
-	var count int
-	row.Scan(&count)
-	if count != 0 {
+	if count := readCount(t, mgr, "SELECT COUNT(*) FROM users"); count != 0 {
 		t.Errorf("got %d rows, want 0 (rollback expected)", count)
 	}
 }
@@ -203,10 +199,7 @@ func TestTransactionFuncPanicExec(t *testing.T) {
 		t.Fatalf("worker died: subsequent Exec failed: %v", err)
 	}
 
-	row, _ := mgr.Query("SELECT COUNT(*) FROM users WHERE name = ?", "after-panic").ReadRow()
-	var count int
-	row.Scan(&count)
-	if count != 1 {
+	if count := readCount(t, mgr, "SELECT COUNT(*) FROM users WHERE name = ?", "after-panic"); count != 1 {
 		t.Errorf("got %d rows, want 1 (worker should still be alive)", count)
 	}
 }
@@ -227,8 +220,8 @@ func TestTransactionFuncResult(t *testing.T) {
 	if result.ID() == 0 {
 		t.Error("expected non-zero ID")
 	}
-	if result.Duration() < 0 {
-		t.Error("expected non-negative duration")
+	if result.Duration() <= 0 {
+		t.Errorf("Duration() = %v, want a positive duration", result.Duration())
 	}
 	if result.Error() != nil {
 		t.Errorf("unexpected error: %v", result.Error())

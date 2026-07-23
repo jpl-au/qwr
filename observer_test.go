@@ -129,8 +129,8 @@ func TestObserverPattern(t *testing.T) {
 		if capturedEvent.SQL != sql {
 			t.Errorf("expected SQL %q, got %q", sql, capturedEvent.SQL)
 		}
-		if capturedEvent.ExecTime < 0 {
-			t.Error("expected non-negative ExecTime for completed job")
+		if capturedEvent.ExecTime <= 0 {
+			t.Errorf("ExecTime = %v, want a positive duration for a completed job", capturedEvent.ExecTime)
 		}
 		if capturedEvent.JobID == 0 {
 			t.Error("expected non-zero JobID")
@@ -171,8 +171,12 @@ func TestObserverPattern(t *testing.T) {
 
 		// Add two items with identical SQL to trigger inline optimisation
 		sql := "INSERT INTO users (name) VALUES (?)"
-		mgr.Query(sql, "batch1").Batch()
-		mgr.Query(sql, "batch2").Batch()
+		if _, err := mgr.Query(sql, "batch1").Batch(); err != nil {
+			t.Fatalf("batch1: %v", err)
+		}
+		if _, err := mgr.Query(sql, "batch2").Batch(); err != nil {
+			t.Fatalf("batch2: %v", err)
+		}
 		mgr.WaitForIdle(context.Background())
 
 		mu.Lock()

@@ -143,10 +143,7 @@ func TestUsePreparedStatements(t *testing.T) {
 	}
 
 	// Verify data was written
-	row, _ := mgr.Query("SELECT COUNT(*) FROM users").ReadRow()
-	var count int
-	row.Scan(&count)
-	if count != 1 {
+	if count := readCount(t, mgr, "SELECT COUNT(*) FROM users"); count != 1 {
 		t.Errorf("got %d rows, want 1", count)
 	}
 }

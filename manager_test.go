@@ -65,7 +65,8 @@ func TestEventsEmitted(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 
-	// Should have at least: WorkerStarted, ManagerOpened, ManagerClosing, WorkerStopped, ManagerClosed
+	// Should have at least: EventWorkerStarted, EventManagerOpened,
+	// EventShutdownStarted, EventWorkerStopped, EventShutdownComplete
 	hasOpened := false
 	hasClosing := false
 	hasClosed := false

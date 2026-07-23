@@ -224,7 +224,7 @@ func TestObserverManagerLifecycle(t *testing.T) {
 		types = append(types, e.Type)
 	}
 
-	// Verify order: WorkerStarted before ManagerOpened, ManagerClosing before ManagerClosed
+	// Verify order: EventWorkerStarted before EventManagerOpened, EventShutdownStarted before EventShutdownComplete
 	openedIdx := -1
 	closingIdx := -1
 	closedIdx := -1

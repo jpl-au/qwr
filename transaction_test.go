@@ -13,45 +13,34 @@ func TestTransaction(t *testing.T) {
 		tx := mgr.Transaction()
 		tx.Add("INSERT INTO users (name) VALUES (?)", "Alice")
 
-		_, err := tx.Exec()
-		if err != nil {
+		if _, err := tx.Exec(); err != nil {
 			t.Fatalf("exec failed: %v", err)
 		}
 
-		row, _ := mgr.Query("SELECT COUNT(*) FROM users").ReadRow()
-		var count int
-		row.Scan(&count)
-		if count != 1 {
+		if count := readCount(t, mgr, "SELECT COUNT(*) FROM users"); count != 1 {
 			t.Errorf("got %d rows after commit, want 1", count)
 		}
 	})
 
 	t.Run("rollback", func(t *testing.T) {
-		// Clear table first
-		mgr.Query("DELETE FROM users").Exec()
-
-		// For rollback we need to use Write() and manually handle the transaction
-		// since Exec() auto-commits
-		tx := mgr.Transaction()
-		tx.Add("INSERT INTO users (name) VALUES (?)", "Bob")
-
-		// Using Write() gives us a real sql.Tx we can rollback
-		result, err := tx.Write()
-		if err != nil {
-			t.Fatalf("write failed: %v", err)
+		if _, err := mgr.Query("DELETE FROM users").Exec(); err != nil {
+			t.Fatalf("clear table: %v", err)
 		}
 
-		// The transaction committed, verify it worked
-		row, _ := mgr.Query("SELECT COUNT(*) FROM users").ReadRow()
-		var count int
-		row.Scan(&count)
-		if count != 1 {
-			t.Errorf("got %d rows, want 1", count)
+		// A transaction rolls back as one unit when any statement fails. The
+		// second statement violates the primary-key constraint (id 1 is
+		// inserted twice), so the whole transaction must roll back and neither
+		// row may survive.
+		tx := mgr.Transaction().
+			Add("INSERT INTO users (id, name) VALUES (?, ?)", 1, "Alice").
+			Add("INSERT INTO users (id, name) VALUES (?, ?)", 1, "Bob")
+
+		if _, err := tx.Exec(); err == nil {
+			t.Fatal("expected the constraint-violating transaction to fail, got nil error")
 		}
 
-		// Note: QWR's Transaction doesn't expose rollback directly
-		// This test verifies transactions work, actual rollback would be
-		// application-specific error handling
-		_ = result
+		if count := readCount(t, mgr, "SELECT COUNT(*) FROM users"); count != 0 {
+			t.Errorf("got %d rows after rollback, want 0 (the first insert must not survive)", count)
+		}
 	})
 }

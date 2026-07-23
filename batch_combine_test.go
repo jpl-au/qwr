@@ -68,17 +68,21 @@ func TestCombineInsertGroup(t *testing.T) {
 
 	t.Run("string literal with parentheses", func(t *testing.T) {
 		// The placeholder pattern extraction captures everything after VALUES(,
-		// including the closing paren. A string literal containing parens would
-		// cause the pattern to include extra characters, and the placeholder
-		// count validation should catch the mismatch.
+		// including the closing paren. Whether or not the group combines, the
+		// result must not corrupt the string literal or invent placeholders.
 		queries := []Query{
 			{SQL: "INSERT INTO t (name) VALUES ('hello (world)')", Args: []any{}},
 			{SQL: "INSERT INTO t (name) VALUES ('hello (world)')", Args: []any{}},
 		}
-		_, _, ok := bc.combineInsertGroup(queries)
-		// 0 args but pattern contains no ?, so 0 == 0 - this may actually combine.
-		// The key check is that it doesn't panic or produce corrupt SQL.
-		_ = ok // outcome is acceptable either way
+		combinedSQL, combinedArgs, ok := bc.combineInsertGroup(queries)
+		if ok {
+			if got := strings.Count(combinedSQL, "'hello (world)'"); got != 2 {
+				t.Errorf("combined SQL has %d copies of the literal, want 2: %s", got, combinedSQL)
+			}
+			if len(combinedArgs) != 0 {
+				t.Errorf("combined args = %v, want none for these arg-free inserts", combinedArgs)
+			}
+		}
 	})
 
 	t.Run("string literal with question mark", func(t *testing.T) {
@@ -175,19 +179,22 @@ func TestCombineInsertGroup(t *testing.T) {
 	})
 
 	t.Run("nested parentheses in string literal", func(t *testing.T) {
-		// String literal containing nested parens and a real placeholder.
-		// Pattern extraction grabs everything from '(' after VALUES to end of string,
-		// which includes the literal. Placeholder count (2 from '?' in pattern)
-		// won't match args count (1), so validation rejects.
+		// String literal containing nested parens plus one real placeholder per
+		// tuple: 1 '?' matches 1 arg, so the group combines and the literal must
+		// survive intact in both tuples.
 		queries := []Query{
 			{SQL: "INSERT INTO t (a, b) VALUES (?, 'x(y)z')", Args: []any{1}},
 			{SQL: "INSERT INTO t (a, b) VALUES (?, 'x(y)z')", Args: []any{2}},
 		}
-		_, _, ok := bc.combineInsertGroup(queries)
-		// Pattern is "(?, 'x(y)z')" which has 1 '?', args has 1 - should combine.
-		// The nested parens in the string literal don't affect placeholder counting.
+		combinedSQL, combinedArgs, ok := bc.combineInsertGroup(queries)
 		if !ok {
-			t.Log("combine rejected - acceptable if placeholder validation is conservative")
+			t.Fatal("expected combine to succeed: 1 placeholder matches 1 arg per tuple")
+		}
+		if got := strings.Count(combinedSQL, "'x(y)z'"); got != 2 {
+			t.Errorf("combined SQL has %d copies of the literal, want 2: %s", got, combinedSQL)
+		}
+		if len(combinedArgs) != 2 {
+			t.Errorf("combined args = %v, want 2 (one per row)", combinedArgs)
 		}
 	})
 

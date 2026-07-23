@@ -76,6 +76,36 @@ func setupTable(t *testing.T, mgr *Manager) {
 	}
 }
 
+// readCount runs a single-integer query (typically a COUNT) and returns the
+// value, failing the test on any query or scan error rather than leaving a
+// ReadRow failure to nil-panic at Scan or a Scan error to be silently dropped.
+func readCount(t *testing.T, mgr *Manager, query string, args ...any) int {
+	t.Helper()
+	row, err := mgr.Query(query, args...).ReadRow()
+	if err != nil {
+		t.Fatalf("readCount query %q: %v", query, err)
+	}
+	var n int
+	if err := row.Scan(&n); err != nil {
+		t.Fatalf("readCount scan %q: %v", query, err)
+	}
+	return n
+}
+
+// waitForAbandon blocks until the actor's shutdown has signalled abandon (an
+// Abort, or an expired drain deadline). It gives shutdown-routing tests a
+// deterministic ordering point in place of a fixed sleep: once abandon is
+// closed, releasing an occupied actor leaves the queued jobs to be routed to
+// the dead-letter queue rather than drained.
+func waitForAbandon(t *testing.T, mgr *Manager) {
+	t.Helper()
+	select {
+	case <-mgr.actor.abandon:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for the abandon signal")
+	}
+}
+
 // dbBackend describes a storage backend tests run against.
 type dbBackend struct {
 	name string

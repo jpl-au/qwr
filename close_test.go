@@ -61,9 +61,9 @@ func TestAbortRoutesQueuedToDLQ(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- mgr.Abort() }()
 
-	// Let Abort close the abandon signal before releasing the actor, so the
-	// queued queries are abandoned rather than drained.
-	time.Sleep(50 * time.Millisecond)
+	// Wait until Abort has signalled abandon before releasing the actor, so
+	// the queued queries are abandoned rather than drained.
+	waitForAbandon(t, mgr)
 	close(release)
 
 	if err := <-done; err != nil {
@@ -112,7 +112,7 @@ func TestCloseContextDeadlineRoutesToDLQ(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- mgr.CloseContext(ctx) }()
 
-	time.Sleep(50 * time.Millisecond)
+	waitForAbandon(t, mgr)
 	close(release)
 
 	if err := <-done; err != nil {
@@ -194,7 +194,7 @@ func TestAbortReleasesInFlight(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- mgr.Abort() }()
 
-	time.Sleep(50 * time.Millisecond)
+	waitForAbandon(t, mgr)
 	close(release)
 
 	if err := <-done; err != nil {
@@ -235,7 +235,7 @@ func TestAbortRoutesPendingBatchToDLQ(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- mgr.Abort() }()
 
-	time.Sleep(50 * time.Millisecond)
+	waitForAbandon(t, mgr)
 	close(release)
 
 	if err := <-done; err != nil {

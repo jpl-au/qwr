@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/jpl-au/qwr/profile"
@@ -587,8 +588,9 @@ func TestResetReaderPoolWithConcurrentReads(t *testing.T) {
 	done := make(chan struct{})
 	panicked := make(chan string, 5)
 
+	var wg sync.WaitGroup
 	for range 5 {
-		go func() {
+		wg.Go(func() {
 			defer func() {
 				if r := recover(); r != nil {
 					panicked <- fmt.Sprintf("%v", r)
@@ -613,7 +615,7 @@ func TestResetReaderPoolWithConcurrentReads(t *testing.T) {
 					rows.Close()
 				}
 			}
-		}()
+		})
 	}
 
 	// Attach and reset while readers are active
@@ -625,6 +627,7 @@ func TestResetReaderPoolWithConcurrentReads(t *testing.T) {
 	}
 
 	close(done)
+	wg.Wait() // all readers have returned, so a late panic cannot be missed
 
 	// Verify no panics occurred
 	select {
@@ -708,8 +711,8 @@ func TestRenamedGetters(t *testing.T) {
 	if mgr.WriterProfile() == nil {
 		t.Error("WriterProfile() returned nil")
 	}
-	if mgr.Errors() == nil {
-		// Errors() returns nil when queue is empty - that's fine
+	if errs := mgr.Errors(); len(errs) != 0 {
+		t.Errorf("Errors() on a fresh manager = %d entries, want 0", len(errs))
 	}
 	_, found := mgr.ErrorByID(999)
 	if found {
