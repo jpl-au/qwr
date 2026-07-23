@@ -378,3 +378,36 @@ func TestAbortRoutesDeclarativeTransactionToDLQ(t *testing.T) {
 		t.Errorf("err = %v, want ErrManagerClosed", je.Err)
 	}
 }
+
+// TestCloseDeadlineExpiryRoutesToDLQ verifies that Close's drain is bounded by
+// Options.CloseDeadline: when the deadline expires with jobs still queued,
+// those jobs route to the dead-letter queue. This is the Options.CloseDeadline
+// counterpart to TestCloseContextDeadlineRoutesToDLQ (which uses CloseContext).
+func TestCloseDeadlineExpiryRoutesToDLQ(t *testing.T) {
+	mgr := newTestMgr(t, Options{CloseDeadline: 50 * time.Millisecond})
+	setupTable(t, mgr)
+
+	release := occupyActor(t, mgr)
+
+	const n = 3
+	for i := range n {
+		if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", i, "x").Async(); err != nil {
+			t.Fatalf("Async %d: %v", i, err)
+		}
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- mgr.Close() }()
+
+	// The blocking op holds the actor past the 50ms deadline, so the deadline
+	// expiry closes abandon; wait for that rather than a fixed sleep.
+	waitForAbandon(t, mgr)
+	close(release)
+
+	if err := <-done; err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if got := mgr.errorQueue.Count(); got != n {
+		t.Errorf("dead-letter count = %d, want %d after CloseDeadline expiry", got, n)
+	}
+}

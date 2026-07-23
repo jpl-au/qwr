@@ -2,12 +2,15 @@ package qwr
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jpl-au/qwr/backup"
@@ -320,5 +323,71 @@ func TestBackupLargeMultiStep(t *testing.T) {
 	}
 	if info.Size() < 12*1024*1024 {
 		t.Errorf("backup size = %d, want >= 12MiB", info.Size())
+	}
+}
+
+// noBackupConn wraps a driver.Conn but, because it embeds only the driver.Conn
+// interface, does not expose the concrete driver's NewBackup method. So the
+// online-backup API type assertion in backupAPI fails and the Default method
+// must fall back to VACUUM INTO.
+type noBackupConn struct{ driver.Conn }
+
+type noBackupDriver struct{ real driver.Driver }
+
+func (d noBackupDriver) Open(dsn string) (driver.Conn, error) {
+	c, err := d.real.Open(dsn)
+	if err != nil {
+		return nil, err
+	}
+	return noBackupConn{c}, nil
+}
+
+func init() {
+	if drv, err := sqliteDriver(); err == nil {
+		sql.Register("qwr-nobackup", noBackupDriver{real: drv})
+	}
+}
+
+// TestBackupDefaultFallback verifies backup.Default falls back to VACUUM INTO
+// (emitting EventBackupFallback) when the driver does not support the online
+// backup API.
+func TestBackupDefaultFallback(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.db")
+	dest := filepath.Join(dir, "backup.db")
+
+	reader, err := sql.Open("qwr-nobackup", src)
+	if err != nil {
+		t.Fatalf("open reader: %v", err)
+	}
+	writer, err := sql.Open("qwr-nobackup", src)
+	if err != nil {
+		t.Fatalf("open writer: %v", err)
+	}
+	mgr, err := NewSQL(reader, writer).Open()
+	if err != nil {
+		t.Fatalf("open manager: %v", err)
+	}
+	defer mgr.Close()
+
+	if _, err := mgr.Query("CREATE TABLE t (id INTEGER)").Exec(); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := mgr.Query("INSERT INTO t (id) VALUES (1)").Exec(); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+
+	var fallback atomic.Int64
+	mgr.SubscribeFiltered(func(e Event) { fallback.Add(1) },
+		func(et EventType) bool { return et == EventBackupFallback })
+
+	if err := mgr.Backup(dest, backup.Default).Write(); err != nil {
+		t.Fatalf("backup Default: %v", err)
+	}
+	if fallback.Load() == 0 {
+		t.Error("EventBackupFallback not emitted; Default did not fall back to VACUUM INTO")
+	}
+	if info, err := os.Stat(dest); err != nil || info.Size() == 0 {
+		t.Errorf("fallback backup produced no output (err=%v)", err)
 	}
 }

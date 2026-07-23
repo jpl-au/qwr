@@ -3,6 +3,7 @@ package qwr
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -189,5 +190,92 @@ func TestManualRetryNeverDoublesWithScheduler(t *testing.T) {
 	}
 	if n != 1 {
 		t.Errorf("row count = %d, want 1 (job must execute exactly once)", n)
+	}
+}
+
+// TestAutoRetrySucceeds verifies the happy path: a retriable failure is
+// auto-resubmitted by the scheduler, the resubmission executes the real
+// statement and succeeds, and the backlog entry is cleared.
+func TestAutoRetrySucceeds(t *testing.T) {
+	mgr, err := New(testDSN(t)).
+		RetryQueue(RetryQueueConfig{MaxSize: 100, AutoRetry: true, MaxRetries: 3, BaseDelay: 20 * time.Millisecond}).
+		Open()
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer mgr.Close()
+	setupTable(t, mgr)
+
+	var scheduled, started atomic.Int64
+	mgr.SubscribeFiltered(func(e Event) {
+		switch e.Type {
+		case EventRetryScheduled:
+			scheduled.Add(1)
+		case EventRetryStarted:
+			started.Add(1)
+		}
+	}, RetryEvents())
+
+	// Inject a retriable (SQLITE_BUSY) failure carrying a real INSERT. The
+	// scheduler resubmits it; the resubmission runs the INSERT and succeeds.
+	id := nextJobID()
+	q := Query{id: id, SQL: "INSERT INTO users (name) VALUES (?)", Args: []any{"retry-me"}, async: true}
+	mgr.actor.acquire()
+	mgr.actor.done <- completion{
+		job:      bareQuery{Query: q},
+		result:   jobResult{id: id, err: codedError{code: 5, msg: "database is locked"}},
+		dispatch: DispatchAsync,
+	}
+
+	if !eventually(func() bool {
+		return readCount(t, mgr, "SELECT COUNT(*) FROM users WHERE name = ?", "retry-me") == 1
+	}) {
+		t.Fatal("auto-retry did not resubmit and insert the row")
+	}
+	if !eventually(func() bool { _, found := mgr.RetryByID(id); return !found }) {
+		t.Error("backlog entry still present after a successful auto-retry")
+	}
+	if scheduled.Load() == 0 {
+		t.Error("EventRetryScheduled not emitted")
+	}
+	if started.Load() == 0 {
+		t.Error("EventRetryStarted not emitted")
+	}
+}
+
+// TestRetryExhaustionToDLQ verifies a retriable failure that has used up
+// MaxRetries is moved from the backlog to the dead-letter queue and emits
+// EventRetryExhausted rather than being rescheduled forever.
+func TestRetryExhaustionToDLQ(t *testing.T) {
+	mgr, err := New(testDSN(t)).
+		RetryQueue(RetryQueueConfig{MaxSize: 100, AutoRetry: true, MaxRetries: 3, BaseDelay: time.Hour}).
+		Open()
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer mgr.Close()
+
+	var exhausted atomic.Int64
+	mgr.SubscribeFiltered(func(e Event) { exhausted.Add(1) },
+		func(et EventType) bool { return et == EventRetryExhausted })
+
+	// A retriable failure already at MaxRetries (retries=3).
+	id := nextJobID()
+	q := Query{id: id, SQL: "INSERT INTO t VALUES (1)", async: true, retries: 3}
+	mgr.actor.acquire()
+	mgr.actor.done <- completion{
+		job:      bareQuery{Query: q},
+		result:   jobResult{id: id, err: codedError{code: 5, msg: "database is locked"}},
+		dispatch: DispatchAsync,
+	}
+
+	if !eventually(func() bool { _, found := mgr.ErrorByID(id); return found }) {
+		t.Error("exhausted retry was not moved to the dead-letter queue")
+	}
+	if _, found := mgr.RetryByID(id); found {
+		t.Error("exhausted entry is still in the retry backlog")
+	}
+	if exhausted.Load() == 0 {
+		t.Error("EventRetryExhausted not emitted")
 	}
 }

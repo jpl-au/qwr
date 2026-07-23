@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jpl-au/qwr/checkpoint"
 )
@@ -244,5 +245,49 @@ func TestFreshDatabaseUsesWriterPageSize(t *testing.T) {
 	}
 	if pageSize != 8192 {
 		t.Errorf("fresh database page_size = %d, want 8192 (WriteBalanced)", pageSize)
+	}
+}
+
+// TestContextCancelInterruptsRunningStatement verifies that cancelling a
+// per-call context interrupts a statement that is already executing (the
+// driver receives sqlite3_interrupt), not just one still queued. The proof
+// that the statement was actually interrupted is that the writer is free
+// afterwards: a follow-up write completes promptly instead of wedging behind
+// a runaway statement.
+func TestContextCancelInterruptsRunningStatement(t *testing.T) {
+	opts := DefaultOptions
+	opts.UseContexts = true
+	opts.JobTimeout = time.Hour // don't let the timeout mask the cancellation
+	mgr := newTestMgr(t, opts)
+	defer mgr.Close()
+	setupTable(t, mgr)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		// A recursive CTE that never terminates on its own.
+		_, err := mgr.Query("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c").
+			WithContext(ctx).Exec()
+		done <- err
+	}()
+
+	time.Sleep(150 * time.Millisecond) // let the statement start running
+	cancel()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("Exec after cancel = %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancellation did not return; the running statement was not interrupted")
+	}
+
+	// The writer must be free: if the runaway statement were still spinning
+	// (not interrupted), this queued write would time out behind it.
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel2()
+	if _, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "after").WithContext(ctx2).Exec(); err != nil {
+		t.Fatalf("writer wedged after cancellation (statement not interrupted): %v", err)
 	}
 }
