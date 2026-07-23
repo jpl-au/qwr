@@ -681,6 +681,9 @@ func (m *Manager) ClearRetryable() {
 }
 
 // RetryJob manually resubmits a failed job from the retry backlog by its ID.
+// Removing the backlog entry is the claim: exactly one of a manual retry and
+// the auto-retry scheduler wins it, so the job can never execute twice. A
+// transaction entry resubmits as a whole transaction, preserving atomicity.
 func (m *Manager) RetryJob(jobID int64) error {
 	if m.closed.Load() {
 		return ErrManagerClosed
@@ -694,19 +697,41 @@ func (m *Manager) RetryJob(jobID int64) error {
 		return ErrJobNotFound
 	}
 
-	retryQuery := jobError.CreateRetryQuery()
-	retryQuery.async = true
+	// Claim before submitting; a concurrent claimant winning the removal owns
+	// the resubmission instead.
+	if !m.retryQueue.Remove(jobID) {
+		return ErrJobNotFound
+	}
+
+	// A transaction entry replays as a whole declarative transaction (every
+	// statement, one atomic unit); anything else replays as a single query.
+	var j job
+	if jobError.JobType == JobTypeTransaction {
+		queries := make([]Query, len(jobError.Statements))
+		for i, s := range jobError.Statements {
+			queries[i] = Query{SQL: s.SQL, Args: s.Args, async: true}
+		}
+		j = bareTx{tx: &Transaction{
+			queries: queries,
+			id:      jobError.JobID,
+			retries: jobError.Attempt + 1,
+			manager: m,
+		}}
+	} else {
+		q := jobError.CreateRetryQuery()
+		q.async = true
+		j = bareQuery{Query: q}
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), m.options.QueueSubmitTimeout)
 	defer cancel()
 
-	_, err := m.actor.submit(ctx, bareQuery{Query: retryQuery}, DispatchAsync)
-	if err != nil {
+	if _, err := m.actor.submit(ctx, j, DispatchAsync); err != nil {
+		// Restore the claimed entry so the failure stays inspectable and can
+		// be retried again.
+		m.retryQueue.Store(jobError)
 		return fmt.Errorf("%w: %v", ErrRetrySubmissionFailed, err)
 	}
-
-	// Remove from the retry backlog since we successfully resubmitted.
-	m.retryQueue.Remove(jobID)
 	return nil
 }
 

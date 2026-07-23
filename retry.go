@@ -133,11 +133,18 @@ func (s *scheduler) run() {
 	}
 }
 
-// resubmit hands a due entry back to the actor. A successful submit removes the
-// backlog entry; a submit failure re-arms the entry (without burning a retry
-// attempt) until MaxSubmitStallDuration is exceeded, at which point it routes to
-// the DLQ with ErrSubmitStalled (refactor §2.12).
+// resubmit hands a due entry back to the actor. Removing the backlog entry
+// first is the claim: a manual RetryJob may have already claimed and
+// resubmitted this job, and running it here as well would execute the write
+// twice, so an entry that is no longer in the backlog is skipped. A submit
+// failure restores the backlog entry and re-arms (without burning a retry
+// attempt) until MaxSubmitStallDuration is exceeded, at which point it routes
+// to the DLQ with ErrSubmitStalled (refactor §2.12).
 func (s *scheduler) resubmit(e *retryEntry) {
+	if s.retryQueue != nil && !s.retryQueue.Remove(e.jobErr.JobID) {
+		return
+	}
+
 	attempt := e.jobErr.Attempt + 1
 	s.events.Emit(Event{Type: EventRetryStarted, JobID: e.jobErr.JobID, Attempt: attempt})
 
@@ -146,12 +153,8 @@ func (s *scheduler) resubmit(e *retryEntry) {
 	cancel()
 
 	if err == nil {
-		// Resubmitted: the entry leaves the scheduler. Remove it from the
-		// backlog; if the retry fails again the router re-stores it with the
-		// incremented attempt.
-		if s.retryQueue != nil {
-			s.retryQueue.Remove(e.jobErr.JobID)
-		}
+		// Resubmitted; if the retry fails again the router re-stores it with
+		// the incremented attempt.
 		return
 	}
 
@@ -164,14 +167,15 @@ func (s *scheduler) resubmit(e *retryEntry) {
 	if s.maxStall > 0 && time.Since(e.firstSubmitFailureAt) > s.maxStall {
 		je := e.jobErr
 		je.Err = ErrSubmitStalled
-		if s.retryQueue != nil {
-			s.retryQueue.Remove(je.JobID)
-		}
 		s.deadLetter(je)
 		s.events.Emit(Event{Type: EventRetrySubmitFailed, JobID: je.JobID, Err: ErrSubmitStalled})
 		return
 	}
 
+	// Restore the claimed entry so the job stays inspectable while it waits.
+	if s.retryQueue != nil {
+		s.retryQueue.Store(e.jobErr)
+	}
 	e.jobErr.CalculateNextRetry(s.config.BaseDelay)
 	e.nextRetryAt = e.jobErr.nextRetryAt
 	heap.Push(&s.h, e)

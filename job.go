@@ -338,9 +338,10 @@ func (je *JobError) CalculateNextRetry(baseDelay time.Duration) {
 	je.nextRetryAt = time.Now().Add(delay)
 }
 
-// CreateRetryQuery rebuilds a single-statement query for manual resubmission via
-// RetryJob, with the attempt count advanced. Retry-backlog entries are always
-// single-statement, so the first statement is the one to replay.
+// CreateRetryQuery rebuilds a single-statement query for manual resubmission
+// via RetryJob, with the attempt count advanced. Transaction entries carry
+// multiple statements and RetryJob rebuilds them whole, never through this
+// path.
 func (je JobError) CreateRetryQuery() Query {
 	var s Statement
 	if len(je.Statements) > 0 {

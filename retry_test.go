@@ -1,6 +1,7 @@
 package qwr
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -87,5 +88,106 @@ func TestCalculateNextRetryCaps(t *testing.T) {
 	}
 	if delay > 2*maxRetryDelay {
 		t.Fatalf("delay not capped: %v (cap ~%v)", delay, maxRetryDelay)
+	}
+}
+
+// TestRetryJobReplaysWholeTransaction verifies a manual retry of a failed
+// declarative transaction resubmits every statement as one transaction.
+// Regression test: RetryJob rebuilt only Statements[0] as a standalone query,
+// silently dropping the rest and breaking the transaction's atomicity.
+func TestRetryJobReplaysWholeTransaction(t *testing.T) {
+	mgr := newTestMgr(t, Options{})
+	defer mgr.Close()
+	setupTable(t, mgr)
+
+	const jobID = 424242
+	mgr.retryQueue.Store(JobError{
+		JobID:   jobID,
+		JobType: JobTypeTransaction,
+		Statements: []Statement{
+			{SQL: "INSERT INTO users (name) VALUES (?)", Args: []any{"first"}},
+			{SQL: "INSERT INTO users (name) VALUES (?)", Args: []any{"second"}},
+		},
+		Err: errors.New("database is locked"),
+	})
+
+	if err := mgr.RetryJob(jobID); err != nil {
+		t.Fatalf("RetryJob: %v", err)
+	}
+
+	if !eventually(func() bool {
+		row, err := mgr.Query("SELECT COUNT(*) FROM users").ReadRow()
+		if err != nil {
+			return false
+		}
+		var n int
+		if err := row.Scan(&n); err != nil {
+			return false
+		}
+		return n == 2
+	}) {
+		t.Fatal("transaction retry did not execute all statements (want 2 rows)")
+	}
+	if _, found := mgr.RetryByID(jobID); found {
+		t.Error("backlog entry still present after successful manual retry")
+	}
+}
+
+// TestManualRetryNeverDoublesWithScheduler verifies a manual RetryJob and the
+// auto-retry scheduler cannot both execute the same job: removing the backlog
+// entry is the claim, and only the claimant resubmits. Regression test: the
+// scheduler's heap entry fired regardless of the manual retry, so the write
+// ran twice.
+func TestManualRetryNeverDoublesWithScheduler(t *testing.T) {
+	mgr, err := New(testDSN(t)).
+		RetryQueue(RetryQueueConfig{MaxSize: 100, AutoRetry: true, MaxRetries: 3, BaseDelay: 50 * time.Millisecond}).
+		Open()
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer mgr.Close()
+	setupTable(t, mgr)
+
+	// A retriable failure carrying a real statement, so both retry paths
+	// would insert a row if allowed to run.
+	const jobID = 7
+	q := Query{id: jobID, SQL: "INSERT INTO users (name) VALUES (?)", Args: []any{"once"}, async: true}
+	mgr.actor.acquire()
+	mgr.actor.done <- completion{
+		job:      bareQuery{Query: q},
+		result:   jobResult{id: jobID, err: codedError{code: 5, msg: "database is locked"}},
+		dispatch: DispatchAsync,
+	}
+
+	if !eventually(func() bool { _, found := mgr.RetryByID(jobID); return found }) {
+		t.Fatal("retriable failure was not captured")
+	}
+
+	// Manual retry races the scheduler's 50ms heap entry; whichever claims the
+	// backlog entry owns the resubmission, so ErrJobNotFound just means the
+	// scheduler won.
+	if err := mgr.RetryJob(jobID); err != nil && !errors.Is(err, ErrJobNotFound) {
+		t.Fatalf("RetryJob: %v", err)
+	}
+
+	// Give the scheduler's heap entry ample time to fire (and be skipped),
+	// then confirm the write ran exactly once.
+	time.Sleep(300 * time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := mgr.WaitForIdle(ctx); err != nil {
+		t.Fatalf("WaitForIdle: %v", err)
+	}
+
+	row, err := mgr.Query("SELECT COUNT(*) FROM users").ReadRow()
+	if err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	var n int
+	if err := row.Scan(&n); err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if n != 1 {
+		t.Errorf("row count = %d, want 1 (job must execute exactly once)", n)
 	}
 }
