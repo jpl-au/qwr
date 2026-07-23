@@ -98,8 +98,9 @@ func (qb *QueryBuilder) GenID() *QueryBuilder {
 	return qb
 }
 
-// ID returns the job ID assigned to this query, or 0 if none has been fixed yet
-// (call GenID first, or read it from the terminal verb's result/return value).
+// ID returns the job ID assigned to this query, or "" if none has been fixed
+// yet (call GenID first, or read it from the terminal verb's result/return
+// value).
 func (qb *QueryBuilder) ID() JobID {
 	return qb.query.id
 }

@@ -200,9 +200,15 @@ func (s *scheduler) drain() {
 	}
 }
 
-// deadLetter stores a terminal failure in the dead-letter queue when one is
+// deadLetter routes a terminal failure to the dead-letter queue when one is
 // configured. When it is not, the failure has already surfaced via events.
+// The retry-backlog entry is removed first so the job is never recorded in
+// both queues (a stalled resubmit already claimed its entry, so the removal
+// is a no-op there; shutdown's drain paths rely on it).
 func (s *scheduler) deadLetter(je JobError) {
+	if s.retryQueue != nil {
+		s.retryQueue.Remove(je.JobID)
+	}
 	if s.errorQueue != nil {
 		s.errorQueue.Store(je)
 	}

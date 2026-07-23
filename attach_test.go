@@ -772,3 +772,28 @@ func TestAttachDuplicateAliasCaseInsensitive(t *testing.T) {
 		t.Fatalf("Open err = %v, want ErrAttachDuplicateAlias", err)
 	}
 }
+
+// TestAttachRuntimeDuplicateAliasCaseInsensitive verifies the runtime Attach
+// guard matches the builder's: an alias differing only in case from an existing
+// attachment is rejected with ErrAttachDuplicateAlias, not passed through to
+// fail inside SQLite with a raw driver error.
+func TestAttachRuntimeDuplicateAliasCaseInsensitive(t *testing.T) {
+	dir := t.TempDir()
+	a := filepath.Join(dir, "a.db")
+	b := filepath.Join(dir, "b.db")
+
+	setupAttachDB(t, a)
+	setupAttachDB(t, b)
+
+	mgr, err := New(filepath.Join(dir, "main.db")).
+		Attach("cache", a).
+		Open()
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer mgr.Close()
+
+	if err := mgr.Attach("Cache", b); !errors.Is(err, ErrAttachDuplicateAlias) {
+		t.Errorf(`Attach("Cache") after "cache" err = %v, want ErrAttachDuplicateAlias`, err)
+	}
+}

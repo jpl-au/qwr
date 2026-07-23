@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -503,12 +504,14 @@ func (m *Manager) doClose(drainCtx context.Context, abort bool) error {
 	return errors.Join(errs...)
 }
 
-// routeAbandoned sends jobs that were still queued at shutdown to the
-// dead-letter queue and resolves any waiting Exec/Submit handle so it does not
-// block forever. Each abandoned job carries ErrManagerClosed: it never ran.
-// Query and batch jobs record their statements; callback transactions have no
-// statements to record (consistent with the current multi-statement DLQ
-// limitation) and surface only through their handle.
+// routeAbandoned resolves every job still queued at shutdown with
+// ErrManagerClosed (so a blocked Exec/Submit caller does not wait forever) and
+// dead-letters the async ones. Sync jobs are never dead-lettered: their caller
+// receives the error through the resolved sink and owns it, matching route()'s
+// async-only routing. Each abandoned job never ran. Query and batch jobs
+// record their statements; callback transactions have no statements to record
+// (consistent with the current multi-statement DLQ limitation) and surface
+// only through their handle.
 func (m *Manager) routeAbandoned(items []workItem) {
 	for _, item := range items {
 		if item.sink != nil {
@@ -516,19 +519,22 @@ func (m *Manager) routeAbandoned(items []workItem) {
 			close(item.sink.done)
 		}
 
-		switch j := item.job.(type) {
-		case queryJob:
-			m.deadLetterAbandoned(j.query())
-		case batchOp:
-			for _, q := range j.batchQueries() {
-				m.deadLetterAbandoned(q)
+		if item.dispatch == DispatchAsync {
+			switch j := item.job.(type) {
+			case queryJob:
+				m.deadLetterAbandoned(j.query())
+			case batchOp:
+				for _, q := range j.batchQueries() {
+					m.deadLetterAbandoned(q)
+				}
+			case txJob:
+				// A declarative transaction abandoned at shutdown captures its
+				// whole statement set in one grouped entry, matching how a
+				// failed async transaction routes (§2.7). Callback
+				// transactions have no statements to record and surface only
+				// through their handle.
+				m.deadLetter(shutdownTxError(j.id(), j.statements()))
 			}
-		case txJob:
-			// A declarative transaction abandoned at shutdown captures its
-			// whole statement set in one grouped entry, matching how a failed
-			// async transaction routes (§2.7). Callback transactions have no
-			// statements to record and surface only through their handle.
-			m.deadLetter(shutdownTxError(j.id(), j.statements()))
 		}
 
 		// Balance the acquire taken when the item was enqueued; the release
@@ -795,9 +801,11 @@ func (m *Manager) Attach(alias, path string, p ...*profile.Profile) error {
 	m.attachMu.Lock()
 	defer m.attachMu.Unlock()
 
-	// Check for duplicate alias across existing attachments
+	// Check for duplicate alias across existing attachments. SQLite schema
+	// names are case-insensitive, so compare case-folded, matching the
+	// builder's Open-time check.
 	for _, existing := range m.attachments {
-		if existing.alias == alias {
+		if strings.EqualFold(existing.alias, alias) {
 			return fmt.Errorf("%w: %q", ErrAttachDuplicateAlias, alias)
 		}
 	}

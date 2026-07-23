@@ -92,6 +92,40 @@ func TestCalculateNextRetryCaps(t *testing.T) {
 	}
 }
 
+// TestSchedulerCloseRemovesBacklogEntry verifies a retriable failure still
+// pending on the scheduler heap at Close is routed to the dead-letter queue
+// and removed from the retry backlog. Regression test: shutdown used to
+// dead-letter the heap entry while leaving the backlog entry in place, so the
+// same failure was recorded in both queues (and, with persistence on both,
+// twice on disk).
+func TestSchedulerCloseRemovesBacklogEntry(t *testing.T) {
+	// A long BaseDelay guarantees the retry is still pending on the heap at
+	// Close.
+	mgr, err := New(testDSN(t)).
+		RetryQueue(RetryQueueConfig{MaxSize: 100, AutoRetry: true, MaxRetries: 3, BaseDelay: time.Hour}).
+		ErrorQueue(QueueConfig{MaxSize: 100}).
+		Open()
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	injectFailure(mgr, "1", DispatchAsync, codedError{code: 5, msg: "database is locked"})
+	if !eventually(func() bool { _, found := mgr.RetryByID("1"); return found }) {
+		t.Fatal("retriable failure was not captured in the retry backlog")
+	}
+
+	if err := mgr.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	if _, found := mgr.ErrorByID("1"); !found {
+		t.Error("pending retry was not routed to the dead-letter queue at Close")
+	}
+	if _, found := mgr.RetryByID("1"); found {
+		t.Error("backlog entry still present after Close; the failure is recorded in both queues")
+	}
+}
+
 // TestRetryJobReplaysWholeTransaction verifies a manual retry of a failed
 // declarative transaction resubmits every statement as one transaction.
 // Regression test: RetryJob rebuilt only Statements[0] as a standalone query,

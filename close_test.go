@@ -379,6 +379,62 @@ func TestAbortRoutesDeclarativeTransactionToDLQ(t *testing.T) {
 	}
 }
 
+// TestAbandonedSyncExecNotDeadLettered verifies a queued sync Exec abandoned
+// at shutdown resolves its caller with ErrManagerClosed but is NOT recorded in
+// the dead-letter queue: sync failures are owned by the caller, matching
+// route()'s async-only routing. An async job abandoned alongside it is still
+// dead-lettered. Regression test: routeAbandoned used to dead-letter every
+// abandoned job regardless of dispatch, so an Exec failure was double-reported.
+func TestAbandonedSyncExecNotDeadLettered(t *testing.T) {
+	mgr := newTestMgr(t, Options{})
+	setupTable(t, mgr)
+
+	release := occupyActor(t, mgr)
+
+	// A queued async job: must still be dead-lettered on abort.
+	asyncID, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "async").Async()
+	if err != nil {
+		t.Fatalf("Async: %v", err)
+	}
+
+	// A queued sync Exec: blocks until shutdown resolves its sink.
+	execErr := make(chan error, 1)
+	go func() {
+		_, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "sync").Exec()
+		execErr <- err
+	}()
+
+	// Wait until both jobs are on the queue behind the blocking op, so the
+	// abort abandons them rather than racing the Exec goroutine's submit.
+	if !eventually(func() bool { return len(mgr.actor.queue) == 2 }) {
+		t.Fatal("queued jobs did not land on the actor queue")
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- mgr.Abort() }()
+	waitForAbandon(t, mgr)
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("Abort: %v", err)
+	}
+
+	select {
+	case err := <-execErr:
+		if !errors.Is(err, ErrManagerClosed) {
+			t.Errorf("abandoned Exec err = %v, want ErrManagerClosed", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("abandoned Exec never returned; its sink was not resolved")
+	}
+
+	if _, found := mgr.ErrorByID(asyncID); !found {
+		t.Error("abandoned async job missing from the dead-letter queue")
+	}
+	if got := mgr.errorQueue.Count(); got != 1 {
+		t.Errorf("dead-letter count = %d, want 1 (async only; the sync Exec must not be recorded)", got)
+	}
+}
+
 // TestCloseDeadlineExpiryRoutesToDLQ verifies that Close's drain is bounded by
 // Options.CloseDeadline: when the deadline expires with jobs still queued,
 // those jobs route to the dead-letter queue. This is the Options.CloseDeadline

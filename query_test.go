@@ -252,7 +252,7 @@ func TestGenIDPreassignsJobID(t *testing.T) {
 	if auto, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "c").Async(); err != nil {
 		t.Fatalf("Async auto: %v", err)
 	} else if auto == "" {
-		t.Error("auto-assigned id is 0")
+		t.Error("auto-assigned id is empty")
 	}
 }
 

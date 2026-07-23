@@ -134,7 +134,7 @@ func TestBackupAsync(t *testing.T) {
 		t.Fatalf("async backup submit: %v", err)
 	}
 	if id == "" {
-		t.Error("expected a non-zero job id")
+		t.Error("expected a non-empty job id")
 	}
 
 	if err := mgr.WaitForIdle(context.Background()); err != nil {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 )
 
@@ -81,12 +82,13 @@ func (c *connInit) addAttachment(att attachment) {
 	c.attachments = append(c.attachments, att)
 }
 
-// hasAlias reports whether the given alias is already attached.
+// hasAlias reports whether the given alias is already attached. SQLite schema
+// names are case-insensitive, so the comparison is case-folded.
 func (c *connInit) hasAlias(alias string) bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	for _, att := range c.attachments {
-		if att.alias == alias {
+		if strings.EqualFold(att.alias, alias) {
 			return true
 		}
 	}
