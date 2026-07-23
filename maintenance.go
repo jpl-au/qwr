@@ -61,7 +61,7 @@ func (m *Manager) IncrementalVacuum(pages int, schema ...string) *maintenanceOp 
 		op.buildErr = fmt.Errorf("invalid pages value: must be non-negative, got %d", pages)
 		return op
 	}
-	prefix := "PRAGMA"
+	prefix := "PRAGMA "
 	if len(schema) > 0 && schema[0] != "" {
 		if err := validSchema(schema[0]); err != nil {
 			op.buildErr = err
@@ -91,7 +91,7 @@ func (m *Manager) Checkpoint(mode checkpoint.Mode, schema ...string) *maintenanc
 		op.buildErr = fmt.Errorf("%w: %q", checkpoint.ErrInvalidMode, mode)
 		return op
 	}
-	prefix := "PRAGMA"
+	prefix := "PRAGMA "
 	if len(schema) > 0 && schema[0] != "" {
 		if err := validSchema(schema[0]); err != nil {
 			op.buildErr = err
