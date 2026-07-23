@@ -111,16 +111,18 @@ func NewSQL(reader, writer *sql.DB, opts ...Options) *qwrBuilder {
 		manager.options = DefaultOptions
 	}
 
-	// Automatically disable reader/writer if nil connections are provided
+	// Validate and set defaults for options
+	manager.options.Validate()
+
+	// Automatically disable reader/writer if nil connections are provided.
+	// Applied after Validate so the "both flags unset -> enable both" default
+	// cannot resurrect a side the caller disabled by passing nil.
 	if reader == nil {
 		manager.options.EnableReader = false
 	}
 	if writer == nil {
 		manager.options.EnableWriter = false
 	}
-
-	// Validate and set defaults for options
-	manager.options.Validate()
 
 	// Create the builder holding the manager under construction
 	return &qwrBuilder{
@@ -393,6 +395,18 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 	// applied defaults, so normalise the final set before anything reads it.
 	mb.m.options.Validate()
 
+	// NewSQL's nil-disables must also survive this second Validate: the
+	// "both flags unset -> enable both" default would otherwise resurrect a
+	// side the caller disabled by passing nil.
+	if mb.isSQL {
+		if mb.m.reader == nil {
+			mb.m.options.EnableReader = false
+		}
+		if mb.m.writer == nil {
+			mb.m.options.EnableWriter = false
+		}
+	}
+
 	// Reject Attach with NewSQL
 	if mb.isSQL && (len(mb.attachments) > 0 || len(mb.attachErrs) > 0) {
 		return nil, ErrAttachNotSupported
@@ -406,6 +420,13 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 	// Validate path only if we need to open databases ourselves
 	if mb.m.reader == nil && mb.m.writer == nil && mb.path == "" {
 		return nil, errors.New("database path cannot be empty when not using NewSQL()")
+	}
+
+	// Reject bare :memory: for the same reason attachments do: every pooled
+	// connection gets its own private database, so reads never see writes and
+	// data vanishes whenever a pooled connection is recycled.
+	if !mb.isSQL && mb.path == ":memory:" {
+		return nil, ErrMemoryPath
 	}
 
 	// Surface any deferred attachment validation errors

@@ -40,6 +40,7 @@ var (
 	ErrNoReaderConfigured        = errors.New("no reader pool is configured")
 	ErrSubmitStalled             = errors.New("retry submission stalled: queue saturated past the stall deadline")
 	ErrDiscarded                 = errors.New("batch entry discarded before flush")
+	ErrMemoryPath                = errors.New(":memory: databases are per-connection and cannot be shared across the pool - use file::memory:?cache=shared instead")
 )
 
 // ErrorCategory provides granular error classification for better handling

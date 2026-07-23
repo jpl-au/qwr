@@ -9,7 +9,7 @@ import (
 // TestPing covers the healthy, no-reader, and closed outcomes of Ping.
 func TestPing(t *testing.T) {
 	t.Run("both healthy", func(t *testing.T) {
-		mgr, err := New(":memory:", DefaultOptions).Open()
+		mgr, err := New(testDSN(t), DefaultOptions).Open()
 		if err != nil {
 			t.Fatalf("open: %v", err)
 		}
@@ -28,7 +28,7 @@ func TestPing(t *testing.T) {
 		opts := DefaultOptions
 		opts.EnableReader = false
 
-		mgr, err := New(":memory:", opts).Open()
+		mgr, err := New(testDSN(t), opts).Open()
 		if err != nil {
 			t.Fatalf("open: %v", err)
 		}
@@ -44,7 +44,7 @@ func TestPing(t *testing.T) {
 	})
 
 	t.Run("closed manager", func(t *testing.T) {
-		mgr, err := New(":memory:", DefaultOptions).Open()
+		mgr, err := New(testDSN(t), DefaultOptions).Open()
 		if err != nil {
 			t.Fatalf("open: %v", err)
 		}
@@ -66,7 +66,7 @@ func TestPoolStats(t *testing.T) {
 	opts := DefaultOptions
 	opts.EnableReader = false
 
-	mgr, err := New(":memory:", opts).Open()
+	mgr, err := New(testDSN(t), opts).Open()
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}

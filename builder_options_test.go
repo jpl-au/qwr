@@ -9,7 +9,7 @@ import (
 // override values supplied via an Options struct.
 func TestFluentOptions(t *testing.T) {
 	t.Run("fluent overrides defaults", func(t *testing.T) {
-		mgr, err := New(":memory:").
+		mgr, err := New(testDSN(t)).
 			BatchSize(321).
 			JobTimeout(7 * time.Second).
 			Inline(InlineOff).
@@ -34,7 +34,7 @@ func TestFluentOptions(t *testing.T) {
 		opts := DefaultOptions
 		opts.BatchSize = 100
 
-		mgr, err := New(":memory:", opts).BatchSize(999).Open()
+		mgr, err := New(testDSN(t), opts).BatchSize(999).Open()
 		if err != nil {
 			t.Fatalf("open: %v", err)
 		}

@@ -3,6 +3,7 @@ package qwr
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -20,7 +21,7 @@ func TestContextCancellation(t *testing.T) {
 	opts := DefaultOptions
 	opts.UseContexts = true
 
-	mgr, err := New(":memory:", opts).WithContext(ctx).Open()
+	mgr, err := New(testDSN(t), opts).WithContext(ctx).Open()
 	if err != nil {
 		t.Fatalf("failed to create manager: %v", err)
 	}
@@ -31,13 +32,10 @@ func TestContextCancellation(t *testing.T) {
 	// Cancel context before query
 	cancel()
 
-	// Query should fail due to cancelled context
+	// The read must fail with the cancellation, not incidentally.
 	_, err = mgr.Query("SELECT * FROM users").Read()
-	if err == nil {
-		t.Error("expected error from cancelled context, got nil")
-	}
-	if err != nil && err != context.Canceled {
-		t.Logf("got error: %v", err)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("read after cancel err = %v, want context.Canceled", err)
 	}
 }
 

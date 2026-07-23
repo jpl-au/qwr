@@ -43,7 +43,7 @@ func TestReadTransaction(t *testing.T) {
 		opts := DefaultOptions
 		opts.EnableReader = false
 
-		mgr, err := New(":memory:", opts).Open()
+		mgr, err := New(testDSN(t), opts).Open()
 		if err != nil {
 			t.Fatalf("open: %v", err)
 		}

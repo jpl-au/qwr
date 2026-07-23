@@ -27,27 +27,33 @@ func getQueryBuilder() *QueryBuilder {
 	return qb
 }
 
-// releaseQueryBuilder returns a QueryBuilder to the pool after cleaning it
+// releaseQueryBuilder returns a QueryBuilder to the pool after cleaning it.
+// A nil manager marks an already-released builder: releasing twice would put
+// the builder in the pool twice and hand the same instance to two live
+// queries, so the second release is a no-op.
 func releaseQueryBuilder(qb *QueryBuilder) {
-	if qb != nil {
-		// Reset QueryBuilder fields
-		qb.manager = nil
-		qb.ctx = nil
-		qb.useContexts = false
-
-		// Reset embedded Query fields
-		qb.query.SQL = ""
-		for i := range qb.query.Args {
-			qb.query.Args[i] = nil
-		}
-		qb.query.Args = qb.query.Args[:0]
-		qb.query.id = 0
-		qb.query.prepared = false
-		qb.query.async = false
-		qb.query.retries = 0
-
-		queryBuilderPool.Put(qb)
+	if qb == nil || qb.manager == nil {
+		return
 	}
+
+	// Reset QueryBuilder fields
+	qb.manager = nil
+	qb.ctx = nil
+	qb.useContexts = false
+
+	// Reset embedded Query fields
+	qb.query.SQL = ""
+	for i := range qb.query.Args {
+		qb.query.Args[i] = nil
+	}
+	qb.query.Args = qb.query.Args[:0]
+	qb.query.id = 0
+	qb.query.prepared = false
+	qb.query.async = false
+	qb.query.retries = 0
+	qb.query.inlined = nil
+
+	queryBuilderPool.Put(qb)
 }
 
 // QueryBuilder provides a fluent API for building and executing queries
@@ -103,6 +109,7 @@ func (qb *QueryBuilder) Write() (*QueryResult, error) {
 	qb.GenID()
 	start := time.Now()
 	result := &QueryResult{id: qb.query.id}
+	ctx := qb.effectiveCtx()
 
 	// Handle prepared statement execution
 	if qb.query.prepared && qb.manager.writeStmtCache != nil {
@@ -110,16 +117,16 @@ func (qb *QueryBuilder) Write() (*QueryResult, error) {
 		if cacheErr != nil {
 			result.err = cacheErr
 		} else {
-			if qb.useContexts && qb.ctx != nil {
-				result.SQLResult, result.err = lease.Stmt().ExecContext(qb.ctx, qb.query.Args...)
+			if ctx != nil {
+				result.SQLResult, result.err = lease.Stmt().ExecContext(ctx, qb.query.Args...)
 			} else {
 				result.SQLResult, result.err = lease.Stmt().Exec(qb.query.Args...)
 			}
 			lease.Release()
 		}
 	} else {
-		if qb.useContexts && qb.ctx != nil {
-			result.SQLResult, result.err = qb.manager.writer.ExecContext(qb.ctx, qb.query.SQL, qb.query.Args...)
+		if ctx != nil {
+			result.SQLResult, result.err = qb.manager.writer.ExecContext(ctx, qb.query.SQL, qb.query.Args...)
 		} else {
 			result.SQLResult, result.err = qb.manager.writer.Exec(qb.query.SQL, qb.query.Args...)
 		}
@@ -265,7 +272,12 @@ func (qb *QueryBuilder) effectiveCtx() context.Context {
 	if qb.ctx != nil {
 		return qb.ctx
 	}
-	return qb.manager.ctx
+	if qb.manager.ctx != nil {
+		return qb.manager.ctx
+	}
+	// Contexts are enabled but none was supplied anywhere: still take the
+	// ctx-aware path so JobTimeout applies as documented.
+	return context.Background()
 }
 
 // queryJob snapshots the builder's query (copying args) and wraps it in the ctx
@@ -300,6 +312,11 @@ func (qb *QueryBuilder) Batch() (int64, error) {
 	if qb.manager.writer == nil || qb.manager.actor == nil || qb.manager.batcher == nil {
 		releaseQueryBuilder(qb)
 		return 0, ErrWriterDisabled
+	}
+
+	if !qb.manager.actor.running() {
+		releaseQueryBuilder(qb)
+		return 0, ErrWorkerNotRunning
 	}
 
 	qb.GenID()
@@ -339,6 +356,7 @@ func (qb *QueryBuilder) Read() (*sql.Rows, error) {
 	start := time.Now()
 	var rows *sql.Rows
 	var err error
+	ctx := qb.effectiveCtx()
 
 	// Execute read query
 	if qb.query.prepared && cache != nil {
@@ -359,15 +377,15 @@ func (qb *QueryBuilder) Read() (*sql.Rows, error) {
 
 		// Releasing after the query call is safe: open rows keep the driver
 		// statement alive even if the cache evicts and closes the lease.
-		if qb.useContexts && qb.ctx != nil {
-			rows, err = lease.Stmt().QueryContext(qb.ctx, qb.query.Args...)
+		if ctx != nil {
+			rows, err = lease.Stmt().QueryContext(ctx, qb.query.Args...)
 		} else {
 			rows, err = lease.Stmt().Query(qb.query.Args...)
 		}
 		lease.Release()
 	} else {
-		if qb.useContexts && qb.ctx != nil {
-			rows, err = reader.QueryContext(qb.ctx, qb.query.SQL, qb.query.Args...)
+		if ctx != nil {
+			rows, err = reader.QueryContext(ctx, qb.query.SQL, qb.query.Args...)
 		} else {
 			rows, err = reader.Query(qb.query.SQL, qb.query.Args...)
 		}
@@ -448,6 +466,7 @@ func (qb *QueryBuilder) ReadRow() (*sql.Row, error) {
 	start := time.Now()
 	var row *sql.Row
 	var err error
+	ctx := qb.effectiveCtx()
 
 	// Execute read query
 	if qb.query.prepared && cache != nil {
@@ -468,15 +487,15 @@ func (qb *QueryBuilder) ReadRow() (*sql.Row, error) {
 
 		// QueryRow executes eagerly, so releasing straight after is safe: the
 		// pending row keeps the driver statement alive until Scan.
-		if qb.useContexts && qb.ctx != nil {
-			row = lease.Stmt().QueryRowContext(qb.ctx, qb.query.Args...)
+		if ctx != nil {
+			row = lease.Stmt().QueryRowContext(ctx, qb.query.Args...)
 		} else {
 			row = lease.Stmt().QueryRow(qb.query.Args...)
 		}
 		lease.Release()
 	} else {
-		if qb.useContexts && qb.ctx != nil {
-			row = reader.QueryRowContext(qb.ctx, qb.query.SQL, qb.query.Args...)
+		if ctx != nil {
+			row = reader.QueryRowContext(ctx, qb.query.SQL, qb.query.Args...)
 		} else {
 			row = reader.QueryRow(qb.query.SQL, qb.query.Args...)
 		}

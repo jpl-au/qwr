@@ -236,3 +236,21 @@ func TestBatchSize(t *testing.T) {
 		}
 	})
 }
+
+// TestBatchAfterCloseRejected verifies Batch() refuses work once the manager
+// has closed, like every other write verb. Regression test: it used to check
+// neither the worker nor the closed flag, accepting the query and reporting
+// success while the write silently never ran.
+func TestBatchAfterCloseRejected(t *testing.T) {
+	mgr := newTestMgr(t, Options{})
+	setupTable(t, mgr)
+
+	if err := mgr.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	id, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "x").Batch()
+	if !errors.Is(err, ErrWorkerNotRunning) {
+		t.Errorf("Batch after Close = (%d, %v), want ErrWorkerNotRunning", id, err)
+	}
+}

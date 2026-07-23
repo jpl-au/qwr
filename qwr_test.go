@@ -2,6 +2,8 @@ package qwr
 
 import (
 	"crypto/rand"
+	"database/sql"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"testing"
@@ -101,5 +103,44 @@ func eachBackend(t *testing.T, fn func(t *testing.T, dsn string)) {
 		t.Run(be.name, func(t *testing.T) {
 			fn(t, be.dsn(t))
 		})
+	}
+}
+
+// TestNewSQLNilWriterStaysDisabled verifies a nil connection passed to NewSQL
+// keeps that side disabled. Regression test: the "both flags unset -> enable
+// both" default ran after the nil-disable and resurrected the writer with no
+// database, so Open failed with a baffling driver error.
+func TestNewSQLNilWriterStaysDisabled(t *testing.T) {
+	reader, err := sql.Open("sqlite", testDSN(t))
+	if err != nil {
+		t.Fatalf("open reader: %v", err)
+	}
+
+	mgr, err := NewSQL(reader, nil, Options{}).Open()
+	if err != nil {
+		t.Fatalf("NewSQL with nil writer: %v", err)
+	}
+	defer mgr.Close()
+
+	if _, err := mgr.Query("CREATE TABLE t (id INTEGER)").Exec(); !errors.Is(err, ErrWriterDisabled) {
+		t.Errorf("write with nil writer err = %v, want ErrWriterDisabled", err)
+	}
+
+	row, err := mgr.Query("SELECT 1").ReadRow()
+	if err != nil {
+		t.Fatalf("read with nil writer: %v", err)
+	}
+	var n int
+	if err := row.Scan(&n); err != nil || n != 1 {
+		t.Errorf("read scan = (%d, %v), want (1, nil)", n, err)
+	}
+}
+
+// TestMemoryPathRejected verifies a bare :memory: main database is rejected
+// at Open, matching the attachment rule: every pooled connection would get
+// its own private database, so reads could never see writes.
+func TestMemoryPathRejected(t *testing.T) {
+	if _, err := New(":memory:").Open(); !errors.Is(err, ErrMemoryPath) {
+		t.Fatalf("New(\":memory:\").Open() err = %v, want ErrMemoryPath", err)
 	}
 }
