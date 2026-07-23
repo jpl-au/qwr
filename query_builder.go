@@ -81,10 +81,35 @@ func (qb *QueryBuilder) Prepared() *QueryBuilder {
 	return qb
 }
 
-// GenID generates a unique ID for this query
+// GenID assigns a unique job ID to this query now, before it is executed, and
+// returns the builder for chaining. Pair it with ID to learn the ID a job will
+// run under ahead of submission, which is useful for Submit (whose handle does
+// not carry the ID) or to log/correlate a job before it enters the failure
+// queues:
+//
+//	qb := manager.Query("INSERT ...", args...).GenID()
+//	id := qb.ID() // the ID the job will run under
+//	qb.Submit()   // ... and can later be found via ErrorByID(id) / RetryByID(id)
+//
+// A terminal verb keeps an ID already fixed here; without GenID it assigns one
+// automatically at execution time.
 func (qb *QueryBuilder) GenID() *QueryBuilder {
 	qb.query.id = nextJobID()
 	return qb
+}
+
+// ID returns the job ID assigned to this query, or 0 if none has been fixed yet
+// (call GenID first, or read it from the terminal verb's result/return value).
+func (qb *QueryBuilder) ID() int64 {
+	return qb.query.id
+}
+
+// ensureID assigns a job ID unless the caller already fixed one via GenID, so a
+// pre-generated ID survives to the job that actually runs.
+func (qb *QueryBuilder) ensureID() {
+	if qb.query.id == 0 {
+		qb.query.id = nextJobID()
+	}
 }
 
 // Write is the explicit escape hatch from the serialisation queue: it runs the
@@ -106,7 +131,7 @@ func (qb *QueryBuilder) Write() (*QueryResult, error) {
 		return nil, ErrWriterDisabled
 	}
 
-	qb.GenID()
+	qb.ensureID()
 	start := time.Now()
 	result := &QueryResult{id: qb.query.id}
 	ctx := qb.effectiveCtx()
@@ -175,7 +200,7 @@ func (qb *QueryBuilder) Async() (int64, error) {
 		return 0, ErrWorkerNotRunning
 	}
 
-	qb.GenID()
+	qb.ensureID()
 	id := qb.query.ID()
 	qb.query.async = true
 
@@ -207,7 +232,7 @@ func (qb *QueryBuilder) Exec() (*QueryResult, error) {
 		return nil, ErrWorkerNotRunning
 	}
 
-	qb.GenID()
+	qb.ensureID()
 
 	ctx := qb.effectiveCtx()
 	j := qb.queryJob(ctx)
@@ -251,7 +276,7 @@ func (qb *QueryBuilder) Submit() *AsyncResult[*QueryResult] {
 		return newAsyncResult[*QueryResult](resolvedResult(jobResult{err: ErrWorkerNotRunning}))
 	}
 
-	qb.GenID()
+	qb.ensureID()
 	qb.query.async = true
 
 	ctx := qb.effectiveCtx()
@@ -319,7 +344,7 @@ func (qb *QueryBuilder) Batch() (int64, error) {
 		return 0, ErrWorkerNotRunning
 	}
 
-	qb.GenID()
+	qb.ensureID()
 	id := qb.query.ID()
 
 	// Copy the query for batching

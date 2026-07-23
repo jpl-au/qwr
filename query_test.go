@@ -213,3 +213,62 @@ func TestJobTimeoutBoundsRunawayQuery(t *testing.T) {
 		t.Errorf("runaway query ran %v before failing; JobTimeout (100ms) did not bound it", elapsed)
 	}
 }
+
+// TestGenIDPreassignsJobID verifies GenID fixes the job ID a terminal verb runs
+// under, exposed via QueryBuilder.ID(), and that a verb still auto-assigns an ID
+// when the caller did not call GenID. Regression test: verbs used to regenerate
+// the ID unconditionally, discarding a caller's GenID.
+func TestGenIDPreassignsJobID(t *testing.T) {
+	mgr := newTestMgr(t, Options{})
+	defer mgr.Close()
+	setupTable(t, mgr)
+
+	// Async runs under the pre-generated ID.
+	qa := mgr.Query("INSERT INTO users (name) VALUES (?)", "a").GenID()
+	want := qa.ID()
+	if want == 0 {
+		t.Fatal("GenID assigned no id")
+	}
+	got, err := qa.Async()
+	if err != nil {
+		t.Fatalf("Async: %v", err)
+	}
+	if got != want {
+		t.Errorf("Async ran under id %d, want the pre-set %d", got, want)
+	}
+
+	// Write reports the pre-generated ID in its result.
+	qw := mgr.Query("INSERT INTO users (name) VALUES (?)", "b").GenID()
+	wid := qw.ID()
+	res, err := qw.Write()
+	if err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if res.ID() != wid {
+		t.Errorf("Write result id = %d, want the pre-set %d", res.ID(), wid)
+	}
+
+	// Without GenID, an ID is still assigned automatically.
+	if auto, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "c").Async(); err != nil {
+		t.Fatalf("Async auto: %v", err)
+	} else if auto == 0 {
+		t.Error("auto-assigned id is 0")
+	}
+}
+
+// TestGenIDCorrelatesWithErrorQueue verifies the original purpose of a
+// pre-generated ID: a failed async job is findable in the failure queue under
+// the ID the caller learned before submitting.
+func TestGenIDCorrelatesWithErrorQueue(t *testing.T) {
+	mgr := newTestMgr(t, Options{})
+	defer mgr.Close()
+
+	qb := mgr.Query("INSERT INTO missing_table (x) VALUES (?)", 1).GenID()
+	id := qb.ID()
+	if _, err := qb.Async(); err != nil {
+		t.Fatalf("Async: %v", err)
+	}
+	if !eventually(func() bool { _, found := mgr.ErrorByID(id); return found }) {
+		t.Errorf("failed async job not findable via ErrorByID(%d) under the pre-set id", id)
+	}
+}
