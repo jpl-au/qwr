@@ -41,10 +41,9 @@ func eventually(cond func() bool) bool {
 	return cond()
 }
 
-// newTestMgr creates an in-memory manager for testing.
-// Uses a unique shared in-memory database so reader and writer see the same data
-// without interfering with other concurrent tests.
-// Caller is responsible for closing the returned manager.
+// newTestMgr creates a file-backed test manager and returns it. qwr targets
+// on-disk SQLite, so the default test manager runs against a real file (see
+// testDSN). Caller is responsible for closing the returned manager.
 func newTestMgr(t *testing.T, opts Options) *Manager {
 	t.Helper()
 
@@ -56,10 +55,20 @@ func newTestMgr(t *testing.T, opts Options) *Manager {
 	return mgr
 }
 
-// testDSN returns a unique shared in-memory DSN so each test's reader and
-// writer see the same data without interfering with other concurrent tests.
-// rand.Text() provides a secure, random string (available from Go 1.24).
+// testDSN returns a unique on-disk database path. Since qwr's primary target is
+// on-disk SQLite, the default suite runs against a real file so it exercises
+// the DSN/connector, WAL journaling, and checkpointing rather than the
+// in-memory shortcut. t.TempDir is removed when the test completes.
 func testDSN(t *testing.T) string {
+	t.Helper()
+	return filepath.Join(t.TempDir(), rand.Text()+".db")
+}
+
+// memDSN returns a unique shared-cache in-memory DSN, for the few tests that
+// specifically exercise the in-memory backend: the synctest determinism suite
+// (which must avoid real disk I/O) and the memory arm of the backend matrix.
+// rand.Text() provides a secure, random string (available from Go 1.24).
+func memDSN(t *testing.T) string {
 	t.Helper()
 	return fmt.Sprintf("file:test_%s?mode=memory&cache=shared", rand.Text())
 }
@@ -117,12 +126,8 @@ type dbBackend struct {
 // the DSN/connector, and WAL behaviour).
 func backends() []dbBackend {
 	return []dbBackend{
-		{"memory", func(t *testing.T) string {
-			return fmt.Sprintf("file:test_%s?mode=memory&cache=shared", rand.Text())
-		}},
-		{"file", func(t *testing.T) string {
-			return filepath.Join(t.TempDir(), "test.db")
-		}},
+		{"memory", memDSN},
+		{"file", testDSN},
 	}
 }
 

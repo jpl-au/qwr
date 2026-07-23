@@ -79,7 +79,7 @@ func TestSyncSubmitDuringClose(t *testing.T) {
 func TestSyncActorCtxCancelDecoupled(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
-		mgr, err := New(testDSN(t), Options{}).WithContext(ctx).Open()
+		mgr, err := New(memDSN(t), Options{}).WithContext(ctx).Open()
 		if err != nil {
 			t.Fatalf("open: %v", err)
 		}
@@ -139,7 +139,7 @@ func TestSyncCtxJobCancelledDuringDequeue(t *testing.T) {
 // dead-letter queue rather than be lost (refactor §2.3 / §2.12).
 func TestSyncRetrySchedulerClose(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		mgr, err := New(testDSN(t), Options{}).
+		mgr, err := New(memDSN(t), Options{}).
 			RetryQueue(RetryQueueConfig{MaxSize: 100, AutoRetry: true, MaxRetries: 3, BaseDelay: time.Hour}).
 			ErrorQueue(QueueConfig{MaxSize: 100}).
 			Open()
@@ -215,7 +215,7 @@ func TestSyncDiscardBatchMidArm(t *testing.T) {
 		opts := DefaultOptions
 		opts.BatchSize = 100
 		opts.BatchTimeout = time.Hour // the timer is armed for the whole test
-		mgr, err := New(testDSN(t), opts).ErrorQueue(QueueConfig{MaxSize: 100}).Open()
+		mgr, err := New(memDSN(t), opts).ErrorQueue(QueueConfig{MaxSize: 100}).Open()
 		if err != nil {
 			t.Fatalf("open: %v", err)
 		}
