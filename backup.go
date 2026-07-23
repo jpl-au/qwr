@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
 
@@ -42,8 +43,8 @@ func (m *Manager) Backup(dest string, method backup.Method) *backupOp {
 }
 
 // WithContext supplies a per-call context. On cancellation the API backup's
-// Step loop stops between steps and VACUUM INTO is interrupted; the partial
-// destination file is left for the caller to clean up (refactor §2.6).
+// Step loop stops between steps and VACUUM INTO is interrupted; any partial
+// destination file is cleaned up so a retry is not blocked (refactor §2.6).
 func (b *backupOp) WithContext(ctx context.Context) *backupOp {
 	b.ctx = ctx
 	return b
@@ -115,8 +116,39 @@ func (b *backupOp) job(ctx context.Context) *opJob {
 }
 
 // dispatch runs the configured method, using apiDB for the online backup API
-// and vacuumDB for VACUUM INTO.
+// and vacuumDB for VACUUM INTO. On failure any partial destination file the
+// backup wrote is cleaned up, so a retry is not blocked by
+// ErrBackupDestinationExists.
 func (b *backupOp) dispatch(ctx context.Context, apiDB, vacuumDB *sql.DB) error {
+	// validateDest only admits a missing or empty destination, so anything in
+	// the file after a failure was written by this backup.
+	_, statErr := os.Stat(b.dest)
+	preExisting := statErr == nil
+
+	err := b.run(ctx, apiDB, vacuumDB)
+	if err != nil {
+		b.cleanupPartialDest(preExisting)
+	}
+	return err
+}
+
+// cleanupPartialDest restores the destination after a failed backup: a file
+// the backup created is removed, and a pre-existing (empty, per validateDest)
+// file is truncated back to empty rather than deleted.
+func (b *backupOp) cleanupPartialDest(preExisting bool) {
+	if preExisting {
+		if err := os.Truncate(b.dest, 0); err != nil && !os.IsNotExist(err) {
+			slog.Debug("failed to truncate partial backup destination", "dest", b.dest, "error", err)
+		}
+		return
+	}
+	if err := os.Remove(b.dest); err != nil && !os.IsNotExist(err) {
+		slog.Debug("failed to remove partial backup destination", "dest", b.dest, "error", err)
+	}
+}
+
+// run executes the configured backup method.
+func (b *backupOp) run(ctx context.Context, apiDB, vacuumDB *sql.DB) error {
 	switch b.method {
 	case backup.API:
 		return b.manager.backupAPI(ctx, b.dest, apiDB)
@@ -165,6 +197,14 @@ func (m *Manager) backupDB() *sql.DB {
 // backupAPI performs a backup using SQLite's online backup API. The Step loop
 // checks ctx between steps so a cancelled backup stops promptly.
 func (m *Manager) backupAPI(ctx context.Context, dest string, db *sql.DB) error {
+	// pagesPerStep is how many source pages one Step call copies before the
+	// loop re-checks ctx. Stepping in bounded chunks is what makes a running
+	// backup cancellable at all: Step(-1) would copy every remaining page in
+	// a single uninterruptible call. 1024 pages is 4-8MB at qwr's profile
+	// page sizes, so the check runs every few milliseconds without
+	// measurable Step overhead.
+	const pagesPerStep = 1024
+
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -193,7 +233,7 @@ func (m *Manager) backupAPI(ctx context.Context, dest string, db *sql.DB) error 
 				bck.Finish()
 				return err
 			}
-			more, err = bck.Step(-1)
+			more, err = bck.Step(pagesPerStep)
 			if err != nil {
 				bck.Finish()
 				return fmt.Errorf("%w: %v", ErrBackupStep, err)

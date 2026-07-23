@@ -228,3 +228,105 @@ func TestBackupDestinationExists(t *testing.T) {
 		t.Error("expected error when backup destination exists, got nil")
 	}
 }
+
+// TestBackupPartialDestCleanup verifies cleanupPartialDest removes a file the
+// backup created and truncates (never deletes) a pre-existing file, which
+// validateDest only admits when empty.
+func TestBackupPartialDestCleanup(t *testing.T) {
+	dir := t.TempDir()
+
+	created := filepath.Join(dir, "created.db")
+	if err := os.WriteFile(created, []byte("partial"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	(&backupOp{dest: created}).cleanupPartialDest(false)
+	if _, err := os.Stat(created); !os.IsNotExist(err) {
+		t.Errorf("created partial file not removed (stat err = %v)", err)
+	}
+
+	preexisting := filepath.Join(dir, "preexisting.db")
+	if err := os.WriteFile(preexisting, []byte("partial"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	(&backupOp{dest: preexisting}).cleanupPartialDest(true)
+	info, err := os.Stat(preexisting)
+	if err != nil {
+		t.Fatalf("pre-existing file was deleted: %v", err)
+	}
+	if info.Size() != 0 {
+		t.Errorf("pre-existing file size = %d after cleanup, want 0", info.Size())
+	}
+}
+
+// TestBackupFailedRetrySucceeds verifies a failed (cancelled) backup does not
+// block a retry. Regression test: a partial destination file used to survive
+// the failure and every retry then failed with ErrBackupDestinationExists
+// until the operator deleted it by hand.
+func TestBackupFailedRetrySucceeds(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "source.db")
+	dest := filepath.Join(dir, "backup.db")
+
+	mgr, err := New(src).Open()
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer mgr.Close()
+	if _, err := mgr.Query("CREATE TABLE t (id INTEGER)").Exec(); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := mgr.Backup(dest, backup.API).WithContext(ctx).Write(); err == nil {
+		t.Fatal("cancelled backup returned nil error")
+	}
+	if info, err := os.Stat(dest); err == nil && info.Size() > 0 {
+		t.Errorf("partial destination (size %d) left after failed backup", info.Size())
+	}
+
+	if err := mgr.Backup(dest, backup.API).Write(); err != nil {
+		t.Fatalf("retry after failed backup: %v", err)
+	}
+	if info, err := os.Stat(dest); err != nil || info.Size() == 0 {
+		t.Errorf("retried backup produced no data (err = %v)", err)
+	}
+}
+
+// TestBackupLargeMultiStep backs up a database larger than one Step chunk
+// (pagesPerStep), exercising the bounded-step loop that keeps a running
+// backup cancellable. Before the bounded loop, Step(-1) copied everything in
+// one uninterruptible call.
+func TestBackupLargeMultiStep(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "source.db")
+	dest := filepath.Join(dir, "backup.db")
+
+	mgr, err := New(src).Open()
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer mgr.Close()
+
+	if _, err := mgr.Query("CREATE TABLE blobs (id INTEGER PRIMARY KEY, data BLOB)").Exec(); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	// Two 6MiB rows: ~12MiB total, more than one 8MiB step at the writer
+	// profile's 8192-byte pages, so the loop must run at least twice.
+	for range 2 {
+		if _, err := mgr.Query("INSERT INTO blobs (data) VALUES (randomblob(6291456))").Exec(); err != nil {
+			t.Fatalf("insert blob: %v", err)
+		}
+	}
+
+	if err := mgr.Backup(dest, backup.API).Write(); err != nil {
+		t.Fatalf("backup: %v", err)
+	}
+	info, err := os.Stat(dest)
+	if err != nil {
+		t.Fatalf("stat backup: %v", err)
+	}
+	if info.Size() < 12*1024*1024 {
+		t.Errorf("backup size = %d, want >= 12MiB", info.Size())
+	}
+}
