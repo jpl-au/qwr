@@ -295,24 +295,43 @@ func TestDroppedBatchKeepsCallerJobIDs(t *testing.T) {
 	}
 }
 
-// TestBatchIgnoresPerQueryContext pins the documented boundary between the
-// two execution paths and batching: Batch always executes on the bare path,
-// never on a per-query context, because flushing decouples submission from
-// execution and the submitting context may be dead by flush time. A query
-// batched under an already-cancelled context must still execute.
-func TestBatchIgnoresPerQueryContext(t *testing.T) {
-	mgr := newTestMgr(t, Options{BatchSize: 10, BatchTimeout: 50 * time.Millisecond})
-	defer mgr.Close()
-	setupTable(t, mgr)
+// TestBatchRejectsPerQueryContext pins the boundary between the two execution
+// paths and batching: batch execution always runs on the bare path, so a
+// per-call WithContext is an explicit request Batch cannot honour and is
+// refused with ErrBatchContextNotSupported rather than silently ignored. The
+// manager-wide UseContexts default is a blanket mode, not a per-query ask, so
+// batching under it stays accepted and simply runs bare.
+func TestBatchRejectsPerQueryContext(t *testing.T) {
+	t.Run("per-call context refused", func(t *testing.T) {
+		mgr := newTestMgr(t, Options{BatchSize: 10, BatchTimeout: 50 * time.Millisecond})
+		defer mgr.Close()
+		setupTable(t, mgr)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // dead before the query is even batched
+		_, err := mgr.Query("INSERT INTO users (id, name) VALUES (1, 'batched')").
+			WithContext(context.Background()).Batch()
+		if !errors.Is(err, ErrBatchContextNotSupported) {
+			t.Fatalf("Batch with per-call context = %v, want ErrBatchContextNotSupported", err)
+		}
 
-	if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (1, 'batched')").WithContext(ctx).Batch(); err != nil {
-		t.Fatalf("Batch: %v", err)
-	}
+		// The refused query must not have been buffered or executed.
+		if n := mgr.DiscardBatch(); n != 0 {
+			t.Fatalf("refused query was buffered anyway (pending=%d)", n)
+		}
+		if got := readCount(t, mgr, "SELECT COUNT(*) FROM users WHERE id = 1"); got != 0 {
+			t.Fatalf("refused query executed anyway (count=%d)", got)
+		}
+	})
 
-	if !eventually(func() bool { return readCount(t, mgr, "SELECT COUNT(*) FROM users WHERE id = 1") == 1 }) {
-		t.Fatal("batched query did not execute: a dead per-query context leaked into the flush")
-	}
+	t.Run("manager-wide UseContexts still batches", func(t *testing.T) {
+		mgr := newTestMgr(t, Options{BatchSize: 10, BatchTimeout: 50 * time.Millisecond, UseContexts: true})
+		defer mgr.Close()
+		setupTable(t, mgr)
+
+		if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (2, 'blanket')").Batch(); err != nil {
+			t.Fatalf("Batch under manager-wide UseContexts: %v", err)
+		}
+		if !eventually(func() bool { return readCount(t, mgr, "SELECT COUNT(*) FROM users WHERE id = 2") == 1 }) {
+			t.Fatal("batched query under manager-wide UseContexts did not execute")
+		}
+	})
 }

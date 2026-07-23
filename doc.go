@@ -73,7 +73,10 @@
 // Two boundaries follow from the split. Batch always executes on the bare
 // path, never on a per-query context: batching decouples submission from
 // execution, so by the time a flush runs the submitting contexts may be
-// long dead. And shutdown honours both tiers: jobs still
+// long dead. A per-call WithContext followed by Batch is therefore refused
+// with ErrBatchContextNotSupported rather than silently ignored (the
+// manager-wide UseContexts default does not trip the refusal; batch simply
+// runs bare under it). And shutdown honours both tiers: jobs still
 // queued when the drain deadline expires are dead-lettered, but the job
 // currently executing (bare or ctx) always runs to completion, and Close
 // never cancels a caller's context.

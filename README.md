@@ -195,7 +195,7 @@ result, err := manager.Query("INSERT INTO users (name) VALUES (?)", "Alice").
 
 ### Context Support (Optional)
 
-Contexts can be used for timeouts and cancellation but are not required. The library functions normally without any context usage. This is a deliberate two-path design: a job without a context can never be cancelled or time-bounded and always runs to completion once accepted, while a job with a context opts into cancellation and `JobTimeout`. A retry of a context job (scheduled, or manually replayed via `RetryJob`) keeps its timeout but detaches from the submitting request's context (which is often gone by the time the backoff fires). Cancelling a manager-level context emits `EventUncancellableWork` (once) if work is still queued or executing at that moment, since that work continues rather than stopping:
+Contexts can be used for timeouts and cancellation but are not required. The library functions normally without any context usage. This is a deliberate two-path design: a job without a context can never be cancelled or time-bounded and always runs to completion once accepted, while a job with a context opts into cancellation and `JobTimeout`. A retry of a context job (scheduled, or manually replayed via `RetryJob`) keeps its timeout but detaches from the submitting request's context (which is often gone by the time the backoff fires). Cancelling a manager-level context emits `EventUncancellableWork` (once) if work is still queued or executing at that moment, since that work continues rather than stopping. Batching is the one refusal: batch execution always runs on the bare path, so `WithContext(ctx).Batch()` returns `ErrBatchContextNotSupported` instead of silently ignoring the context (the manager-wide `UseContexts` default does not trigger this; batch simply runs bare under it):
 
 ```go
 ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -510,7 +510,7 @@ manager.ClearRetryable() // retry backlog
 ```
 
 ### Automatic Batching
-The batch collector groups queued operations to reduce round trips. Batching is **best-effort, not atomic**: each statement runs in its own implicit transaction, so a failing statement isolates to itself and its batch-mates still commit. Failures route to the retry/dead-letter queues at statement granularity. (For all-or-nothing semantics, use `Transaction()`.)
+The batch collector groups queued operations to reduce round trips. Batching is **best-effort, not atomic**: each statement runs in its own implicit transaction, so a failing statement isolates to itself and its batch-mates still commit. Failures route to the retry/dead-letter queues at statement granularity. (For all-or-nothing semantics, use `Transaction()`.) Batch execution runs on the bare path and cannot be cancelled, so `Batch()` refuses a per-call `WithContext` with `ErrBatchContextNotSupported`.
 ```go
 // Configure batching
 options := qwr.Options{

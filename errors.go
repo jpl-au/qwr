@@ -44,6 +44,7 @@ var (
 	ErrMemoryPath                = errors.New(":memory: databases are per-connection and cannot be shared across the pool - use file::memory:?cache=shared instead")
 	ErrBuilderConsumed           = errors.New("builder already used: create a new one with New or NewSQL")
 	ErrSharedConnection          = errors.New("NewSQL requires distinct reader and writer connections; pass one *sql.DB and nil the other side to disable it")
+	ErrBatchContextNotSupported  = errors.New("batch does not support a per-query context: batch execution runs on the bare path and cannot be cancelled; use Exec, Async, or Submit for context control")
 )
 
 // ErrorCategory provides granular error classification for better handling

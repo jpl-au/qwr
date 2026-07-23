@@ -331,16 +331,28 @@ func (qb *QueryBuilder) queryJob(ctx context.Context) job {
 // Batch adds the query to a batch for deferred execution.
 //
 // IMPORTANT: batching decouples submission from execution, so a flush runs
-// after the submitting contexts may already be dead. A context set via
-// WithContext() is therefore ignored: batch execution always runs on the bare
-// (non-context) path and cannot be cancelled or time-bounded (see the Two
-// Execution Paths section of the package docs).
-//
-// If you need query-specific context control, use Exec() or Async() instead.
+// after the submitting contexts may already be dead. Batch execution
+// therefore always runs on the bare (non-context) path and cannot be
+// cancelled or time-bounded (see the Two Execution Paths section of the
+// package docs). A context attached with WithContext() is an explicit
+// request Batch cannot honour, so it is refused with
+// ErrBatchContextNotSupported rather than silently ignored; use Exec(),
+// Async(), or Submit() for per-query context control. The manager-wide
+// UseContexts option does not trigger the refusal: it is a blanket default,
+// and batch running bare is a documented boundary of it.
 func (qb *QueryBuilder) Batch() (JobID, error) {
 	if err := qb.validate(); err != nil {
 		releaseQueryBuilder(qb)
 		return "", err
+	}
+
+	// A per-call context is an explicit ask for cancellation that a batched
+	// query can never receive. Refuse loudly rather than accept and silently
+	// ignore. qb.ctx is only ever set by WithContext, so the manager-wide
+	// UseContexts default does not trip this.
+	if qb.ctx != nil {
+		releaseQueryBuilder(qb)
+		return "", ErrBatchContextNotSupported
 	}
 
 	if qb.manager.writer == nil || qb.manager.actor == nil || qb.manager.batcher == nil {
