@@ -1,6 +1,7 @@
 package qwr
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"time"
@@ -65,6 +66,9 @@ const (
 	ErrorCategoryPermission
 	// ErrorCategoryInternal indicates internal QWR errors
 	ErrorCategoryInternal
+	// ErrorCategoryCanceled indicates the job's context was cancelled by the
+	// caller. Spelled with one l to match context.Canceled.
+	ErrorCategoryCanceled
 	// ErrorCategoryUnknown indicates unclassified errors
 	ErrorCategoryUnknown
 )
@@ -88,6 +92,8 @@ func (ec ErrorCategory) String() string {
 		return "permission"
 	case ErrorCategoryInternal:
 		return "internal"
+	case ErrorCategoryCanceled:
+		return "canceled"
 	case ErrorCategoryUnknown:
 		return "unknown"
 	default:
@@ -226,6 +232,17 @@ func ClassifyError(err error, operation string) *QWRError {
 		}
 	}
 
+	// Context sentinels are caller decisions, not database failures, so they
+	// classify before driver codes. Both are terminal by design: the
+	// interrupted write may already have applied, so auto-retrying could
+	// double-apply (the same reasoning as SQLITE_INTERRUPT).
+	if errors.Is(err, context.Canceled) {
+		return NewQWRError(err, ErrorCategoryCanceled, RetryStrategyNone, operation)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return NewQWRError(err, ErrorCategoryTimeout, RetryStrategyNone, operation)
+	}
+
 	// Try structured classification via SQLite error code
 	var coded sqliteErrorCode
 	if errors.As(err, &coded) {
@@ -291,11 +308,17 @@ func classifyByMessage(err error, operation string) *QWRError {
 		return NewQWRError(err, ErrorCategoryLock, RetryStrategyExponential, operation)
 	}
 
-	// Context timeout errors. Ambiguous outcome: a timed-out write may already
-	// have committed, so auto-retrying it could double-apply. Not retriable.
-	if strings.Contains(errMsg, "context") &&
-		(strings.Contains(errMsg, "deadline exceeded") || strings.Contains(errMsg, "timeout")) {
-		return NewQWRError(err, ErrorCategoryTimeout, RetryStrategyNone, operation)
+	// Context cancellation and timeout errors, for drivers that stringify the
+	// sentinel rather than wrapping it. Ambiguous outcome either way: the
+	// interrupted write may already have committed, so auto-retrying it could
+	// double-apply. Not retriable.
+	if strings.Contains(errMsg, "context") {
+		if strings.Contains(errMsg, "canceled") || strings.Contains(errMsg, "cancelled") {
+			return NewQWRError(err, ErrorCategoryCanceled, RetryStrategyNone, operation)
+		}
+		if strings.Contains(errMsg, "deadline exceeded") || strings.Contains(errMsg, "timeout") {
+			return NewQWRError(err, ErrorCategoryTimeout, RetryStrategyNone, operation)
+		}
 	}
 
 	// File I/O errors

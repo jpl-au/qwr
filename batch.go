@@ -16,7 +16,7 @@ type batchCollector struct {
 	events  *EventBus       // Event bus for notifications
 	options Options         // Configuration options for batch behavior
 	dbPath  string          // Database path for logging context
-	ctx     context.Context // Context for batch flush submissions (never nil)
+	ctx     context.Context // Bounds the flush submit step only; execution is bare (never nil)
 
 	// dropToDLQ routes a flush's queries to the dead-letter queue when the
 	// submit step cannot place them on a saturated queue, so they are never

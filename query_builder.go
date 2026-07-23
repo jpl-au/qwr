@@ -328,13 +328,13 @@ func (qb *QueryBuilder) queryJob(ctx context.Context) job {
 	return bareQuery{Query: q}
 }
 
-// Batch adds the query to a batch for deferred execution
+// Batch adds the query to a batch for deferred execution.
 //
-// IMPORTANT: Batch operations use the manager's internal context, NOT the context
-// set via WithContext(). This means:
-//   - Query-level contexts (from WithContext()) are ignored for batch operations
-//   - All queries in a batch share the same manager-level context
-//   - Timeouts and cancellation apply to the entire batch, not individual queries
+// IMPORTANT: batching decouples submission from execution, so a flush runs
+// after the submitting contexts may already be dead. A context set via
+// WithContext() is therefore ignored: batch execution always runs on the bare
+// (non-context) path and cannot be cancelled or time-bounded (see the Two
+// Execution Paths section of the package docs).
 //
 // If you need query-specific context control, use Exec() or Async() instead.
 func (qb *QueryBuilder) Batch() (JobID, error) {

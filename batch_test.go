@@ -296,11 +296,10 @@ func TestDroppedBatchKeepsCallerJobIDs(t *testing.T) {
 }
 
 // TestBatchIgnoresPerQueryContext pins the documented boundary between the
-// two execution paths and batching: Batch always runs on the batcher's own
-// lifecycle context, never a per-query one, because flushing decouples
-// submission from execution and the submitting context may be dead by flush
-// time. A query batched under an already-cancelled context must still
-// execute.
+// two execution paths and batching: Batch always executes on the bare path,
+// never on a per-query context, because flushing decouples submission from
+// execution and the submitting context may be dead by flush time. A query
+// batched under an already-cancelled context must still execute.
 func TestBatchIgnoresPerQueryContext(t *testing.T) {
 	mgr := newTestMgr(t, Options{BatchSize: 10, BatchTimeout: 50 * time.Millisecond})
 	defer mgr.Close()

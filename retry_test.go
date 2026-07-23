@@ -557,3 +557,64 @@ func TestCtxRetryKeepsJobTimeout(t *testing.T) {
 		t.Errorf("timeout failure classified retriable (err=%v); timeouts must be terminal", je.Err)
 	}
 }
+
+// TestManualRetryKeepsCtxTier is the manual counterpart of
+// TestCtxRetryKeepsJobTimeout: RetryJob must rebuild a ctx-tier backlog entry
+// on the context path, detached from the original request context but keeping
+// the JobTimeout it carried. The replayed statement is slow but bounded: a
+// replay demoted to the bare tier would run unbounded, complete, and leave no
+// failure record, while on the context path the 1ms timeout interrupts it and
+// the terminal timeout dead-letters it under the same job ID.
+func TestManualRetryKeepsCtxTier(t *testing.T) {
+	mgr := newTestMgr(t, Options{})
+	defer mgr.Close()
+
+	slow := "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c LIMIT 1000000) SELECT count(*) FROM c"
+	q := Query{id: "manual-ctx-1", SQL: slow, async: true}
+	injectCompletion(mgr, ctxQuery{Query: q, ctx: context.Background(), timeout: time.Millisecond},
+		jobResult{id: q.id, err: codedError{code: 5, msg: "database is locked"}}, DispatchAsync)
+
+	if !eventually(func() bool { _, found := mgr.RetryByID("manual-ctx-1"); return found }) {
+		t.Fatal("injected failure never reached the retry backlog")
+	}
+	if err := mgr.RetryJob("manual-ctx-1"); err != nil {
+		t.Fatalf("RetryJob: %v", err)
+	}
+
+	if !eventually(func() bool { _, found := mgr.ErrorByID("manual-ctx-1"); return found }) {
+		t.Fatal("manually replayed ctx-tier job left no failure record: the replay lost its JobTimeout (ran unbounded on the bare tier) and completed")
+	}
+	if je, _ := mgr.ErrorByID("manual-ctx-1"); je.Retriable() {
+		t.Errorf("timeout failure classified retriable (err=%v); timeouts must be terminal", je.Err)
+	}
+}
+
+// TestManualRetryKeepsTxCtxTier proves RetryJob preserves the context tier for
+// transaction entries: the replayed transaction re-runs with the
+// TransactionTimeout the caller opted into. A replay demoted to the bare tier
+// would run the slow statement unbounded, commit, and leave no failure record;
+// on the context path the 1ms timeout fails the transaction and the terminal
+// timeout dead-letters it. The bare counterpart (bare transaction entries
+// replay bare) is covered by TestRetryJobReplaysWholeTransaction.
+func TestManualRetryKeepsTxCtxTier(t *testing.T) {
+	opts := DefaultOptions
+	opts.TransactionTimeout = time.Millisecond
+	mgr := newTestMgr(t, opts)
+	defer mgr.Close()
+
+	slow := "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c LIMIT 1000000) SELECT count(*) FROM c"
+	tx := &Transaction{queries: []Query{{SQL: slow, async: true}}, id: "manual-tx-1", manager: mgr}
+	injectCompletion(mgr, ctxTx{tx: tx, ctx: context.Background()},
+		jobResult{id: "manual-tx-1", err: codedError{code: 5, msg: "database is locked"}}, DispatchAsync)
+
+	if !eventually(func() bool { _, found := mgr.RetryByID("manual-tx-1"); return found }) {
+		t.Fatal("injected transaction failure never reached the retry backlog")
+	}
+	if err := mgr.RetryJob("manual-tx-1"); err != nil {
+		t.Fatalf("RetryJob: %v", err)
+	}
+
+	if !eventually(func() bool { _, found := mgr.ErrorByID("manual-tx-1"); return found }) {
+		t.Fatal("manually replayed ctx-tier transaction left no failure record: the replay lost its TransactionTimeout (ran unbounded on the bare tier) and committed")
+	}
+}

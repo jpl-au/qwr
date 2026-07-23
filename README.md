@@ -195,7 +195,7 @@ result, err := manager.Query("INSERT INTO users (name) VALUES (?)", "Alice").
 
 ### Context Support (Optional)
 
-Contexts can be used for timeouts and cancellation but are not required. The library functions normally without any context usage. This is a deliberate two-path design: a job without a context can never be cancelled or time-bounded and always runs to completion once accepted, while a job with a context opts into cancellation and `JobTimeout`. A scheduled retry of a context job keeps its timeout but detaches from the submitting request's context (which is often gone by the time the backoff fires). Cancelling a manager-level context emits `EventUncancellableWork` (once) if work is still queued or executing at that moment, since that work continues rather than stopping:
+Contexts can be used for timeouts and cancellation but are not required. The library functions normally without any context usage. This is a deliberate two-path design: a job without a context can never be cancelled or time-bounded and always runs to completion once accepted, while a job with a context opts into cancellation and `JobTimeout`. A retry of a context job (scheduled, or manually replayed via `RetryJob`) keeps its timeout but detaches from the submitting request's context (which is often gone by the time the backoff fires). Cancelling a manager-level context emits `EventUncancellableWork` (once) if work is still queued or executing at that moment, since that work continues rather than stopping:
 
 ```go
 ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -425,6 +425,7 @@ qwr classifies errors:
 - **Schema Errors**: Missing tables/columns, syntax errors → No retry (permanent failure)  
 - **Resource Errors**: Disk full, out of memory → Linear backoff retry
 - **Timeout Errors**: Context timeouts, deadlines → No retry (ambiguous outcome: the write may have already committed, so a blind retry could double-apply)
+- **Cancellation Errors**: Context cancelled by the caller → No retry (same ambiguous outcome as timeouts)
 - **Permission Errors**: Access denied, read-only → No retry (permanent failure)
 - **Internal Errors**: qwr-specific errors → No retry
 - **Unknown Errors**: Unclassified → No retry (safe default)

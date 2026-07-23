@@ -1,6 +1,7 @@
 package qwr
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
@@ -101,6 +102,8 @@ func TestClassifyError_StringFallback(t *testing.T) {
 	}{
 		{"locked", "database is locked", ErrorCategoryLock, RetryStrategyExponential},
 		{"context timeout", "context deadline exceeded", ErrorCategoryTimeout, RetryStrategyNone},
+		{"context canceled", "context canceled", ErrorCategoryCanceled, RetryStrategyNone},
+		{"context cancelled british", "context cancelled", ErrorCategoryCanceled, RetryStrategyNone},
 		{"io error", "i/o error occurred", ErrorCategoryConnection, RetryStrategyLinear},
 		{"disk full", "disk full", ErrorCategoryResource, RetryStrategyLinear},
 		{"constraint", "UNIQUE constraint failed", ErrorCategoryConstraint, RetryStrategyNone},
@@ -137,6 +140,29 @@ func TestClassifyError_Nil(t *testing.T) {
 	result := ClassifyError(nil, "test")
 	if result.Category != ErrorCategoryInternal {
 		t.Errorf("nil: got category %s, want internal", result.Category)
+	}
+}
+
+// TestClassifyError_ContextSentinels verifies the context sentinels classify
+// deliberately via errors.Is rather than falling through to the string
+// fallback: cancellation is a caller decision with its own category, and both
+// sentinels are terminal because the interrupted write may already have
+// applied.
+func TestClassifyError_ContextSentinels(t *testing.T) {
+	canceled := ClassifyError(fmt.Errorf("exec: %w", context.Canceled), "test")
+	if canceled.Category != ErrorCategoryCanceled {
+		t.Errorf("context.Canceled: got category %s, want %s", canceled.Category, ErrorCategoryCanceled)
+	}
+	if canceled.IsRetriable() {
+		t.Error("context.Canceled classified retriable; a cancelled write may already have applied")
+	}
+
+	deadline := ClassifyError(fmt.Errorf("exec: %w", context.DeadlineExceeded), "test")
+	if deadline.Category != ErrorCategoryTimeout {
+		t.Errorf("context.DeadlineExceeded: got category %s, want %s", deadline.Category, ErrorCategoryTimeout)
+	}
+	if deadline.IsRetriable() {
+		t.Error("context.DeadlineExceeded classified retriable; a timed-out write may already have applied")
 	}
 }
 

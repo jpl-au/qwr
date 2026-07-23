@@ -259,36 +259,25 @@ func (j ctxTxFunc) run(e execEnv) jobResult {
 	return jobResult{id: r.id, err: r.err, value: r}
 }
 
-// batchOp is implemented by the batch variants so the failure router can route
+// batchOp is implemented by the batch job so the failure router can route
 // each failed member statement individually (best-effort, §2.7).
 type batchOp interface {
 	batchQueries() []Query
 }
 
-// bareBatch / ctxBatch wrap an auto-batcher batchJob.
+// bareBatch wraps an auto-batcher batchJob. Batch has no ctx variant: a flush
+// runs after the submitting contexts may already be dead, so it always
+// executes on the bare path and cannot be cancelled or time-bounded (see the
+// package documentation's Two Execution Paths section).
 type bareBatch struct{ batch batchJob }
 
 func (j bareBatch) batchQueries() []Query { return j.batch.Queries }
-func (j ctxBatch) batchQueries() []Query  { return j.batch.Queries }
 
 func (j bareBatch) id() JobID        { return j.batch.id }
 func (j bareBatch) jobType() JobType { return JobTypeBatch }
 
 func (j bareBatch) run(e execEnv) jobResult {
 	br := j.batch.execute(nil, e.db)
-	return jobResult{id: br.id, err: br.err, value: br}
-}
-
-type ctxBatch struct {
-	batch batchJob
-	ctx   context.Context
-}
-
-func (j ctxBatch) id() JobID        { return j.batch.id }
-func (j ctxBatch) jobType() JobType { return JobTypeBatch }
-
-func (j ctxBatch) run(e execEnv) jobResult {
-	br := j.batch.execute(j.ctx, e.db)
 	return jobResult{id: br.id, err: br.err, value: br}
 }
 
@@ -324,6 +313,15 @@ type JobError struct {
 	// statements that the per-row fallback needs on a terminal failure.
 	// Statements alone cannot carry these. Nil for batch/transaction records.
 	source *Query
+
+	// ctxTier records that the failed job ran on the context path, and
+	// ctxTimeout the JobTimeout it carried (query entries only; a transaction
+	// takes TransactionTimeout from the manager options at execution). A
+	// manual RetryJob replay uses them to rebuild the job on the tier it
+	// failed on, mirroring the scheduler's automatic retries, instead of
+	// silently demoting it to the bare (uncancellable) path.
+	ctxTier    bool
+	ctxTimeout time.Duration
 }
 
 // String returns a readable summary of the failure.

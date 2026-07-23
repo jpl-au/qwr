@@ -64,15 +64,16 @@
 // (Options.UseContexts). A ctx job gains cancellation (a cancelled context
 // interrupts a running statement via sqlite3_interrupt; a still-queued job
 // resolves with context.Canceled) and the JobTimeout / TransactionTimeout
-// bounds. A scheduled retry of a ctx job stays on the context path, keeping
-// its timeout, but detaches from the submitting request's context: that
-// request is usually gone by the time the backoff fires, and a dead context
-// would burn the retry budget without one real re-execution.
+// bounds. A retry of a ctx job, scheduled or manually replayed via RetryJob,
+// stays on the context path, keeping its timeout, but detaches from the
+// submitting request's context: that request is usually gone by the time the
+// backoff fires, and a dead context would burn the retry budget without one
+// real re-execution.
 //
-// Two boundaries follow from the split. Batch always runs on the batcher's
-// own lifecycle context, never a per-query one: batching decouples
-// submission from execution, so by the time a flush runs the submitting
-// contexts may be long dead. And shutdown honours both tiers: jobs still
+// Two boundaries follow from the split. Batch always executes on the bare
+// path, never on a per-query context: batching decouples submission from
+// execution, so by the time a flush runs the submitting contexts may be
+// long dead. And shutdown honours both tiers: jobs still
 // queued when the drain deadline expires are dead-lettered, but the job
 // currently executing (bare or ctx) always runs to completion, and Close
 // never cancels a caller's context.

@@ -137,8 +137,14 @@ func (m *Manager) route(c completion) {
 		}
 		// retry() keeps the job's tier (ctx-aware or bare) but detaches a
 		// ctx-tier retry from the request context that submitted it, which may
-		// be dead by the time the backoff fires.
-		m.routeFailure(q, c.result.err, c.execTime, j.retry())
+		// be dead by the time the backoff fires. The tier is also recorded on
+		// the JobError so a manual RetryJob replay preserves it.
+		jobErr := queryJobError(q, c.result.err, c.execTime)
+		if cj, ok := c.job.(ctxQuery); ok {
+			jobErr.ctxTier = true
+			jobErr.ctxTimeout = cj.timeout
+		}
+		m.routeClassified(jobErr, j.retry())
 
 	case batchOp:
 		br, ok := c.result.value.(*batchResult)
@@ -187,6 +193,12 @@ func (m *Manager) route(c completion) {
 			timestamp:  time.Now(),
 			duration:   c.execTime,
 			strategy:   qwrErr.Strategy,
+		}
+		// Record the tier so a manual RetryJob replay preserves it (the
+		// TransactionTimeout itself comes from the manager options at
+		// execution, so the flag alone is enough).
+		if _, ok := c.job.(ctxTx); ok {
+			jobErr.ctxTier = true
 		}
 		m.routeClassified(jobErr, j.retry())
 
@@ -743,6 +755,10 @@ func (m *Manager) ClearRetryable() {
 // Removing the backlog entry is the claim: exactly one of a manual retry and
 // the auto-retry scheduler wins it, so the job can never execute twice. A
 // transaction entry resubmits as a whole transaction, preserving atomicity.
+// A replay stays on the tier the job failed on, mirroring the scheduler's
+// automatic retries: a ctx-tier entry rebuilds as a ctx job, detached from
+// the original request context but keeping the timeout the caller opted
+// into, while a bare entry replays bare.
 func (m *Manager) RetryJob(jobID JobID) error {
 	if m.closed.Load() {
 		return ErrManagerClosed
@@ -764,6 +780,8 @@ func (m *Manager) RetryJob(jobID JobID) error {
 
 	// A transaction entry replays as a whole declarative transaction (every
 	// statement, one atomic unit); anything else replays as a single query.
+	// Either shape rebuilds on the tier it failed on (ctxTier), detached from
+	// the original request context for the same reason scheduled retries are.
 	var j job
 	if jobError.JobType == JobTypeTransaction {
 		queries := make([]Query, len(jobError.Statements))
@@ -772,16 +790,29 @@ func (m *Manager) RetryJob(jobID JobID) error {
 			// not share backing storage with the queued resubmission.
 			queries[i] = Query{SQL: s.SQL, Args: copyArgs(s.Args), async: true}
 		}
-		j = bareTx{tx: &Transaction{
+		tx := &Transaction{
 			queries: queries,
 			id:      jobError.JobID,
 			retries: jobError.Attempt + 1,
 			manager: m,
-		}}
+		}
+		if jobError.ctxTier {
+			j = ctxTx{tx: tx, ctx: context.Background()}
+		} else {
+			j = bareTx{tx: tx}
+		}
 	} else {
 		q := jobError.CreateRetryQuery()
 		q.async = true
-		j = bareQuery{Query: q}
+		if jobError.ctxTier {
+			timeout := jobError.ctxTimeout
+			if timeout <= 0 {
+				timeout = m.options.JobTimeout
+			}
+			j = ctxQuery{Query: q, ctx: context.Background(), timeout: timeout}
+		} else {
+			j = bareQuery{Query: q}
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), m.options.QueueSubmitTimeout)
