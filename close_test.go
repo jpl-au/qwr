@@ -470,11 +470,14 @@ func TestCloseDeadlineExpiryRoutesToDLQ(t *testing.T) {
 	}
 }
 
-// TestCloseCheckpointHonoursCloseDeadline: Close is documented as
-// drain-with-deadline ("jobs still queued when it expires route to the
-// dead-letter queue", AGENTS.md), but a configured close-time checkpoint is
-// submitted through the actor with a nil context and waited on unbounded,
-// behind every queued write, before the drain deadline is ever consulted.
+// TestCloseCheckpointHonoursCloseDeadline asserts the two shutdown guarantees
+// together, one per tier. Queued work: jobs still queued when CloseDeadline
+// expires are dead-lettered, not run, even when a close-time checkpoint is
+// configured (the checkpoint's wait shares the drain deadline; it must not
+// hold Close behind the whole queue). In-flight work: the job occupying the
+// worker is a bare (non-context) op, which is uninterruptible by design, so
+// Close rightly waits for it to finish and the test only expects Close to
+// return promptly after it releases.
 func TestCloseCheckpointHonoursCloseDeadline(t *testing.T) {
 	mgr, err := New(testDSN(t), Options{CloseDeadline: 300 * time.Millisecond}).
 		Checkpoint(checkpoint.Truncate).
@@ -490,26 +493,40 @@ func TestCloseCheckpointHonoursCloseDeadline(t *testing.T) {
 	t.Cleanup(releaseOnce)
 
 	const queued = 3
+	ids := make(map[JobID]bool, queued)
 	for i := range queued {
-		if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", i+100, "x").Async(); err != nil {
+		id, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", i+100, "x").Async()
+		if err != nil {
 			t.Fatalf("Async %d: %v", i, err)
 		}
+		ids[id] = true
 	}
 
 	done := make(chan error, 1)
 	go func() { done <- mgr.Close() }()
 
-	// 300ms deadline plus generous scheduling slack.
+	// Let the 300ms deadline expire while the bare op still holds the worker,
+	// then release it. Close must then return promptly: the in-flight job ran
+	// to completion, and everything queued behind the deadline was abandoned.
+	time.Sleep(600 * time.Millisecond)
+	releaseOnce()
+
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
-		t.Error("Close blocked far past CloseDeadline: the close-time checkpoint waits unbounded behind the queue before the drain deadline is consulted")
-		releaseOnce()
+		t.Error("Close did not return promptly once the in-flight job finished: the close-time checkpoint waited on the whole queue instead of sharing the drain deadline")
 		<-done
 	}
-	releaseOnce()
 
-	if rc := routedCount(getEvents()); rc < queued {
+	// The queued inserts were behind the expired deadline: dead-lettered, never
+	// executed.
+	events := getEvents()
+	if rc := routedCount(events); rc < queued {
 		t.Errorf("expected the %d jobs still queued at the deadline to route to the dead-letter queue, got RoutedCount=%d", queued, rc)
+	}
+	for _, e := range events {
+		if e.Type == EventJobCompleted && ids[e.JobID] {
+			t.Errorf("job %s queued at the deadline was executed during Close instead of dead-lettered", e.JobID)
+		}
 	}
 }

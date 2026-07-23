@@ -112,10 +112,15 @@ func (j ctxQuery) id() JobID        { return j.Query.id }
 func (j ctxQuery) jobType() JobType { return JobTypeQuery }
 func (j ctxQuery) query() Query     { return j.Query }
 
+// retry stays on the context path (keeping the JobTimeout bound the caller
+// opted into) but detaches from the submitting request's context: that ctx is
+// often dead by the time the backoff fires, and a cancelled ctx would fail
+// every attempt instantly with context.Canceled, burning the retry budget
+// without a real attempt. Cancellation governs the first attempt only.
 func (j ctxQuery) retry() job {
 	q := j.Query
 	q.retries++
-	return ctxQuery{Query: q, ctx: j.ctx, timeout: j.timeout}
+	return ctxQuery{Query: q, ctx: context.Background(), timeout: j.timeout}
 }
 
 func (j ctxQuery) run(e execEnv) jobResult {
@@ -205,10 +210,14 @@ func (j ctxTx) jobType() JobType        { return JobTypeTransaction }
 func (j ctxTx) statements() []Statement { return statementsOf(j.tx.queries) }
 func (j ctxTx) attempt() int            { return j.tx.retries }
 
+// retry stays on the context path (keeping the TransactionTimeout switch the
+// caller opted into) but detaches from the request context, for the same
+// reason ctxQuery.retry does: a retry must not inherit a context that may
+// already be dead.
 func (j ctxTx) retry() job {
 	cp := *j.tx
 	cp.retries++
-	return ctxTx{tx: &cp, ctx: j.ctx}
+	return ctxTx{tx: &cp, ctx: context.Background()}
 }
 
 func (j ctxTx) run(e execEnv) jobResult {
@@ -298,6 +307,13 @@ type JobError struct {
 	duration    time.Duration // how long the job ran before failing
 	strategy    RetryStrategy // retry strategy classified for Err
 	nextRetryAt time.Time     // when the scheduler will next attempt it
+
+	// source is a private clone of the failed query, kept so a manual RetryJob
+	// can rebuild the job with full fidelity: the prepared flag, the query's
+	// own ID, and (for a combined inlined INSERT group) the original per-row
+	// statements that the per-row fallback needs on a terminal failure.
+	// Statements alone cannot carry these. Nil for batch/transaction records.
+	source *Query
 }
 
 // String returns a readable summary of the failure.
@@ -353,11 +369,34 @@ func (je *JobError) CalculateNextRetry(baseDelay time.Duration) {
 // CreateRetryQuery rebuilds a single-statement query for manual resubmission
 // via RetryJob, with the attempt count advanced. Transaction entries carry
 // multiple statements and RetryJob rebuilds them whole, never through this
-// path.
+// path. The rebuild clones its argument storage: a JobError handed to the
+// caller must never share backing arrays with a queued resubmission (the
+// copyArgs invariant).
 func (je JobError) CreateRetryQuery() Query {
+	if je.source != nil {
+		q := cloneQuery(*je.source)
+		q.retries = je.Attempt + 1
+		return q
+	}
 	var s Statement
 	if len(je.Statements) > 0 {
 		s = je.Statements[0]
 	}
-	return Query{SQL: s.SQL, Args: s.Args, id: je.JobID, retries: je.Attempt + 1}
+	return Query{SQL: s.SQL, Args: copyArgs(s.Args), id: je.JobID, retries: je.Attempt + 1}
+}
+
+// cloneQuery returns a copy of q whose Args (and any inlined originals' Args)
+// share no backing storage with the input, upholding the copyArgs invariant
+// for queries held inside JobError records and rebuilt retry jobs.
+func cloneQuery(q Query) Query {
+	q.Args = copyArgs(q.Args)
+	if len(q.inlined) > 0 {
+		cp := make([]Query, len(q.inlined))
+		for i, o := range q.inlined {
+			o.Args = copyArgs(o.Args)
+			cp[i] = o
+		}
+		q.inlined = cp
+	}
+	return q
 }

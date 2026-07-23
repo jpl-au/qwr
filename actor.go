@@ -426,20 +426,21 @@ func (a *actor) submitWait(ctx context.Context, j job, dispatch DispatchMode) (j
 
 // submitHandle queues a job and returns a sink that resolves when the job
 // completes, without blocking (the Submit path). On a submit-step failure the
-// sink is returned already resolved with that error, so the caller's handle
-// surfaces it from Wait. The job is dispatched async, so a failure also routes
-// to retry/DLQ exactly as Async would (refactor §2.2).
-func (a *actor) submitHandle(ctx context.Context, j job, dispatch DispatchMode) *pendingResult {
+// sink is returned already resolved with that error so the caller's handle
+// surfaces it from Wait, and the error is also returned so the caller can
+// dead-letter the job: the handle is optional, and a dropped handle must not
+// be the only record of a write that never reached the queue (refactor §2.2).
+func (a *actor) submitHandle(ctx context.Context, j job, dispatch DispatchMode) (*pendingResult, error) {
 	sink := newPendingResult()
 	item := workItem{job: j, dispatch: dispatch, queuedAt: time.Now(), sink: sink}
 
 	if err := a.enqueue(ctx, item); err != nil {
-		return resolvedResult(jobResult{id: j.id(), err: err})
+		return resolvedResult(jobResult{id: j.id(), err: err}), err
 	}
 	if _, op := j.(operation); !op {
 		a.emitQueued(j, dispatch)
 	}
-	return sink
+	return sink, nil
 }
 
 // run pulls jobs off the queue until shutdown. Quit is the sole stop signal: a

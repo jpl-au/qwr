@@ -439,11 +439,11 @@ func TestQueuedBackupPreservesExistingDestination(t *testing.T) {
 	}
 }
 
-// TestBackupVacuumWriteRequiresWriter: Write's doc says "for backup.Vacuum it
-// uses the writer pool, which VACUUM INTO requires", but with the writer
-// disabled it silently substitutes the reader pool instead of returning
-// ErrWriterDisabled.
-func TestBackupVacuumWriteRequiresWriter(t *testing.T) {
+// TestBackupVacuumWorksWithoutWriter: VACUUM INTO only needs read access to
+// the source database, so a reader-only manager can still take a direct
+// backup on the reader pool. (The queued verbs still require the writer,
+// since they order through the write actor.)
+func TestBackupVacuumWorksWithoutWriter(t *testing.T) {
 	path := testDSN(t)
 	seed, err := New(path).Open()
 	if err != nil {
@@ -464,8 +464,11 @@ func TestBackupVacuumWriteRequiresWriter(t *testing.T) {
 	defer mgr.Close()
 
 	dest := filepath.Join(t.TempDir(), "backup.db")
-	if err := mgr.Backup(dest, backup.Vacuum).Write(); !errors.Is(err, ErrWriterDisabled) {
-		t.Errorf("Backup(backup.Vacuum).Write() on a reader-only manager = %v; want ErrWriterDisabled per the doc", err)
+	if err := mgr.Backup(dest, backup.Vacuum).Write(); err != nil {
+		t.Fatalf("Backup(backup.Vacuum).Write() on a reader-only manager: %v", err)
+	}
+	if info, err := os.Stat(dest); err != nil || info.Size() == 0 {
+		t.Errorf("reader-pool backup produced no output (err=%v)", err)
 	}
 }
 

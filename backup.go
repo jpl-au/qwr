@@ -28,7 +28,8 @@ type backuper interface {
 //   - backup.API: SQLite's online backup API (less locking)
 //   - backup.Vacuum: VACUUM INTO (creates an optimised copy)
 //
-// The destination file must not already exist.
+// The destination must not already exist, except as an empty file (for
+// example one pre-created to check permissions).
 type backupOp struct {
 	manager *Manager
 	dest    string
@@ -52,9 +53,14 @@ func (b *backupOp) WithContext(ctx context.Context) *backupOp {
 
 // Write runs the backup directly, blocking until it completes. For backup.API
 // it prefers a reader-pool connection (falling back to the writer); for
-// backup.Vacuum it uses the writer pool, which VACUUM INTO requires.
+// backup.Vacuum it prefers the writer pool, falling back to the reader when
+// the writer is disabled: VACUUM INTO only needs read access to the source
+// database, so a reader-only manager can still take backups.
 func (b *backupOp) Write() error {
 	m := b.manager
+	if m.closed.Load() {
+		return ErrManagerClosed
+	}
 	if err := m.validateDest(b.dest); err != nil {
 		return err
 	}
@@ -76,6 +82,9 @@ func (b *backupOp) Write() error {
 // reader-pool optimisation for ordering against other writes (refactor §2.6).
 func (b *backupOp) Async() (JobID, error) {
 	m := b.manager
+	if m.closed.Load() {
+		return "", ErrManagerClosed
+	}
 	if m.writer == nil || m.actor == nil {
 		return "", ErrWriterDisabled
 	}
@@ -91,6 +100,9 @@ func (b *backupOp) Async() (JobID, error) {
 // its outcome (refactor §2.2). Like Async it runs on the writer connection.
 func (b *backupOp) Submit() *AsyncResult[*OpResult] {
 	m := b.manager
+	if m.closed.Load() {
+		return newAsyncResult[*OpResult](resolvedResult(jobResult{err: ErrManagerClosed}))
+	}
 	if m.writer == nil || m.actor == nil {
 		return newAsyncResult[*OpResult](resolvedResult(jobResult{err: ErrWriterDisabled}))
 	}
@@ -99,7 +111,9 @@ func (b *backupOp) Submit() *AsyncResult[*OpResult] {
 	}
 
 	ctx := b.effectiveCtx()
-	sink := m.actor.submitHandle(ctx, b.job(ctx), DispatchAsync)
+	// Operations carry no statements to replay, so a submit-step failure lives
+	// on the handle alone; the handle is the only consumer of an op's outcome.
+	sink, _ := m.actor.submitHandle(ctx, b.job(ctx), DispatchAsync)
 	return newAsyncResult[*OpResult](sink)
 }
 
@@ -120,9 +134,15 @@ func (b *backupOp) job(ctx context.Context) *opJob {
 // backup wrote is cleaned up, so a retry is not blocked by
 // ErrBackupDestinationExists.
 func (b *backupOp) dispatch(ctx context.Context, apiDB, vacuumDB *sql.DB) error {
-	// validateDest only admits a missing or empty destination, so anything in
-	// the file after a failure was written by this backup.
-	_, statErr := os.Stat(b.dest)
+	// Re-validate at run time: submit-time validation may be stale by the time
+	// a queued backup executes (another process, or an earlier queued backup to
+	// the same path, may own the destination by now). Failing here, before the
+	// backup writes anything, means the cleanup below can never touch a file
+	// this backup did not write.
+	info, statErr := os.Stat(b.dest)
+	if statErr == nil && info.Size() > 0 {
+		return fmt.Errorf("%w: %s", ErrBackupDestinationExists, b.dest)
+	}
 	preExisting := statErr == nil
 
 	err := b.run(ctx, apiDB, vacuumDB)

@@ -28,6 +28,13 @@ type ErrorQueue struct {
 	name    string // "retry" or "error", for event and log context
 	maxSize int    // in-memory bound; oldest entries are evicted beyond it
 	dbPath  string // database path for logging context
+
+	// onEvict, when set, receives entries evicted on overflow, after the lock
+	// is released and after any persistence. The Manager sets it on the retry
+	// backlog to dead-letter evicted entries: their scheduled resubmission
+	// treats a missing backlog entry as "claimed elsewhere" and skips it, so
+	// without this hook an evicted failure would silently vanish.
+	onEvict func([]JobError)
 }
 
 // NewErrorQueue creates a bounded error queue. name identifies it in events and
@@ -93,6 +100,9 @@ func (eq *ErrorQueue) Store(jobErr JobError) {
 		eq.events.Emit(Event{Type: EventErrorQueueOverflow, EvictedCount: len(evicted)})
 		for _, old := range evicted {
 			eq.PersistError(old, "queue_overflow")
+		}
+		if eq.onEvict != nil {
+			eq.onEvict(evicted)
 		}
 	}
 }

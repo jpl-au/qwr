@@ -137,7 +137,22 @@ func (t *Transaction) Submit() *AsyncResult[*TransactionResult] {
 		j = bareTx{tx: t}
 	}
 
-	sink := t.manager.actor.submitHandle(ctx, j, DispatchAsync)
+	sink, err := t.manager.actor.submitHandle(ctx, j, DispatchAsync)
+	if err != nil {
+		// The transaction never reached the queue; capture it so dropping the
+		// optional handle does not lose the failure.
+		qwrErr := ClassifyError(err, "async_transaction")
+		t.manager.deadLetter(JobError{
+			JobID:      t.id,
+			JobType:    JobTypeTransaction,
+			Statements: statementsOf(t.queries),
+			Err:        err,
+			Category:   qwrErr.Category,
+			Attempt:    t.retries,
+			timestamp:  time.Now(),
+			strategy:   qwrErr.Strategy,
+		})
+	}
 	return newAsyncResult[*TransactionResult](sink)
 }
 

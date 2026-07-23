@@ -83,14 +83,9 @@ func (m *Manager) Checkpoint(mode checkpoint.Mode, schema ...string) *maintenanc
 		completed: &Event{Type: EventCheckpointCompleted, CheckpointMode: string(mode)},
 		failed:    &Event{Type: EventCheckpointFailed, CheckpointMode: string(mode)},
 	}
-	if mode == checkpoint.None {
-		op.noop = true
-		return op
-	}
-	if !mode.Valid() {
-		op.buildErr = fmt.Errorf("%w: %q", checkpoint.ErrInvalidMode, mode)
-		return op
-	}
+	// Validate the schema before the checkpoint.None short-circuit: a typo'd
+	// schema must surface as an error under every mode, not silently succeed
+	// because the configured mode happens to be the no-op.
 	prefix := "PRAGMA "
 	if len(schema) > 0 && schema[0] != "" {
 		if err := validSchema(schema[0]); err != nil {
@@ -98,6 +93,14 @@ func (m *Manager) Checkpoint(mode checkpoint.Mode, schema ...string) *maintenanc
 			return op
 		}
 		prefix = fmt.Sprintf("PRAGMA %s.", schema[0])
+	}
+	if mode == checkpoint.None {
+		op.noop = true
+		return op
+	}
+	if !mode.Valid() {
+		op.buildErr = fmt.Errorf("%w: %q", checkpoint.ErrInvalidMode, mode)
+		return op
 	}
 	op.sql = fmt.Sprintf("%swal_checkpoint(%s)", prefix, mode)
 	return op
@@ -151,7 +154,9 @@ func (op *maintenanceOp) Submit() *AsyncResult[*OpResult] {
 		return newAsyncResult[*OpResult](resolvedResult(jobResult{value: &OpResult{}}))
 	}
 	ctx := op.effectiveCtx()
-	sink := op.manager.actor.submitHandle(ctx, op.job(ctx), DispatchAsync)
+	// Operations carry no statements to replay, so a submit-step failure lives
+	// on the handle alone; the handle is the only consumer of an op's outcome.
+	sink, _ := op.manager.actor.submitHandle(ctx, op.job(ctx), DispatchAsync)
 	return newAsyncResult[*OpResult](sink)
 }
 

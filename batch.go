@@ -390,14 +390,16 @@ func (bc *batchCollector) combineInsertGroup(queries []Query) (string, []any, bo
 
 // findWord returns the byte index of the first case-insensitive occurrence of
 // word in s that stands as a whole word (neither neighbouring byte is a SQL
-// identifier character) and lies outside any single-quoted string literal. It
-// returns -1 when there is no such occurrence. Skipping literals (mirroring
+// identifier character) and lies outside any single-quoted string literal, --
+// line comment, or /* */ block comment. It returns -1 when there is no such
+// occurrence (including for an unterminated block comment, rejecting the
+// statement conservatively). Skipping literals and comments (mirroring
 // matchParen, where ” escapes a quote) is what stops a "values (" inside a
-// string from being mistaken for a real VALUES clause: only ordinary
-// INSERT ... VALUES statements are ever combined, never an INSERT ... SELECT
-// whose text happens to contain the word. The identifier-boundary check
-// additionally ignores the keyword inside an identifier such as
-// my_values_table.
+// string or a comment from being mistaken for a real VALUES clause: only
+// ordinary INSERT ... VALUES statements are ever combined, never an
+// INSERT ... SELECT whose text happens to contain the word. The
+// identifier-boundary check additionally ignores the keyword inside an
+// identifier such as my_values_table.
 func findWord(s, word string) int {
 	w := strings.ToLower(word)
 	n := len(w)
@@ -414,8 +416,23 @@ func findWord(s, word string) int {
 			}
 			continue
 		}
-		if s[i] == '\'' {
+		switch {
+		case s[i] == '\'':
 			inString = true
+			continue
+		case s[i] == '-' && i+1 < len(s) && s[i+1] == '-':
+			// -- line comment: skip to the end of the line.
+			for i < len(s) && s[i] != '\n' {
+				i++
+			}
+			continue
+		case s[i] == '/' && i+1 < len(s) && s[i+1] == '*':
+			// /* block comment: skip past the closing */.
+			end := strings.Index(s[i+2:], "*/")
+			if end == -1 {
+				return -1 // unterminated: reject conservatively
+			}
+			i += 2 + end + 1 // lands on the closing '/', loop i++ moves past
 			continue
 		}
 
@@ -432,8 +449,10 @@ func findWord(s, word string) int {
 
 // matchParen returns the index of the parenthesis that closes the opening
 // parenthesis at index open, tracking nesting depth and ignoring parentheses
-// inside single-quoted string literals (where ” escapes a quote). It returns
-// -1 if open does not point at '(' or the parentheses are unbalanced.
+// inside single-quoted string literals (where ” escapes a quote), -- line
+// comments, and /* */ block comments. It returns -1 if open does not point at
+// '(' or the parentheses are unbalanced (including inside an unterminated
+// block comment).
 func matchParen(s string, open int) int {
 	if open >= len(s) || s[open] != '(' {
 		return -1
@@ -451,6 +470,20 @@ func matchParen(s string, open int) int {
 				}
 				inString = false
 			}
+			continue
+		}
+		if c == '-' && i+1 < len(s) && s[i+1] == '-' {
+			for i < len(s) && s[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if c == '/' && i+1 < len(s) && s[i+1] == '*' {
+			end := strings.Index(s[i+2:], "*/")
+			if end == -1 {
+				return -1 // unterminated: reject conservatively
+			}
+			i += 2 + end + 1 // lands on the closing '/', loop i++ moves past
 			continue
 		}
 		switch c {

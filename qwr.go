@@ -135,12 +135,26 @@ func (m *Manager) route(c completion) {
 			m.routeInlinedFailure(q, c.result.err, c.execTime)
 			return
 		}
-		// Retry preserves the original variant (ctx-aware or bare).
+		// retry() keeps the job's tier (ctx-aware or bare) but detaches a
+		// ctx-tier retry from the request context that submitted it, which may
+		// be dead by the time the backoff fires.
 		m.routeFailure(q, c.result.err, c.execTime, j.retry())
 
 	case batchOp:
 		br, ok := c.result.value.(*batchResult)
 		if !ok {
+			// A panicked batch carries no typed result. Route every member with
+			// the job-level error: members that never ran must not vanish from
+			// the failure queues (the same backstop the abandonment path has).
+			for _, rq := range j.batchQueries() {
+				if len(rq.inlined) > 0 {
+					m.routeInlinedFailure(rq, c.result.err, c.execTime)
+					continue
+				}
+				retried := rq
+				retried.retries++
+				m.routeFailure(rq, c.result.err, c.execTime, bareQuery{Query: retried})
+			}
 			return
 		}
 		queries := j.batchQueries()
@@ -208,6 +222,16 @@ func (m *Manager) routeClassified(jobErr JobError, retryJob job) {
 		return
 	}
 
+	// Retries exhausted: dead-letter directly, never transiting the retry
+	// backlog. Storing first would open a window for a concurrent RetryJob to
+	// claim the entry and run the job past MaxRetries while the router records
+	// it as exhausted.
+	if m.retryConfig.AutoRetry && m.scheduler != nil && jobErr.Attempt >= m.retryConfig.MaxRetries {
+		m.deadLetter(jobErr)
+		m.events.Emit(Event{Type: EventRetryExhausted, JobID: jobErr.JobID, Err: jobErr.Err, Attempt: jobErr.Attempt})
+		return
+	}
+
 	// Retriable: capture in the retry backlog so it is inspectable and can be
 	// retried, automatically below or manually via RetryJob.
 	if m.retryQueue != nil {
@@ -217,16 +241,6 @@ func (m *Manager) routeClassified(jobErr JobError, retryJob job) {
 	// Auto-retry is opt-in. Without it (or with no scheduler), capture is all
 	// we do.
 	if !m.retryConfig.AutoRetry || m.scheduler == nil {
-		return
-	}
-
-	// Retries exhausted: move from the retry backlog to the dead-letter queue.
-	if jobErr.Attempt >= m.retryConfig.MaxRetries {
-		if m.retryQueue != nil {
-			m.retryQueue.Remove(jobErr.JobID)
-		}
-		m.deadLetter(jobErr)
-		m.events.Emit(Event{Type: EventRetryExhausted, JobID: jobErr.JobID, Err: jobErr.Err, Attempt: jobErr.Attempt})
 		return
 	}
 
@@ -254,12 +268,15 @@ func (m *Manager) routeClassified(jobErr JobError, retryJob job) {
 func (m *Manager) routeInlinedFailure(combined Query, runErr error, execTime time.Duration) {
 	qwrErr := ClassifyError(runErr, "async_query")
 
-	if qwrErr.IsRetriable() && combined.retries < m.retryConfig.MaxRetries {
+	// A retriable failure keeps the combined group intact: fanning N rows out
+	// into an already-contended writer at the moment it is busiest would only
+	// amplify the pressure that caused the failure. The group is captured in
+	// the retry backlog (and scheduled when auto-retry is on); the per-row
+	// fallback is reserved for terminal failures and retry exhaustion.
+	exhausted := m.retryConfig.AutoRetry && combined.retries >= m.retryConfig.MaxRetries
+	if qwrErr.IsRetriable() && !exhausted {
 		retried := combined
 		retried.retries++
-		// routeFailure schedules the retry of the combined group (which keeps
-		// its originals), and combined.retries < MaxRetries here, so it never
-		// reaches the exhaustion branch: exhaustion is handled by the fallback.
 		m.routeFailure(combined, runErr, execTime, bareQuery{Query: retried})
 		return
 	}
@@ -374,8 +391,11 @@ func (m *Manager) Abort() error {
 
 // runCloseCheckpoint runs the configured WAL checkpoint (main database and each
 // attached database) through the actor, so it is ordered after all queued
-// writes. It returns the joined checkpoint errors.
-func (m *Manager) runCloseCheckpoint() error {
+// writes. The wait is bounded by ctx (the close drain deadline): the checkpoint
+// queues behind every pending write, and an unbounded wait here would let a
+// deep or wedged queue hold Close past its deadline before the drain ever ran.
+// It returns the joined checkpoint errors.
+func (m *Manager) runCloseCheckpoint(ctx context.Context) error {
 	mode := m.checkpoint
 
 	m.attachMu.Lock()
@@ -406,7 +426,7 @@ func (m *Manager) runCloseCheckpoint() error {
 		},
 	}
 
-	res, err := m.actor.submitWait(nil, j, DispatchSync)
+	res, err := m.actor.submitWait(ctx, j, DispatchSync)
 	if err != nil {
 		return err
 	}
@@ -431,9 +451,11 @@ func (m *Manager) doClose(drainCtx context.Context, abort bool) error {
 
 	// Run the close-time checkpoint through the actor while it is still alive,
 	// so it is ordered after every queued write (refactor §2.6). Abort skips it:
-	// an emergency close does not wait on a checkpoint.
+	// an emergency close does not wait on a checkpoint. The wait shares the
+	// drain deadline; on expiry the checkpoint is abandoned with everything
+	// else still queued and drainAndStop below routes the remainder.
 	if !abort && m.actor != nil && m.checkpoint != checkpoint.None {
-		if err := m.runCloseCheckpoint(); err != nil {
+		if err := m.runCloseCheckpoint(drainCtx); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -580,6 +602,7 @@ func shutdownTxError(id JobID, statements []Statement) JobError {
 // error classified for routing (Retriable, Strategy) and inspection (Category).
 func queryJobError(q Query, runErr error, execTime time.Duration) JobError {
 	qwrErr := ClassifyError(runErr, "async_query")
+	src := cloneQuery(q)
 	return JobError{
 		JobID:      q.ID(),
 		JobType:    JobTypeQuery,
@@ -590,6 +613,7 @@ func queryJobError(q Query, runErr error, execTime time.Duration) JobError {
 		timestamp:  time.Now(),
 		duration:   execTime,
 		strategy:   qwrErr.Strategy,
+		source:     &src,
 	}
 }
 
@@ -734,7 +758,9 @@ func (m *Manager) RetryJob(jobID JobID) error {
 	if jobError.JobType == JobTypeTransaction {
 		queries := make([]Query, len(jobError.Statements))
 		for i, s := range jobError.Statements {
-			queries[i] = Query{SQL: s.SQL, Args: s.Args, async: true}
+			// Clone the args: the caller may still hold this JobError and must
+			// not share backing storage with the queued resubmission.
+			queries[i] = Query{SQL: s.SQL, Args: copyArgs(s.Args), async: true}
 		}
 		j = bareTx{tx: &Transaction{
 			queries: queries,

@@ -380,6 +380,20 @@ func (mb *qwrBuilder) initFailureQueues() {
 	if errQ.MaxSize > 0 {
 		mb.m.errorQueue = NewErrorQueue(mb.m.events, "error", errQ.MaxSize, errQ.DBPath)
 	}
+
+	// An entry evicted from the retry backlog on overflow must not vanish: its
+	// scheduled resubmission reads a missing backlog entry as "claimed by a
+	// manual retry" and skips it. Dead-letter evicted entries instead, so the
+	// failure stays inspectable somewhere (the dead-letter-queue invariant:
+	// nothing leaves the pipeline silently).
+	if mb.m.retryQueue != nil {
+		manager := mb.m
+		mb.m.retryQueue.onEvict = func(evicted []JobError) {
+			for _, je := range evicted {
+				manager.deadLetter(je)
+			}
+		}
+	}
 	mb.m.retryConfig = retry
 }
 
@@ -421,99 +435,10 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 	}
 	mb.opened = true
 
-	// Surface any error deferred from New/NewSQL (too many Options, shared
-	// connection).
-	if mb.constructErr != nil {
-		return nil, mb.constructErr
-	}
-
-	// Re-validate: the fluent setters may have changed option fields since New
-	// applied defaults, so normalise the final set before anything reads it.
-	// This is where option range errors (e.g. queue-depth thresholds) surface.
-	if err := mb.m.options.Validate(); err != nil {
-		return nil, err
-	}
-
-	// NewSQL's nil-disables must also survive this second Validate: the
-	// "both flags unset -> enable both" default would otherwise resurrect a
-	// side the caller disabled by passing nil.
-	if mb.isSQL {
-		if mb.m.reader == nil {
-			mb.m.options.EnableReader = false
-		}
-		if mb.m.writer == nil {
-			mb.m.options.EnableWriter = false
-		}
-	}
-
-	// Reject Attach with NewSQL
-	if mb.isSQL && (len(mb.attachments) > 0 || len(mb.attachErrs) > 0) {
-		return nil, ErrAttachNotSupported
-	}
-
-	// Validate checkpoint mode
-	if !mb.m.checkpoint.Valid() {
-		return nil, fmt.Errorf("%w: %q", checkpoint.ErrInvalidMode, mb.m.checkpoint)
-	}
-
-	// Validate path only if we need to open databases ourselves
-	if mb.m.reader == nil && mb.m.writer == nil && mb.path == "" {
-		return nil, errors.New("database path cannot be empty when not using NewSQL()")
-	}
-
-	// Reject bare :memory: for the same reason attachments do: every pooled
-	// connection gets its own private database, so reads never see writes and
-	// data vanishes whenever a pooled connection is recycled.
-	if !mb.isSQL && mb.path == ":memory:" {
-		return nil, ErrMemoryPath
-	}
-
-	// Surface any deferred attachment validation errors
-	if len(mb.attachErrs) > 0 {
-		return nil, errors.Join(mb.attachErrs...)
-	}
-
-	// Check for duplicate aliases. SQLite schema names are case-insensitive, so
-	// compare case-folded: Attach("Cache") and Attach("cache") collide and must
-	// be rejected here with ErrAttachDuplicateAlias, not later inside the
-	// connector with a raw driver error.
-	seen := make(map[string]bool, len(mb.attachments))
-	for _, att := range mb.attachments {
-		key := strings.ToLower(att.alias)
-		if seen[key] {
-			return nil, fmt.Errorf("%w: %q", ErrAttachDuplicateAlias, att.alias)
-		}
-		seen[key] = true
-	}
-
-	// Ensure internalCtx is never nil - required by batchCollector
-	if mb.m.internalCtx == nil {
-		mb.m.internalCtx = context.Background()
-	}
-
-	// Create directory for database file if it doesn't exist (only if using file-based constructor)
-	if mb.path != "" && mb.path != ":memory:" {
-		dir := filepath.Dir(mb.path)
-		if dir != "." {
-			if err := os.MkdirAll(dir, 0700); err != nil {
-				return nil, fmt.Errorf("failed to create directory for database: %w", err)
-			}
-		}
-	}
-
-	// Create EventBus early so it's available for all components
-	mb.m.events = NewEventBus()
-
-	// Register any pending observers from the builder's Subscribe()
-	for _, handler := range mb.pendingObservers {
-		mb.m.events.Subscribe(handler)
-	}
-
-	// Store attachments and SQL flag on manager for runtime access
-	mb.m.attachments = mb.attachments
-	mb.m.isSQL = mb.isSQL
-
-	// cleanup closes all resources allocated so far during Open.
+	// cleanup closes everything allocated so far during Open, including any
+	// NewSQL-provided connections: the manager owns those from the moment they
+	// are handed over, so every failed Open leaves them closed. All fields are
+	// nil-guarded, so it is safe from the earliest failure path.
 	cleanup := func() {
 		if mb.m.readStmtCache != nil {
 			mb.m.readStmtCache.Close()
@@ -531,6 +456,108 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 			mb.m.events.Close()
 		}
 	}
+
+	// Surface any error deferred from New/NewSQL (too many Options, shared
+	// connection).
+	if mb.constructErr != nil {
+		cleanup()
+		return nil, mb.constructErr
+	}
+
+	// Re-validate: the fluent setters may have changed option fields since New
+	// applied defaults, so normalise the final set before anything reads it.
+	// This is where option range errors (e.g. queue-depth thresholds) surface.
+	if err := mb.m.options.Validate(); err != nil {
+		cleanup()
+		return nil, err
+	}
+
+	// NewSQL's nil-disables must also survive this second Validate: the
+	// "both flags unset -> enable both" default would otherwise resurrect a
+	// side the caller disabled by passing nil.
+	if mb.isSQL {
+		if mb.m.reader == nil {
+			mb.m.options.EnableReader = false
+		}
+		if mb.m.writer == nil {
+			mb.m.options.EnableWriter = false
+		}
+	}
+
+	// Reject Attach with NewSQL
+	if mb.isSQL && (len(mb.attachments) > 0 || len(mb.attachErrs) > 0) {
+		cleanup()
+		return nil, ErrAttachNotSupported
+	}
+
+	// Validate checkpoint mode
+	if !mb.m.checkpoint.Valid() {
+		cleanup()
+		return nil, fmt.Errorf("%w: %q", checkpoint.ErrInvalidMode, mb.m.checkpoint)
+	}
+
+	// Validate path only if we need to open databases ourselves
+	if mb.m.reader == nil && mb.m.writer == nil && mb.path == "" {
+		cleanup()
+		return nil, errors.New("database path cannot be empty when not using NewSQL()")
+	}
+
+	// Reject private in-memory databases (bare :memory: and its URI forms) for
+	// the same reason attachments do: every pooled connection gets its own
+	// private database, so reads never see writes and data vanishes whenever a
+	// pooled connection is recycled.
+	if !mb.isSQL && privateMemoryDSN(mb.path) {
+		cleanup()
+		return nil, ErrMemoryPath
+	}
+
+	// Surface any deferred attachment validation errors
+	if len(mb.attachErrs) > 0 {
+		cleanup()
+		return nil, errors.Join(mb.attachErrs...)
+	}
+
+	// Check for duplicate aliases. SQLite schema names are case-insensitive, so
+	// compare case-folded: Attach("Cache") and Attach("cache") collide and must
+	// be rejected here with ErrAttachDuplicateAlias, not later inside the
+	// connector with a raw driver error.
+	seen := make(map[string]bool, len(mb.attachments))
+	for _, att := range mb.attachments {
+		key := strings.ToLower(att.alias)
+		if seen[key] {
+			cleanup()
+			return nil, fmt.Errorf("%w: %q", ErrAttachDuplicateAlias, att.alias)
+		}
+		seen[key] = true
+	}
+
+	// Ensure internalCtx is never nil - required by batchCollector
+	if mb.m.internalCtx == nil {
+		mb.m.internalCtx = context.Background()
+	}
+
+	// Create the directory for the database file if it doesn't exist (only for
+	// the file-based constructor). file: URIs are resolved to their filesystem
+	// path first: treating the URI itself as a path would create a junk
+	// directory named after the scheme and miss the real parent.
+	if dir := databaseDir(mb.path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			cleanup()
+			return nil, fmt.Errorf("failed to create directory for database: %w", err)
+		}
+	}
+
+	// Create EventBus early so it's available for all components
+	mb.m.events = NewEventBus()
+
+	// Register any pending observers from the builder's Subscribe()
+	for _, handler := range mb.pendingObservers {
+		mb.m.events.Subscribe(handler)
+	}
+
+	// Store attachments and SQL flag on manager for runtime access
+	mb.m.attachments = mb.attachments
+	mb.m.isSQL = mb.isSQL
 
 	// Open the writer database before the reader: when the target file does
 	// not yet exist, the first connection initialises it, and the on-disk
@@ -664,10 +691,19 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 		)
 
 		// A flush that cannot reach a saturated queue routes its queries to the
-		// dead-letter queue rather than dropping them (refactor §2.4).
+		// dead-letter queue rather than dropping them (refactor §2.4). A
+		// combined inlined INSERT group expands back to its original per-row
+		// queries (matching deadLetterAbandoned), so callers can look up the
+		// job IDs they were given by Batch(), not the combiner's synthetic ID.
 		manager := mb.m
 		mb.m.batcher.dropToDLQ = func(queries []Query, err error) {
 			for _, q := range queries {
+				if len(q.inlined) > 0 {
+					for _, orig := range q.inlined {
+						manager.deadLetter(queryJobError(orig, err, 0))
+					}
+					continue
+				}
 				manager.deadLetter(queryJobError(q, err, 0))
 			}
 		}
@@ -703,6 +739,43 @@ func openWithConnector(path string, p *profile.Profile, attachments []attachment
 	}
 
 	return db, connector, nil
+}
+
+// privateMemoryDSN reports whether path names an in-memory database without
+// shared cache: bare :memory:, file::memory:, or any mode=memory URI. Each
+// pooled connection to such a database gets its own private copy, so reads
+// never see writes; only the cache=shared forms are usable behind a pool.
+func privateMemoryDSN(path string) bool {
+	if strings.Contains(path, "cache=shared") {
+		return false
+	}
+	return path == ":memory:" ||
+		strings.HasPrefix(path, "file::memory:") ||
+		strings.Contains(path, "mode=memory")
+}
+
+// databaseDir returns the directory that must exist for the database at path,
+// or "" when there is nothing to create (empty path, memory databases,
+// unparsable URIs). file: URIs are resolved to their filesystem path first.
+func databaseDir(path string) string {
+	if path == "" || path == ":memory:" {
+		return ""
+	}
+	if strings.HasPrefix(path, "file:") {
+		u, err := url.Parse(path)
+		if err != nil {
+			return ""
+		}
+		p := u.Path
+		if p == "" {
+			p = u.Opaque
+		}
+		if p == "" || p == ":memory:" || u.Query().Get("mode") == "memory" {
+			return ""
+		}
+		return filepath.Dir(p)
+	}
+	return filepath.Dir(path)
 }
 
 // fileURI converts a database path into modernc.org/sqlite file: URI form,
@@ -762,13 +835,17 @@ func initialiseDatabase(path string, p *profile.Profile) error {
 // buildDSN constructs a modernc.org/sqlite DSN with _pragma parameters
 // from the profile. This ensures PRAGMAs are applied on every new connection.
 func buildDSN(path string, p *profile.Profile) string {
+	// Always URI-encode, even with no pragmas to append: initialiseDatabase
+	// encodes via fileURI, and returning the raw path here would let the
+	// driver split a path containing '?' into a different filename plus bogus
+	// DSN parameters, silently targeting a file the init step never touched.
 	if p == nil {
-		return path
+		return fileURI(path)
 	}
 
 	params := p.DSNPragmas()
 	if len(params) == 0 {
-		return path
+		return fileURI(path)
 	}
 
 	var b strings.Builder

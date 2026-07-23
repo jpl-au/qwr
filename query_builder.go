@@ -282,7 +282,13 @@ func (qb *QueryBuilder) Submit() *AsyncResult[*QueryResult] {
 
 	ctx := qb.effectiveCtx()
 	j := qb.queryJob(ctx)
-	sink := qb.manager.actor.submitHandle(ctx, j, DispatchAsync)
+	sink, err := qb.manager.actor.submitHandle(ctx, j, DispatchAsync)
+	if err != nil {
+		// The write never reached the queue. Capture it in the dead-letter
+		// queue as well as resolving the handle: the handle is optional, and
+		// dropping it must not lose the failure.
+		qb.manager.deadLetter(queryJobError(qb.query, err, 0))
+	}
 
 	releaseQueryBuilder(qb)
 	return newAsyncResult[*QueryResult](sink)
