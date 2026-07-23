@@ -33,7 +33,7 @@ func TestJobErrorCapturesStatement(t *testing.T) {
 	}
 
 	if je.JobID != id {
-		t.Errorf("JobID = %d, want %d", je.JobID, id)
+		t.Errorf("JobID = %s, want %s", je.JobID, id)
 	}
 	if je.JobType != JobTypeQuery {
 		t.Errorf("JobType = %v, want JobTypeQuery", je.JobType)
@@ -105,14 +105,14 @@ func TestOperationFailureRoutesToDLQ(t *testing.T) {
 	mgr := newTestMgr(t, Options{})
 	defer mgr.Close()
 
-	op := &opJob{jobID: 4242, events: mgr.events}
+	op := &opJob{jobID: "4242", events: mgr.events}
 	mgr.route(completion{
 		job:      op,
-		result:   jobResult{id: 4242, err: errors.New("vacuum failed")},
+		result:   jobResult{id: "4242", err: errors.New("vacuum failed")},
 		dispatch: DispatchAsync,
 	})
 
-	je, found := mgr.ErrorByID(4242)
+	je, found := mgr.ErrorByID("4242")
 	if !found {
 		t.Fatal("operation failure not captured in the dead-letter queue")
 	}

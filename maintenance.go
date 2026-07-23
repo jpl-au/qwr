@@ -130,12 +130,12 @@ func (op *maintenanceOp) Exec() error {
 // Async queues the operation and returns its job ID without waiting. Failure
 // surfaces through the operation's event family (EventVacuumFailed /
 // EventCheckpointFailed).
-func (op *maintenanceOp) Async() (int64, error) {
+func (op *maintenanceOp) Async() (JobID, error) {
 	if err := op.precheck(); err != nil {
-		return 0, err
+		return "", err
 	}
 	if op.noop {
-		return 0, nil
+		return "", nil
 	}
 	ctx := op.effectiveCtx()
 	return op.manager.actor.submit(ctx, op.job(ctx), DispatchAsync)

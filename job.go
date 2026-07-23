@@ -13,7 +13,7 @@ import (
 // the bare variants have no context on their path at all (see refactor §2.1).
 // The actor dequeues a job, runs it, and routes the jobResult.
 type job interface {
-	id() int64
+	id() JobID
 	jobType() JobType
 	run(e execEnv) jobResult
 }
@@ -32,7 +32,7 @@ type execEnv struct {
 // interface need not be generic; callers assert it once. sql and attempt are
 // populated by query jobs only, for the observability events.
 type jobResult struct {
-	id      int64
+	id      JobID
 	err     error
 	value   any
 	sql     string
@@ -69,7 +69,7 @@ type bareQuery struct {
 	Query
 }
 
-func (j bareQuery) id() int64        { return j.Query.id }
+func (j bareQuery) id() JobID        { return j.Query.id }
 func (j bareQuery) jobType() JobType { return JobTypeQuery }
 func (j bareQuery) query() Query     { return j.Query }
 
@@ -108,7 +108,7 @@ type ctxQuery struct {
 	timeout time.Duration
 }
 
-func (j ctxQuery) id() int64        { return j.Query.id }
+func (j ctxQuery) id() JobID        { return j.Query.id }
 func (j ctxQuery) jobType() JobType { return JobTypeQuery }
 func (j ctxQuery) query() Query     { return j.Query }
 
@@ -179,7 +179,7 @@ func copyArgs(args []any) []any {
 // TransactionTimeout), the bare variant passes nil.
 type bareTx struct{ tx *Transaction }
 
-func (j bareTx) id() int64               { return j.tx.id }
+func (j bareTx) id() JobID               { return j.tx.id }
 func (j bareTx) jobType() JobType        { return JobTypeTransaction }
 func (j bareTx) statements() []Statement { return statementsOf(j.tx.queries) }
 func (j bareTx) attempt() int            { return j.tx.retries }
@@ -200,7 +200,7 @@ type ctxTx struct {
 	ctx context.Context
 }
 
-func (j ctxTx) id() int64               { return j.tx.id }
+func (j ctxTx) id() JobID               { return j.tx.id }
 func (j ctxTx) jobType() JobType        { return JobTypeTransaction }
 func (j ctxTx) statements() []Statement { return statementsOf(j.tx.queries) }
 func (j ctxTx) attempt() int            { return j.tx.retries }
@@ -219,7 +219,7 @@ func (j ctxTx) run(e execEnv) jobResult {
 // bareTxFunc / ctxTxFunc wrap a callback transaction.
 type bareTxFunc struct{ tf *TransactionFunc }
 
-func (j bareTxFunc) id() int64        { return j.tf.id }
+func (j bareTxFunc) id() JobID        { return j.tf.id }
 func (j bareTxFunc) jobType() JobType { return JobTypeTransactionFunc }
 
 func (j bareTxFunc) run(e execEnv) jobResult {
@@ -232,7 +232,7 @@ type ctxTxFunc struct {
 	ctx context.Context
 }
 
-func (j ctxTxFunc) id() int64        { return j.tf.id }
+func (j ctxTxFunc) id() JobID        { return j.tf.id }
 func (j ctxTxFunc) jobType() JobType { return JobTypeTransactionFunc }
 
 func (j ctxTxFunc) run(e execEnv) jobResult {
@@ -252,7 +252,7 @@ type bareBatch struct{ batch batchJob }
 func (j bareBatch) batchQueries() []Query { return j.batch.Queries }
 func (j ctxBatch) batchQueries() []Query  { return j.batch.Queries }
 
-func (j bareBatch) id() int64        { return j.batch.id }
+func (j bareBatch) id() JobID        { return j.batch.id }
 func (j bareBatch) jobType() JobType { return JobTypeBatch }
 
 func (j bareBatch) run(e execEnv) jobResult {
@@ -265,7 +265,7 @@ type ctxBatch struct {
 	ctx   context.Context
 }
 
-func (j ctxBatch) id() int64        { return j.batch.id }
+func (j ctxBatch) id() JobID        { return j.batch.id }
 func (j ctxBatch) jobType() JobType { return JobTypeBatch }
 
 func (j ctxBatch) run(e execEnv) jobResult {
@@ -287,7 +287,7 @@ type Statement struct {
 // shape: Statements carries the job's own statements, so a consumer inspects a
 // single-query, batch, or transaction failure the same way.
 type JobError struct {
-	JobID      int64         // the failed job's ID
+	JobID      JobID         // the failed job's ID
 	JobType    JobType       // query, batch, transaction, transactionFunc
 	Statements []Statement   // the job's statements; empty for callback-tx failures
 	Err        error         // the error that occurred
@@ -302,7 +302,7 @@ type JobError struct {
 
 // String returns a readable summary of the failure.
 func (je JobError) String() string {
-	return fmt.Sprintf("JobError{ID:%d, Type:%v, Error:%v, Timestamp:%v, Attempt:%d}",
+	return fmt.Sprintf("JobError{ID:%s, Type:%v, Error:%v, Timestamp:%v, Attempt:%d}",
 		je.JobID, je.JobType, je.Err, je.timestamp.Format(time.RFC3339), je.Attempt)
 }
 

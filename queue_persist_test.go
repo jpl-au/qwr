@@ -2,6 +2,7 @@ package qwr
 
 import (
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -25,8 +26,8 @@ func TestRetryQueueFlushOnClose(t *testing.T) {
 		}
 
 		busy := codedError{code: 5, msg: "database is locked"}
-		injectFailure(mgr, 1, DispatchAsync, busy)
-		injectFailure(mgr, 2, DispatchAsync, busy)
+		injectFailure(mgr, "1", DispatchAsync, busy)
+		injectFailure(mgr, "2", DispatchAsync, busy)
 
 		// Close drains the failure router before flushing the queues, so the two
 		// captures land in the retry backlog and then on disk.
@@ -57,8 +58,8 @@ func TestErrorQueueOverflowPersists(t *testing.T) {
 		// Five terminal failures into a queue of size 2: three are evicted to
 		// disk while two remain in memory (not yet flushed).
 		constraint := codedError{code: 19, msg: "constraint failed"}
-		for i := int64(1); i <= 5; i++ {
-			injectFailure(mgr, i, DispatchAsync, constraint)
+		for i := 1; i <= 5; i++ {
+			injectFailure(mgr, JobID(fmt.Sprintf("%d", i)), DispatchAsync, constraint)
 		}
 
 		if !eventually(func() bool { return countErrorLog(t, queueDB) == 3 }) {
@@ -83,9 +84,9 @@ func TestQueueDBUnwritableDegrades(t *testing.T) {
 		t.Fatalf("manager should open despite an unwritable queue DB: %v", err)
 	}
 
-	injectFailure(mgr, 1, DispatchAsync, codedError{code: 19, msg: "constraint"})
+	injectFailure(mgr, "1", DispatchAsync, codedError{code: 19, msg: "constraint"})
 
-	if !eventually(func() bool { _, found := mgr.ErrorByID(1); return found }) {
+	if !eventually(func() bool { _, found := mgr.ErrorByID("1"); return found }) {
 		t.Error("failure not captured in memory when the queue DB is unwritable")
 	}
 	if err := mgr.Close(); err != nil {

@@ -9,7 +9,7 @@ import (
 // batchJob represents a collection of queries to be executed as a batch.
 type batchJob struct {
 	Queries   []Query
-	id        int64
+	id        JobID
 	stmtCache *stmtCache // optional cache for prepared statement reuse within the batch
 }
 
@@ -80,6 +80,6 @@ func (b batchJob) execute(ctx context.Context, db *sql.DB) *batchResult {
 }
 
 // ID returns the unique identifier for this batch
-func (b batchJob) ID() int64 {
+func (b batchJob) ID() JobID {
 	return b.id
 }

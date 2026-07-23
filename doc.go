@@ -185,7 +185,7 @@
 //	switch status, _ := manager.JobStatus(jobID); status {
 //	case "failed":
 //		if jobErr, found := manager.ErrorByID(jobID); found {
-//			log.Printf("job %d failed: %v", jobID, jobErr.Err)
+//			log.Printf("job %s failed: %v", jobID, jobErr.Err)
 //		}
 //		manager.RemoveError(jobID) // stop tracking it once handled
 //	}

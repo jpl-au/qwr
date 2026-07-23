@@ -226,7 +226,7 @@ func TestGenIDPreassignsJobID(t *testing.T) {
 	// Async runs under the pre-generated ID.
 	qa := mgr.Query("INSERT INTO users (name) VALUES (?)", "a").GenID()
 	want := qa.ID()
-	if want == 0 {
+	if want == "" {
 		t.Fatal("GenID assigned no id")
 	}
 	got, err := qa.Async()
@@ -234,7 +234,7 @@ func TestGenIDPreassignsJobID(t *testing.T) {
 		t.Fatalf("Async: %v", err)
 	}
 	if got != want {
-		t.Errorf("Async ran under id %d, want the pre-set %d", got, want)
+		t.Errorf("Async ran under id %s, want the pre-set %s", got, want)
 	}
 
 	// Write reports the pre-generated ID in its result.
@@ -245,13 +245,13 @@ func TestGenIDPreassignsJobID(t *testing.T) {
 		t.Fatalf("Write: %v", err)
 	}
 	if res.ID() != wid {
-		t.Errorf("Write result id = %d, want the pre-set %d", res.ID(), wid)
+		t.Errorf("Write result id = %s, want the pre-set %s", res.ID(), wid)
 	}
 
 	// Without GenID, an ID is still assigned automatically.
 	if auto, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "c").Async(); err != nil {
 		t.Fatalf("Async auto: %v", err)
-	} else if auto == 0 {
+	} else if auto == "" {
 		t.Error("auto-assigned id is 0")
 	}
 }
@@ -269,6 +269,6 @@ func TestGenIDCorrelatesWithErrorQueue(t *testing.T) {
 		t.Fatalf("Async: %v", err)
 	}
 	if !eventually(func() bool { _, found := mgr.ErrorByID(id); return found }) {
-		t.Errorf("failed async job not findable via ErrorByID(%d) under the pre-set id", id)
+		t.Errorf("failed async job not findable via ErrorByID(%s) under the pre-set id", id)
 	}
 }

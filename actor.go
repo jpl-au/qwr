@@ -381,7 +381,7 @@ func (a *actor) emitQueued(j job, dispatch DispatchMode) {
 
 // submit queues a job without waiting for its result (the Async path). It
 // returns the job ID and any submit-step error.
-func (a *actor) submit(ctx context.Context, j job, dispatch DispatchMode) (int64, error) {
+func (a *actor) submit(ctx context.Context, j job, dispatch DispatchMode) (JobID, error) {
 	item := workItem{job: j, dispatch: dispatch, queuedAt: time.Now()}
 	if err := a.enqueue(ctx, item); err != nil {
 		return j.id(), err

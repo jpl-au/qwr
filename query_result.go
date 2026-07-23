@@ -9,12 +9,12 @@ import (
 type QueryResult struct {
 	SQLResult sql.Result
 	err       error
-	id        int64
+	id        JobID
 	duration  time.Duration
 }
 
 // ID returns the ID of the query that produced this result
-func (r *QueryResult) ID() int64 {
+func (r *QueryResult) ID() JobID {
 	return r.id
 }
 

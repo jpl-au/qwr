@@ -74,13 +74,13 @@ func (b *backupOp) Write() error {
 // Async queues the backup through the actor and returns its job ID. It runs on
 // the writer-pool connection the actor holds; for backup.API this trades the
 // reader-pool optimisation for ordering against other writes (refactor §2.6).
-func (b *backupOp) Async() (int64, error) {
+func (b *backupOp) Async() (JobID, error) {
 	m := b.manager
 	if m.writer == nil || m.actor == nil {
-		return 0, ErrWriterDisabled
+		return "", ErrWriterDisabled
 	}
 	if err := m.validateDest(b.dest); err != nil {
-		return 0, err
+		return "", err
 	}
 
 	ctx := b.effectiveCtx()

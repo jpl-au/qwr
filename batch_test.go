@@ -140,8 +140,8 @@ func TestBatchFlushSaturationRoutesToDLQ(t *testing.T) {
 	}
 
 	bj := batchJob{
-		Queries: []Query{{SQL: "INSERT INTO t VALUES (1)", id: 1}, {SQL: "INSERT INTO t VALUES (2)", id: 2}},
-		id:      99,
+		Queries: []Query{{SQL: "INSERT INTO t VALUES (1)", id: "1"}, {SQL: "INSERT INTO t VALUES (2)", id: "2"}},
+		id:      "99",
 	}
 
 	if err := bc.submitBatch(bj); err == nil {
@@ -251,6 +251,6 @@ func TestBatchAfterCloseRejected(t *testing.T) {
 
 	id, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "x").Batch()
 	if !errors.Is(err, ErrWorkerNotRunning) {
-		t.Errorf("Batch after Close = (%d, %v), want ErrWorkerNotRunning", id, err)
+		t.Errorf("Batch after Close = (%s, %v), want ErrWorkerNotRunning", id, err)
 	}
 }

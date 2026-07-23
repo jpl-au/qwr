@@ -6,12 +6,12 @@ import "time"
 type TransactionResult struct {
 	Results  []*QueryResult
 	err      error
-	id       int64
+	id       JobID
 	duration time.Duration
 }
 
 // ID returns the ID of the transaction that produced this result
-func (r *TransactionResult) ID() int64 {
+func (r *TransactionResult) ID() JobID {
 	return r.id
 }
 

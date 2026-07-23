@@ -150,10 +150,10 @@ func TestSyncRetrySchedulerClose(t *testing.T) {
 		setupTable(t, mgr)
 
 		// A retriable async failure schedules a retry an hour out.
-		injectFailure(mgr, 1, DispatchAsync, codedError{code: 5, msg: "database is locked"})
+		injectFailure(mgr, "1", DispatchAsync, codedError{code: 5, msg: "database is locked"})
 		synctest.Wait()
 
-		if _, found := mgr.RetryByID(1); !found {
+		if _, found := mgr.RetryByID("1"); !found {
 			t.Fatal("retriable failure was not scheduled")
 		}
 
@@ -162,7 +162,7 @@ func TestSyncRetrySchedulerClose(t *testing.T) {
 			t.Fatalf("Close: %v", err)
 		}
 
-		if _, found := mgr.errorQueue.Get(1); !found {
+		if _, found := mgr.errorQueue.Get("1"); !found {
 			t.Error("pending retry was not routed to the dead-letter queue at Close")
 		}
 	})

@@ -6,12 +6,12 @@ import "time"
 type batchResult struct {
 	Results  []*QueryResult
 	err      error
-	id       int64
+	id       JobID
 	duration time.Duration
 }
 
 // ID returns the ID of the batch that produced this result
-func (r *batchResult) ID() int64 {
+func (r *batchResult) ID() JobID {
 	return r.id
 }
 

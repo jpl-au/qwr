@@ -130,7 +130,7 @@ func TestBackupAsync(t *testing.T) {
 	if err != nil {
 		t.Fatalf("async backup submit: %v", err)
 	}
-	if id == 0 {
+	if id == "" {
 		t.Error("expected a non-zero job id")
 	}
 

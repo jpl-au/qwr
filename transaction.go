@@ -9,7 +9,7 @@ import (
 // Transaction represents multiple SQL statements to execute in a transaction
 type Transaction struct {
 	queries []Query
-	id      int64
+	id      JobID
 	retries int // prior auto-retry attempts, tracked for grouped DLQ routing
 	ctx     context.Context
 	manager *Manager
@@ -159,7 +159,7 @@ func (t *Transaction) effectiveCtx() context.Context {
 }
 
 // ID returns the transaction ID
-func (t *Transaction) ID() int64 {
+func (t *Transaction) ID() JobID {
 	return t.id
 }
 

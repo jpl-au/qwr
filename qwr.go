@@ -559,7 +559,7 @@ func shutdownJobError(q Query) JobError {
 
 // shutdownTxError builds a grouped dead-letter entry for a declarative
 // transaction abandoned at shutdown.
-func shutdownTxError(id int64, statements []Statement) JobError {
+func shutdownTxError(id JobID, statements []Statement) JobError {
 	return JobError{
 		JobID:      id,
 		JobType:    JobTypeTransaction,
@@ -662,7 +662,7 @@ func (m *Manager) Retryable() []JobError {
 }
 
 // RetryByID retrieves a specific entry from the retry backlog.
-func (m *Manager) RetryByID(jobID int64) (JobError, bool) {
+func (m *Manager) RetryByID(jobID JobID) (JobError, bool) {
 	if m.retryQueue == nil {
 		return JobError{}, false
 	}
@@ -670,7 +670,7 @@ func (m *Manager) RetryByID(jobID int64) (JobError, bool) {
 }
 
 // ErrorByID retrieves a specific entry from the dead-letter queue.
-func (m *Manager) ErrorByID(jobID int64) (JobError, bool) {
+func (m *Manager) ErrorByID(jobID JobID) (JobError, bool) {
 	if m.errorQueue == nil {
 		return JobError{}, false
 	}
@@ -678,7 +678,7 @@ func (m *Manager) ErrorByID(jobID int64) (JobError, bool) {
 }
 
 // RemoveError removes a specific error from the queue
-func (m *Manager) RemoveError(jobID int64) bool {
+func (m *Manager) RemoveError(jobID JobID) bool {
 	if m.errorQueue == nil {
 		return false
 	}
@@ -703,7 +703,7 @@ func (m *Manager) ClearRetryable() {
 // Removing the backlog entry is the claim: exactly one of a manual retry and
 // the auto-retry scheduler wins it, so the job can never execute twice. A
 // transaction entry resubmits as a whole transaction, preserving atomicity.
-func (m *Manager) RetryJob(jobID int64) error {
+func (m *Manager) RetryJob(jobID JobID) error {
 	if m.closed.Load() {
 		return ErrManagerClosed
 	}
@@ -1009,7 +1009,7 @@ func (m *Manager) SetSecureDelete(enabled bool) error {
 // JobStatus reports an async job's state from the failure queues: "retrying"
 // if it is in the retry backlog, "failed" if it reached the dead-letter queue,
 // or "unknown" otherwise.
-func (m *Manager) JobStatus(jobID int64) (string, error) {
+func (m *Manager) JobStatus(jobID JobID) (string, error) {
 	if m.retryQueue == nil && m.errorQueue == nil {
 		return "", ErrErrorQueueDisabled
 	}

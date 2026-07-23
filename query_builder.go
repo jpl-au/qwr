@@ -47,7 +47,7 @@ func releaseQueryBuilder(qb *QueryBuilder) {
 		qb.query.Args[i] = nil
 	}
 	qb.query.Args = qb.query.Args[:0]
-	qb.query.id = 0
+	qb.query.id = ""
 	qb.query.prepared = false
 	qb.query.async = false
 	qb.query.retries = 0
@@ -100,14 +100,14 @@ func (qb *QueryBuilder) GenID() *QueryBuilder {
 
 // ID returns the job ID assigned to this query, or 0 if none has been fixed yet
 // (call GenID first, or read it from the terminal verb's result/return value).
-func (qb *QueryBuilder) ID() int64 {
+func (qb *QueryBuilder) ID() JobID {
 	return qb.query.id
 }
 
 // ensureID assigns a job ID unless the caller already fixed one via GenID, so a
 // pre-generated ID survives to the job that actually runs.
 func (qb *QueryBuilder) ensureID() {
-	if qb.query.id == 0 {
+	if qb.query.id == "" {
 		qb.query.id = nextJobID()
 	}
 }
@@ -184,20 +184,20 @@ func (qb *QueryBuilder) Write() (*QueryResult, error) {
 // Async submits the query to the actor for background execution.
 // Returns immediately with a job ID that can be used to check for errors later.
 // Failed async queries are automatically added to the error queue for inspection or retry.
-func (qb *QueryBuilder) Async() (int64, error) {
+func (qb *QueryBuilder) Async() (JobID, error) {
 	if err := qb.validate(); err != nil {
 		releaseQueryBuilder(qb)
-		return 0, err
+		return "", err
 	}
 
 	if qb.manager.writer == nil || qb.manager.actor == nil {
 		releaseQueryBuilder(qb)
-		return 0, ErrWriterDisabled
+		return "", ErrWriterDisabled
 	}
 
 	if !qb.manager.actor.running() {
 		releaseQueryBuilder(qb)
-		return 0, ErrWorkerNotRunning
+		return "", ErrWorkerNotRunning
 	}
 
 	qb.ensureID()
@@ -328,20 +328,20 @@ func (qb *QueryBuilder) queryJob(ctx context.Context) job {
 //   - Timeouts and cancellation apply to the entire batch, not individual queries
 //
 // If you need query-specific context control, use Exec() or Async() instead.
-func (qb *QueryBuilder) Batch() (int64, error) {
+func (qb *QueryBuilder) Batch() (JobID, error) {
 	if err := qb.validate(); err != nil {
 		releaseQueryBuilder(qb)
-		return 0, err
+		return "", err
 	}
 
 	if qb.manager.writer == nil || qb.manager.actor == nil || qb.manager.batcher == nil {
 		releaseQueryBuilder(qb)
-		return 0, ErrWriterDisabled
+		return "", ErrWriterDisabled
 	}
 
 	if !qb.manager.actor.running() {
 		releaseQueryBuilder(qb)
-		return 0, ErrWorkerNotRunning
+		return "", ErrWorkerNotRunning
 	}
 
 	qb.ensureID()

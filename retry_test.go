@@ -28,13 +28,13 @@ func TestSchedulerStallRoutesToDLQ(t *testing.T) {
 	defer s.stop()
 
 	s.schedule(&retryEntry{
-		job:         bareQuery{Query: Query{id: 1}},
-		jobErr:      JobError{JobID: 1},
+		job:         bareQuery{Query: Query{id: "1"}},
+		jobErr:      JobError{JobID: "1"},
 		nextRetryAt: time.Now(),
 	})
 
 	if !eventually(func() bool {
-		je, found := errorQueue.Get(1)
+		je, found := errorQueue.Get("1")
 		return found && errors.Is(je.Err, ErrSubmitStalled)
 	}) {
 		t.Fatal("stalled retry was not routed to the dead-letter queue with ErrSubmitStalled")
@@ -56,8 +56,8 @@ func TestCloseCancelsPendingRetry(t *testing.T) {
 		}
 
 		// A retriable async failure within the retry budget schedules a retry.
-		injectFailure(mgr, 1, DispatchAsync, codedError{code: 5, msg: "database is locked"})
-		if !eventually(func() bool { _, found := mgr.RetryByID(1); return found }) {
+		injectFailure(mgr, "1", DispatchAsync, codedError{code: 5, msg: "database is locked"})
+		if !eventually(func() bool { _, found := mgr.RetryByID("1"); return found }) {
 			t.Fatal("retriable failure was not captured/scheduled")
 		}
 
@@ -100,7 +100,7 @@ func TestRetryJobReplaysWholeTransaction(t *testing.T) {
 	defer mgr.Close()
 	setupTable(t, mgr)
 
-	const jobID = 424242
+	const jobID = "424242"
 	mgr.retryQueue.Store(JobError{
 		JobID:   jobID,
 		JobType: JobTypeTransaction,
@@ -150,7 +150,7 @@ func TestManualRetryNeverDoublesWithScheduler(t *testing.T) {
 
 	// A retriable failure carrying a real statement, so both retry paths
 	// would insert a row if allowed to run.
-	const jobID = 7
+	const jobID = "7"
 	q := Query{id: jobID, SQL: "INSERT INTO users (name) VALUES (?)", Args: []any{"once"}, async: true}
 	mgr.actor.acquire()
 	mgr.actor.done <- completion{

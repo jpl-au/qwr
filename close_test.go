@@ -223,7 +223,7 @@ func TestAbortRoutesPendingBatchToDLQ(t *testing.T) {
 	release := occupyActor(t, mgr)
 
 	const n = 3
-	ids := make([]int64, 0, n)
+	ids := make([]JobID, 0, n)
 	for i := range n {
 		id, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", i, "x").Batch()
 		if err != nil {
@@ -245,11 +245,11 @@ func TestAbortRoutesPendingBatchToDLQ(t *testing.T) {
 	for _, id := range ids {
 		je, found := mgr.ErrorByID(id)
 		if !found {
-			t.Errorf("batched query %d missing from dead-letter queue", id)
+			t.Errorf("batched query %s missing from dead-letter queue", id)
 			continue
 		}
 		if !errors.Is(je.Err, ErrManagerClosed) {
-			t.Errorf("batched query %d err = %v, want ErrManagerClosed", id, je.Err)
+			t.Errorf("batched query %s err = %v, want ErrManagerClosed", id, je.Err)
 		}
 	}
 }
@@ -299,7 +299,7 @@ func TestSubmitDuringCloseNeverStrandsJob(t *testing.T) {
 	setupTable(t, mgr)
 
 	var mu sync.Mutex
-	var accepted []int64
+	var accepted []JobID
 
 	var wg sync.WaitGroup
 	for range 4 {
@@ -322,7 +322,7 @@ func TestSubmitDuringCloseNeverStrandsJob(t *testing.T) {
 	}
 	wg.Wait()
 
-	completed := make(map[int64]bool)
+	completed := make(map[JobID]bool)
 	for _, e := range getEvents() {
 		if e.Type == EventJobCompleted || e.Type == EventJobFailed {
 			completed[e.JobID] = true
@@ -335,7 +335,7 @@ func TestSubmitDuringCloseNeverStrandsJob(t *testing.T) {
 			continue
 		}
 		if _, found := mgr.ErrorByID(id); !found {
-			t.Errorf("job %d accepted but neither executed nor dead-lettered (stranded)", id)
+			t.Errorf("job %s accepted but neither executed nor dead-lettered (stranded)", id)
 		}
 	}
 }
@@ -366,7 +366,7 @@ func TestAbortRoutesDeclarativeTransactionToDLQ(t *testing.T) {
 
 	je, found := mgr.ErrorByID(txID)
 	if !found {
-		t.Fatalf("abandoned transaction %d missing from dead-letter queue", txID)
+		t.Fatalf("abandoned transaction %s missing from dead-letter queue", txID)
 	}
 	if je.JobType != JobTypeTransaction {
 		t.Errorf("JobType = %v, want JobTypeTransaction", je.JobType)

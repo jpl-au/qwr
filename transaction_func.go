@@ -20,7 +20,7 @@ import (
 // error or panic).
 type TransactionFunc struct {
 	fn      func(*sql.Tx) (any, error)
-	id      int64
+	id      JobID
 	ctx     context.Context
 	manager *Manager
 }
@@ -44,7 +44,7 @@ func (tf *TransactionFunc) WithContext(ctx context.Context) *TransactionFunc {
 }
 
 // ID returns the unique identifier for this transaction.
-func (tf *TransactionFunc) ID() int64 {
+func (tf *TransactionFunc) ID() JobID {
 	return tf.id
 }
 

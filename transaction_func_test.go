@@ -217,7 +217,7 @@ func TestTransactionFuncResult(t *testing.T) {
 	if err != nil {
 		t.Fatalf("exec failed: %v", err)
 	}
-	if result.ID() == 0 {
+	if result.ID() == "" {
 		t.Error("expected non-zero ID")
 	}
 	if result.Duration() <= 0 {

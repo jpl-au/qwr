@@ -20,7 +20,7 @@ import (
 // call back into the queue without deadlocking the emitting goroutine.
 type ErrorQueue struct {
 	mu        sync.RWMutex
-	errors    map[int64]*list.Element
+	errors    map[JobID]*list.Element
 	errorList *list.List
 	db        *sql.DB
 
@@ -36,7 +36,7 @@ type ErrorQueue struct {
 // file; :memory: is rejected to avoid unbounded growth.
 func NewErrorQueue(events *EventBus, name string, maxSize int, dbPath string) *ErrorQueue {
 	eq := &ErrorQueue{
-		errors:    make(map[int64]*list.Element),
+		errors:    make(map[JobID]*list.Element),
 		errorList: list.New(),
 		events:    events,
 		name:      name,
@@ -98,7 +98,7 @@ func (eq *ErrorQueue) Store(jobErr JobError) {
 }
 
 // Get retrieves a specific error by job ID
-func (eq *ErrorQueue) Get(jobID int64) (JobError, bool) {
+func (eq *ErrorQueue) Get(jobID JobID) (JobError, bool) {
 	eq.mu.RLock()
 	defer eq.mu.RUnlock()
 
@@ -113,7 +113,7 @@ func (eq *ErrorQueue) Get(jobID int64) (JobError, bool) {
 }
 
 // Remove removes an error from the queue
-func (eq *ErrorQueue) Remove(jobID int64) bool {
+func (eq *ErrorQueue) Remove(jobID JobID) bool {
 	eq.mu.Lock()
 	elem, exists := eq.errors[jobID]
 	if exists {
@@ -153,7 +153,7 @@ func (eq *ErrorQueue) Count() int {
 // Clear removes all errors from the queue
 func (eq *ErrorQueue) Clear() {
 	eq.mu.Lock()
-	eq.errors = make(map[int64]*list.Element)
+	eq.errors = make(map[JobID]*list.Element)
 	eq.errorList = list.New()
 	eq.mu.Unlock()
 
@@ -227,7 +227,7 @@ func (eq *ErrorQueue) PersistError(jobErr JobError, reason string) error {
 	`
 
 	_, err := eq.db.Exec(insertSQL,
-		jobErr.JobID,
+		string(jobErr.JobID),
 		jobErr.Err.Error(),
 		jobErr.strategy.String(),
 		firstSQL,
@@ -269,7 +269,7 @@ func (eq *ErrorQueue) initErrorLogDb(errorLogPath string) {
 	createTableSQL := `
 		CREATE TABLE IF NOT EXISTS error_log (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			job_id INTEGER NOT NULL,
+			job_id TEXT NOT NULL,
 			error_message TEXT NOT NULL,
 			error_type TEXT NOT NULL,
 			sql_statement TEXT,

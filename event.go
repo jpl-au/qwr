@@ -347,7 +347,7 @@ type Event struct {
 
 	// --- Job context ---
 	// Set by: Job lifecycle, Direct write, and Retry events.
-	JobID   int64
+	JobID   JobID
 	JobType JobType
 	SQL     string
 	// Dispatch records how the job was submitted (sync, async, or direct).
@@ -411,7 +411,7 @@ type Event struct {
 
 	// --- Batch context ---
 	// Set by: Batch lifecycle events.
-	BatchID        int64
+	BatchID        JobID
 	BatchSize      int
 	BatchReason    string // "size_limit", "timeout", "close"
 	OriginalCount  int

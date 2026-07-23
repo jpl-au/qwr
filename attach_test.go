@@ -723,11 +723,11 @@ func TestRenamedGetters(t *testing.T) {
 	if errs := mgr.Errors(); len(errs) != 0 {
 		t.Errorf("Errors() on a fresh manager = %d entries, want 0", len(errs))
 	}
-	_, found := mgr.ErrorByID(999)
+	_, found := mgr.ErrorByID("999")
 	if found {
-		t.Error("ErrorByID(999) should not find anything")
+		t.Error(`ErrorByID("999") should not find anything`)
 	}
-	status, err := mgr.JobStatus(999)
+	status, err := mgr.JobStatus("999")
 	if err != nil {
 		t.Errorf("JobStatus: %v", err)
 	}

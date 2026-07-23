@@ -15,7 +15,7 @@ import (
 // consumes it on its own goroutine, so assertions on the queues must be paired
 // with eventually. dispatch lets a test exercise the router's sync/async
 // boundary even though the actor itself only ever forwards async failures.
-func injectFailure(mgr *Manager, jobID int64, dispatch DispatchMode, err error) {
+func injectFailure(mgr *Manager, jobID JobID, dispatch DispatchMode, err error) {
 	// Mirror processJob: the actor re-acquires before handing a completion to the
 	// router, and routeFailures releases once it has routed it. Acquiring here
 	// keeps the in-flight count balanced for the synthetic failure.
@@ -200,7 +200,7 @@ func TestOpenSingleUse(t *testing.T) {
 // other (the pending retry).
 func TestCopyArgsIndependence(t *testing.T) {
 	src := []any{"a", "b"}
-	je := queryJobError(Query{id: 1, SQL: "INSERT INTO t VALUES (?, ?)", Args: src}, codedError{code: 5, msg: "database is locked"}, 0)
+	je := queryJobError(Query{id: "1", SQL: "INSERT INTO t VALUES (?, ?)", Args: src}, codedError{code: 5, msg: "database is locked"}, 0)
 	got := je.Statements[0].Args
 	if len(got) != 2 {
 		t.Fatalf("got %d args, want 2", len(got))

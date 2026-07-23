@@ -1,6 +1,7 @@
 package qwr
 
 import (
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -24,7 +25,7 @@ func captureQueueEvents(events *EventBus) (*[]Event, *sync.Mutex) {
 func enqueueN(t *testing.T, a *actor, n int) {
 	t.Helper()
 	for i := range n {
-		item := workItem{job: bareQuery{Query: Query{SQL: "x", id: int64(i)}}, dispatch: DispatchAsync}
+		item := workItem{job: bareQuery{Query: Query{SQL: "x", id: JobID(fmt.Sprintf("job-%d", i))}}, dispatch: DispatchAsync}
 		if err := a.enqueue(nil, item); err != nil {
 			t.Fatalf("enqueue %d: %v", i, err)
 		}

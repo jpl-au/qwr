@@ -7,12 +7,12 @@ import "time"
 // failed.
 type OpResult struct {
 	err      error
-	id       int64
+	id       JobID
 	duration time.Duration
 }
 
 // ID returns the job ID of the operation.
-func (r *OpResult) ID() int64 { return r.id }
+func (r *OpResult) ID() JobID { return r.id }
 
 // Error returns any error the operation produced.
 func (r *OpResult) Error() error { return r.err }
@@ -35,7 +35,7 @@ type operation interface {
 // events. started, completed and failed are emitted around exec; a nil template
 // skips that emission. The failed template is emitted with its Err filled in.
 type opJob struct {
-	jobID     int64
+	jobID     JobID
 	exec      func(e execEnv) error
 	events    *EventBus
 	started   *Event
@@ -43,7 +43,7 @@ type opJob struct {
 	failed    *Event
 }
 
-func (o *opJob) id() int64 { return o.jobID }
+func (o *opJob) id() JobID { return o.jobID }
 
 // jobType reports an operation. The actor skips the generic EventJob* events
 // for operations, but the failure router uses it to tag a DLQ entry (§2.6).

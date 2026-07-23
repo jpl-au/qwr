@@ -132,7 +132,7 @@ func TestObserverPattern(t *testing.T) {
 		if capturedEvent.ExecTime <= 0 {
 			t.Errorf("ExecTime = %v, want a positive duration for a completed job", capturedEvent.ExecTime)
 		}
-		if capturedEvent.JobID == 0 {
+		if capturedEvent.JobID == "" {
 			t.Error("expected non-zero JobID")
 		}
 	})

@@ -1,25 +1,30 @@
 package qwr
 
 import (
-	"sync/atomic"
+	"github.com/google/uuid"
 )
 
-// jobSeq is a process-wide counter for generating unique job identifiers.
-// Each Add(1) returns a value guaranteed unique across all goroutines,
-// unlike time.Now().UnixNano() which has only microsecond resolution on
-// macOS and can collide under concurrent use.
-var jobSeq atomic.Int64
+// JobID uniquely identifies a job (query, batch, transaction, or operation).
+// It is a UUIDv7 string: globally unique across processes and restarts, and
+// lexicographically ordered by creation time (the timestamp is the high bits).
+// The zero value "" means "not yet assigned". Generation is isolated in
+// nextJobID, so the underlying scheme can change without touching call sites.
+type JobID string
 
-// nextJobID returns a unique job ID. Safe for concurrent use.
-func nextJobID() int64 {
-	return jobSeq.Add(1)
+// nextJobID returns a unique job ID. Safe for concurrent use. It uses UUIDv7 so
+// IDs are unique across process restarts (unlike a per-run counter) and sort by
+// creation time, which matters once failures are persisted via the queues'
+// DBPath. uuid.NewV7 only errors if the system RNG fails, which is fatal
+// regardless, so Must is appropriate here.
+func nextJobID() JobID {
+	return JobID(uuid.Must(uuid.NewV7()).String())
 }
 
 // Query represents a database query operation
 type Query struct {
 	SQL      string
 	Args     []any
-	id       int64
+	id       JobID
 	prepared bool
 	async    bool // Indicates if this query was submitted via Async() and should use error queue on failure
 	retries  int  // Number of retry attempts this query has undergone
@@ -32,6 +37,6 @@ type Query struct {
 }
 
 // ID returns the unique identifier for this query
-func (q Query) ID() int64 {
+func (q Query) ID() JobID {
 	return q.id
 }

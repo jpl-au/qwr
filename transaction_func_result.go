@@ -8,12 +8,12 @@ type TransactionFuncResult struct {
 	Value any
 
 	err      error
-	id       int64
+	id       JobID
 	duration time.Duration
 }
 
 // ID returns the ID of the transaction that produced this result.
-func (r *TransactionFuncResult) ID() int64 {
+func (r *TransactionFuncResult) ID() JobID {
 	return r.id
 }
 

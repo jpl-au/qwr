@@ -102,7 +102,7 @@ func TestWriteMetrics(t *testing.T) {
 // system, a dashboard, or an error log. Only error-related events are
 // delivered because the handler is registered with ErrorEvents().
 type errorRecord struct {
-	jobID    int64
+	jobID    JobID
 	sql      string
 	err      error
 	execTime time.Duration
@@ -162,7 +162,7 @@ func TestErrorAlerting(t *testing.T) {
 	if rec.err == nil {
 		t.Error("err should not be nil for a failed write")
 	}
-	if rec.jobID == 0 {
+	if rec.jobID == "" {
 		t.Error("jobID should be set so the error can be correlated")
 	}
 }
