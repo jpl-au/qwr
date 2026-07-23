@@ -1,6 +1,7 @@
 package qwr
 
 import (
+	"fmt"
 	"time"
 )
 
@@ -145,6 +146,23 @@ func (o *Options) Validate() error {
 
 	if o.BatchSize < 0 {
 		o.BatchSize = 200
+	}
+
+	// Queue-depth thresholds are percentages of WorkerQueueDepth. A value above
+	// 100 places the threshold beyond the queue's capacity so its event can
+	// never fire, and a warn threshold above the critical one means the queue
+	// jumps straight to critical and the warn band is never entered. Reject
+	// both so the misconfiguration surfaces at Open instead of silently
+	// disabling backpressure monitoring. (Negative means "disabled" and is
+	// preserved, so guard the ordering check on positive values.)
+	if o.WarnQueueDepthPct > 100 {
+		return fmt.Errorf("WarnQueueDepthPct %d exceeds 100", o.WarnQueueDepthPct)
+	}
+	if o.CriticalQueueDepthPct > 100 {
+		return fmt.Errorf("CriticalQueueDepthPct %d exceeds 100", o.CriticalQueueDepthPct)
+	}
+	if o.WarnQueueDepthPct > 0 && o.CriticalQueueDepthPct > 0 && o.WarnQueueDepthPct > o.CriticalQueueDepthPct {
+		return fmt.Errorf("WarnQueueDepthPct %d exceeds CriticalQueueDepthPct %d", o.WarnQueueDepthPct, o.CriticalQueueDepthPct)
 	}
 
 	return nil

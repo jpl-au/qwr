@@ -210,3 +210,62 @@ func TestCopyArgsIndependence(t *testing.T) {
 		t.Error("mutating the JobError args changed the source query's args (aliased backing array)")
 	}
 }
+
+// TestTooManyOptionsRejected verifies passing more than one Options is rejected
+// at Open rather than silently discarding all but the first.
+func TestTooManyOptionsRejected(t *testing.T) {
+	if _, err := New(testDSN(t), Options{}, Options{}).Open(); err == nil {
+		t.Error("New with two Options should error at Open, got nil")
+	}
+	reader, err := sql.Open("sqlite", testDSN(t))
+	if err != nil {
+		t.Fatalf("open reader: %v", err)
+	}
+	defer reader.Close()
+	if _, err := NewSQL(reader, nil, Options{}, Options{}).Open(); err == nil {
+		t.Error("NewSQL with two Options should error at Open, got nil")
+	}
+}
+
+// TestNewSQLSharedConnectionRejected verifies the same *sql.DB for both reader
+// and writer is rejected with ErrSharedConnection.
+func TestNewSQLSharedConnectionRejected(t *testing.T) {
+	db, err := sql.Open("sqlite", testDSN(t))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer db.Close()
+
+	if _, err := NewSQL(db, db).Open(); !errors.Is(err, ErrSharedConnection) {
+		t.Errorf("NewSQL(db, db).Open() err = %v, want ErrSharedConnection", err)
+	}
+}
+
+// TestQueueDepthPercentagesValidated verifies out-of-range queue-depth
+// thresholds are rejected at Open instead of silently disabling backpressure
+// monitoring: a percentage above 100 can never fire, and warn above critical
+// skips the warn band entirely.
+func TestQueueDepthPercentagesValidated(t *testing.T) {
+	cases := []struct {
+		name string
+		opts Options
+	}{
+		{"warn over 100", Options{WarnQueueDepthPct: 150}},
+		{"critical over 100", Options{CriticalQueueDepthPct: 150}},
+		{"warn above critical", Options{WarnQueueDepthPct: 90, CriticalQueueDepthPct: 50}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := New(testDSN(t), tc.opts).Open(); err == nil {
+				t.Error("expected Open to reject the misconfigured thresholds, got nil")
+			}
+		})
+	}
+
+	// A valid pair still opens.
+	mgr, err := New(testDSN(t), Options{WarnQueueDepthPct: 60, CriticalQueueDepthPct: 90}).Open()
+	if err != nil {
+		t.Fatalf("valid thresholds rejected: %v", err)
+	}
+	mgr.Close()
+}

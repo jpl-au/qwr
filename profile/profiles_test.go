@@ -477,3 +477,27 @@ func TestInitStatements(t *testing.T) {
 		t.Errorf("got %v, want no statements", stmts)
 	}
 }
+
+// TestPragmaValueRejectsStatementInjection verifies a Custom pragma value that
+// tries to smuggle a second statement is rejected by Apply and dropped from the
+// DSN and schema-statement outputs, matching how invalid pragma names are
+// guarded.
+func TestPragmaValueRejectsStatementInjection(t *testing.T) {
+	p := New().Custom(PragmaCacheSize, "1; ATTACH DATABASE 'evil.db' AS e")
+
+	db, err := sql.Open("sqlite", t.TempDir()+"/t.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	if err := p.Apply(db); err == nil {
+		t.Error("Apply should reject a pragma value containing a statement separator")
+	}
+	if got := len(p.DSNPragmas()); got != 0 {
+		t.Errorf("DSNPragmas returned %d entries, want 0 (unsafe value dropped)", got)
+	}
+	if got := len(p.SchemaStatements("s")); got != 0 {
+		t.Errorf("SchemaStatements returned %d entries, want 0 (unsafe value dropped)", got)
+	}
+}

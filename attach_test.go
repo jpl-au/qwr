@@ -271,13 +271,21 @@ func TestAttachReservedAlias(t *testing.T) {
 }
 
 func TestAttachNewSQLRejected(t *testing.T) {
-	db, err := sql.Open("sqlite", t.TempDir()+"/test.db")
+	// Distinct reader/writer handles (same file) so the attach rejection is
+	// reached rather than the shared-connection guard.
+	path := filepath.Join(t.TempDir(), "test.db")
+	reader, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer reader.Close()
+	writer, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
 
-	_, err = NewSQL(db, db).
+	_, err = NewSQL(reader, writer).
 		Attach("extra", filepath.Join(t.TempDir(), "extra.db")).
 		Open()
 	if err != ErrAttachNotSupported {

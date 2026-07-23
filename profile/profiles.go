@@ -94,6 +94,20 @@ const (
 // validPragmaName matches a valid SQLite pragma identifier.
 var validPragmaName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 
+// validPragmaValue rejects pragma values that could smuggle a second statement
+// past the value slot. The typed With* setters only ever produce integers or
+// bare keywords, but [Profile.Custom] accepts arbitrary values, so the exec
+// paths guard values the same way they guard names. A value is rejected if,
+// once formatted, it contains a statement separator or a control character.
+func validPragmaValue(v any) bool {
+	for _, r := range fmt.Sprintf("%v", v) {
+		if r == ';' || r < 0x20 {
+			return false
+		}
+	}
+	return true
+}
+
 // Profile holds configuration for database connections
 type Profile struct {
 	MaxOpenConns    int
@@ -152,7 +166,11 @@ func (p *Profile) Apply(db *sql.DB) error {
 		if !validPragmaName.MatchString(string(name)) {
 			return fmt.Errorf("pragma name %q is not a valid identifier", name)
 		}
-		query := fmt.Sprintf("PRAGMA %s = %v", name, p.pragmas[name])
+		value := p.pragmas[name]
+		if !validPragmaValue(value) {
+			return fmt.Errorf("pragma %q has an unsafe value %v", name, value)
+		}
+		query := fmt.Sprintf("PRAGMA %s = %v", name, value)
 		if _, err := db.Exec(query); err != nil {
 			return err
 		}
@@ -183,7 +201,7 @@ func (p *Profile) ApplyPool(db *sql.DB) {
 func (p *Profile) DSNPragmas() []string {
 	params := make([]string, 0, len(p.pragmas))
 	for _, name := range p.orderedPragmaNames() {
-		if !validPragmaName.MatchString(string(name)) {
+		if !validPragmaName.MatchString(string(name)) || !validPragmaValue(p.pragmas[name]) {
 			continue
 		}
 		params = append(params, fmt.Sprintf("_pragma=%s(%v)", name, p.pragmas[name]))
@@ -205,7 +223,7 @@ func (p *Profile) DSNPragmas() []string {
 func (p *Profile) InitStatements() []string {
 	var stmts []string
 	for _, name := range []Pragma{PragmaPageSize, PragmaAutoVacuum, PragmaJournalMode} {
-		if value, ok := p.pragmas[name]; ok {
+		if value, ok := p.pragmas[name]; ok && validPragmaValue(value) {
 			stmts = append(stmts, fmt.Sprintf("PRAGMA %s = %v", name, value))
 		}
 	}
@@ -218,7 +236,7 @@ func (p *Profile) InitStatements() []string {
 func (p *Profile) SchemaStatements(schema string) []string {
 	stmts := make([]string, 0, len(p.pragmas))
 	for _, name := range p.orderedPragmaNames() {
-		if !validPragmaName.MatchString(string(name)) {
+		if !validPragmaName.MatchString(string(name)) || !validPragmaValue(p.pragmas[name]) {
 			continue
 		}
 		stmts = append(stmts, fmt.Sprintf("PRAGMA %s.%s = %v", schema, name, p.pragmas[name]))

@@ -33,7 +33,8 @@ type qwrBuilder struct {
 	errorQueueConfig QueueConfig
 	retryQueueSet    bool
 	errorQueueSet    bool
-	opened           bool // set on the first Open call; the builder is single-use
+	opened           bool  // set on the first Open call; the builder is single-use
+	constructErr     error // deferred error from New/NewSQL, surfaced at Open
 }
 
 // New creates a new qwr Manager instance builder
@@ -62,10 +63,17 @@ func New(path string, opts ...Options) *qwrBuilder {
 	manager.options.Validate()
 
 	// Create the builder holding the manager under construction
-	return &qwrBuilder{
+	b := &qwrBuilder{
 		m:    manager,
 		path: path,
 	}
+	// opts is variadic only so it can be omitted; more than one is a mistake
+	// (only opts[0] would be used). Reject it rather than silently dropping the
+	// rest.
+	if len(opts) > 1 {
+		b.constructErr = fmt.Errorf("New accepts at most one Options, got %d", len(opts))
+	}
+	return b
 }
 
 // NewSQL creates a new qwr Manager instance builder using user-provided database connections.
@@ -126,10 +134,21 @@ func NewSQL(reader, writer *sql.DB, opts ...Options) *qwrBuilder {
 	}
 
 	// Create the builder holding the manager under construction
-	return &qwrBuilder{
+	b := &qwrBuilder{
 		m:     manager,
 		isSQL: true,
 	}
+	if len(opts) > 1 {
+		b.constructErr = fmt.Errorf("NewSQL accepts at most one Options, got %d", len(opts))
+	}
+	// The same *sql.DB for both sides is a mistake: qwr forces the writer pool
+	// to a single connection, which would then serialise every read behind the
+	// writer, and Close would close the shared handle twice. Pass one side as
+	// the connection and disable the other with nil if you truly have one DB.
+	if reader != nil && reader == writer {
+		b.constructErr = ErrSharedConnection
+	}
+	return b
 }
 
 // WithContext sets the manager-level context (the default per-call context for
@@ -402,9 +421,18 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 	}
 	mb.opened = true
 
+	// Surface any error deferred from New/NewSQL (too many Options, shared
+	// connection).
+	if mb.constructErr != nil {
+		return nil, mb.constructErr
+	}
+
 	// Re-validate: the fluent setters may have changed option fields since New
 	// applied defaults, so normalise the final set before anything reads it.
-	mb.m.options.Validate()
+	// This is where option range errors (e.g. queue-depth thresholds) surface.
+	if err := mb.m.options.Validate(); err != nil {
+		return nil, err
+	}
 
 	// NewSQL's nil-disables must also survive this second Validate: the
 	// "both flags unset -> enable both" default would otherwise resurrect a
