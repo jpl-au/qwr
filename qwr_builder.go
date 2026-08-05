@@ -826,8 +826,11 @@ func fileURI(path string) string {
 // driver applies DSN _pragma parameters in sorted order (journal_mode before
 // page_size), so without this step a fresh file is always created with the
 // default 4096 page size no matter how the DSN is arranged. On an existing
-// database the statements are harmless. Memory databases are skipped: they
-// are per-connection and have no file to initialise.
+// database qwr owns, the statements are harmless; on a database it does not
+// own they rewrite the journal mode, so use a profile with no
+// initialisation-sensitive pragmas ([profile.ReadOnly]) for those. Memory
+// databases are skipped: they are per-connection and have no file to
+// initialise.
 func initialiseDatabase(path string, p *profile.Profile) error {
 	if path == ":memory:" || strings.Contains(path, "mode=memory") {
 		return nil
@@ -846,7 +849,13 @@ func initialiseDatabase(path string, p *profile.Profile) error {
 
 	for _, stmt := range stmts {
 		if _, err := db.Exec(stmt); err != nil {
-			return err
+			// Name the statement and the way out: the most common cause is
+			// pointing a WAL profile at a database qwr does not own, where
+			// the bare driver error gives no hint that a profile choice,
+			// not the database, is the problem.
+			return fmt.Errorf("%s: %w (qwr applies page_size, auto_vacuum and journal_mode to the "+
+				"file before its pools open; use profile.ReadOnly(), or any profile omitting those "+
+				"three pragmas, for a database qwr does not own)", stmt, err)
 		}
 	}
 	return nil

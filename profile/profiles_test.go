@@ -501,3 +501,24 @@ func TestPragmaValueRejectsStatementInjection(t *testing.T) {
 		t.Errorf("SchemaStatements returned %d entries, want 0 (unsafe value dropped)", got)
 	}
 }
+
+// TestReadOnlyWritesNothing covers the property the ReadOnly profile exists
+// for: no initialisation-sensitive pragmas, so opening a database applies no
+// statements to the file.
+func TestReadOnlyWritesNothing(t *testing.T) {
+	p := ReadOnly()
+
+	if stmts := p.InitStatements(); len(stmts) != 0 {
+		t.Errorf("InitStatements() = %v, want none: ReadOnly must not write to the database file", stmts)
+	}
+
+	for _, name := range []Pragma{PragmaPageSize, PragmaAutoVacuum, PragmaJournalMode} {
+		if _, ok := p.pragmas[name]; ok {
+			t.Errorf("ReadOnly sets %s, which cannot be applied per-connection", name)
+		}
+	}
+
+	if p.pragmas[PragmaQueryOnly] != "ON" {
+		t.Errorf("query_only = %v, want ON", p.pragmas[PragmaQueryOnly])
+	}
+}

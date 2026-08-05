@@ -220,6 +220,7 @@ Database profiles configure connection pools and SQLite PRAGMA settings for diff
 - `profile.ReadLight()` - Low resource usage (5 connections, 30MB cache)
 - `profile.ReadBalanced()` - General purpose (10 connections, 75MB cache)  
 - `profile.ReadHeavy()` - High concurrency (25 connections, 150MB cache)
+- `profile.ReadOnly()` - Databases qwr does not own (writes nothing to the file, see [Databases qwr Does Not Own](#databases-qwr-does-not-own))
 
 ### Write Profiles
 - `profile.WriteLight()` - Basic performance (50MB cache, 4KB pages)
@@ -251,6 +252,33 @@ manager, err := qwr.New("test.db").
     Writer(profile.WriteBalanced()).
     Open()
 ```
+
+### Databases qwr Does Not Own
+
+qwr normally owns its database file: it sets the on-disk parameters, serialises every write, and manages the WAL. Sometimes you want the opposite - reading another application's database, a snapshot, or a file you have no right to modify.
+
+`page_size`, `auto_vacuum` and `journal_mode` cannot be applied per-connection, so qwr writes them to the file before opening its pools. Every other read profile requests WAL, which means opening a foreign database with `ReadBalanced()` **rewrites its journal mode**, and fails outright if the file is not writable:
+
+```
+failed to initialise database: PRAGMA journal_mode = WAL: attempt to write a readonly database (8)
+```
+
+`profile.ReadOnly()` sets none of those three pragmas, so opening the database writes nothing to it:
+
+```go
+manager, err := qwr.New("file:/path/to/foreign.db?mode=ro").
+    EnableWriter(false).
+    Reader(profile.ReadOnly()).
+    Open()
+```
+
+Three parts, each doing one job:
+
+- **`mode=ro`** - a standard SQLite URI parameter, passed straight through to the driver. qwr preserves the query string of any `file:` DSN, so driver parameters (`mode`, `immutable`, `_txlock`, ...) work unchanged. Note that a plain path is URI-encoded, so parameters must be given as a `file:` URI with an absolute path.
+- **`EnableWriter(false)`** - no writer connection, no write serialiser, no checkpointer.
+- **`profile.ReadOnly()`** - no initialisation-sensitive pragmas, plus `query_only` so a stray write fails on the connection rather than reaching the file.
+
+Any custom profile omitting `WithPageSize`, `WithAutoVacuum` and `WithJournalMode` behaves the same way; `profile.ReadOnly()` is just the paved version.
 
 ## Attached Databases
 

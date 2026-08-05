@@ -483,6 +483,36 @@ func ReadHeavy() *Profile {
 		WithRecursiveTriggers(true)
 }
 
+// ReadOnly targets databases that qwr does not own: another application's
+// file, a snapshot, or anything opened for inspection rather than for
+// managing. Unlike the other read profiles it sets no page_size, no
+// auto_vacuum and no journal_mode, so [Profile.InitStatements] is empty and
+// opening the database writes nothing to it. The other read profiles all
+// request WAL, which qwr must write to the file before its pools open, and
+// that either rewrites a foreign application's journal mode or fails outright
+// on a file that cannot be written.
+//
+// Pair it with a read-only DSN and no writer:
+//
+//	manager, err := qwr.New("file:/path/to/foreign.db?mode=ro").
+//	    EnableWriter(false).
+//	    Reader(profile.ReadOnly()).
+//	    Open()
+//
+// The query_only pragma is set as a second line of defence, so a stray write
+// fails on the connection rather than reaching the file.
+func ReadOnly() *Profile {
+	return New().
+		WithMaxOpenConns(4).
+		WithMaxIdleConns(2).
+		WithConnMaxLifetime(time.Hour).
+		WithCacheSize(-30720). // 30MB
+		WithMMapSize(134217728).
+		WithBusyTimeout(5000).
+		WithTempStore(TempStoreMemory).
+		WithQueryOnly(true)
+}
+
 // WriteLight targets low-memory environments or applications with
 // infrequent writes. Uses 4096 page size and incremental auto-vacuum,
 // trading write throughput for a smaller on-disk footprint.
