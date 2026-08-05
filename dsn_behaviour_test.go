@@ -358,6 +358,67 @@ func TestVFSOpensThroughRegisteredVFS(t *testing.T) {
 	}
 }
 
+// TestVFSNameWithDSNMetacharacters covers fs.FS entry names containing a
+// character with meaning inside a URI: '?' starts the query string, '#' the
+// fragment (which discards every parameter after it, the vfs parameter
+// included), and '%' collides with SQLite's percent-decoding of the filename.
+// All three are valid fs.FS names, so fileURI must encode them rather than
+// hand the driver a truncated filename.
+func TestVFSNameWithDSNMetacharacters(t *testing.T) {
+	// Build a real database file, then serve its bytes under each hostile name.
+	path := testDSN(t)
+	seed, err := New(path).Open()
+	if err != nil {
+		t.Fatalf("seed open: %v", err)
+	}
+	if _, err := seed.Query(`CREATE TABLE t(v TEXT)`).Write(); err != nil {
+		t.Fatalf("seed create: %v", err)
+	}
+	if _, err := seed.Query(`INSERT INTO t(v) VALUES ('metachar')`).Write(); err != nil {
+		t.Fatalf("seed insert: %v", err)
+	}
+	if err := seed.Close(); err != nil {
+		t.Fatalf("seed close: %v", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read seeded file: %v", err)
+	}
+
+	for _, name := range []string{"weird?name.db", "frag#tag.db", "100%.db"} {
+		t.Run(name, func(t *testing.T) {
+			vfsName, fs, err := sqlitevfs.New(fstest.MapFS{name: &fstest.MapFile{Data: raw}})
+			if err != nil {
+				t.Fatalf("register vfs: %v", err)
+			}
+			t.Cleanup(func() { fs.Close() })
+
+			manager, err := New(name).
+				VFS(vfsName).
+				Immutable(true).
+				EnableWriter(false).
+				Reader(profile.ReadOnly()).
+				Open()
+			if err != nil {
+				t.Fatalf("open %q through vfs: %v", name, err)
+			}
+			defer manager.Close()
+
+			var v string
+			row, err := manager.Query(`SELECT v FROM t`).ReadRow()
+			if err != nil {
+				t.Fatalf("read through vfs: %v", err)
+			}
+			if err := row.Scan(&v); err != nil {
+				t.Fatalf("scan: %v", err)
+			}
+			if v != "metachar" {
+				t.Errorf("v = %q, want %q", v, "metachar")
+			}
+		})
+	}
+}
+
 // TestVFSUnregisteredFails checks that a name SQLite does not know fails the
 // open rather than falling back to the default VFS.
 func TestVFSUnregisteredFails(t *testing.T) {

@@ -126,7 +126,12 @@ func TestInitialiseDatabaseErrorNamesTheStatement(t *testing.T) {
 	if err := os.Chmod(dir, 0500); err != nil {
 		t.Fatalf("chmod directory: %v", err)
 	}
-	t.Cleanup(func() { os.Chmod(dir, 0700) })
+	t.Cleanup(func() {
+		// The directory must be writable again for TempDir's own cleanup.
+		if err := os.Chmod(dir, 0700); err != nil {
+			t.Errorf("restore directory permissions: %v", err)
+		}
+	})
 
 	_, err := New(path).
 		EnableWriter(false).

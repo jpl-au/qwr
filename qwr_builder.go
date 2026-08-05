@@ -956,9 +956,16 @@ func fileURI(path string, params []dsnParam) string {
 	// A custom VFS resolves the path itself, so it is a name rather than a
 	// filesystem path: modernc.org/sqlite/vfs looks it up in an fs.FS, where
 	// "db" and "/home/user/db" are different entries. Absolutising it would
-	// ask the VFS for a name it does not have.
+	// ask the VFS for a name it does not have. The characters with meaning
+	// inside a URI must still be encoded, though: a '?' would truncate the
+	// filename into a bogus query string, a '#' would additionally discard
+	// every parameter after it (the vfs parameter itself included), and a '%'
+	// starting a valid escape would be corrupted by SQLite's percent-decoding
+	// of the filename. That same decoding is what makes encoding safe: the
+	// VFS receives the name decoded back to its original form.
 	if _, ok := paramValue(params, "vfs"); ok {
-		return (&url.URL{Scheme: "file", Opaque: path}).String()
+		name := strings.NewReplacer("%", "%25", "?", "%3F", "#", "%23").Replace(path)
+		return (&url.URL{Scheme: "file", Opaque: name}).String()
 	}
 	p := path
 	if !filepath.IsAbs(p) {
