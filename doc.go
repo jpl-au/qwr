@@ -184,6 +184,39 @@
 //   - profile.WriteLight(), WriteBalanced(), WriteHeavy()
 //   - profile.Attached() for per-schema PRAGMAs on attached databases
 //
+// # DSN Parameters
+//
+// PRAGMAs are only half of what shapes a connection. The driver also accepts
+// DSN parameters, and qwr sets four of them on every connection string it
+// builds - the reader, the writer, and the short-lived connection that
+// initialises a fresh database file, so all three open the same file the same
+// way:
+//
+//   - _time_format=sqlite, so time values are written in a format SQLite's own
+//     date functions can read. The driver otherwise writes Go's String()
+//     format, which date() returns null for. Rows written by earlier versions
+//     of qwr carry the old format.
+//   - _dqs=false, so an unresolvable double-quoted identifier is a parse error
+//     rather than being silently re-read as a string literal.
+//   - _error_rc=true, so a synthesised error string does not carry an errmsg
+//     belonging to a different operation.
+//   - _txlock=immediate, so a read-then-write transaction cannot fail with
+//     SQLITE_BUSY_SNAPSHOT (a failure that bypasses the busy handler) after
+//     another process has written. Read transactions are unaffected: the mode
+//     applies only to transactions that are not read-only.
+//
+// The builder's TxLock, Immutable, VFS and Param methods set these and any
+// other DSN parameter. Precedence runs in one direction: the defaults are the base, a builder method overrides a
+// default, and a key the database path's own query string already carries wins
+// over a default (which is what makes the defaults configurable). Setting the
+// same key both ways is refused with ErrDSNParamConflict rather than resolved
+// silently. Only a file: path can carry parameters at all, since a plain
+// path's '?' is percent-encoded into the filename.
+//
+// None of this applies to [NewSQL], which supplies its own already-opened
+// connections: there is no connection string for qwr to build, so the four
+// methods return ErrDSNParamsNotSupported at Open rather than doing nothing.
+//
 // # Maintenance
 //
 // Maintenance operations are fluent chains that run through the writer, ordered

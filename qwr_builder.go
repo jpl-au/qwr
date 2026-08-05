@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,8 +27,10 @@ type qwrBuilder struct {
 	path             string
 	pendingObservers []EventHandler
 	attachments      []attachment
-	attachErrs       []error // deferred validation errors from Attach()
-	isSQL            bool    // true when created via NewSQL
+	attachErrs       []error    // deferred validation errors from Attach()
+	dsnParams        []dsnParam // DSN parameters set explicitly on the builder
+	dsnErrs          []error    // deferred validation errors from Param()
+	isSQL            bool       // true when created via NewSQL
 
 	retryQueueConfig RetryQueueConfig
 	errorQueueConfig QueueConfig
@@ -294,6 +297,103 @@ func (mb *qwrBuilder) UsePreparedStatements(enable bool) *qwrBuilder {
 	return mb
 }
 
+// The methods below set modernc.org/sqlite DSN parameters on the connection
+// strings qwr builds, on top of the defaults it always sets (see
+// [TxLockMode] and the package docs). They apply to the reader, the writer and
+// the short-lived connection that initialises a fresh database file, so all
+// three open the same file the same way. They are not available with NewSQL,
+// which supplies its own already-opened *sql.DB: Open returns
+// ErrDSNParamsNotSupported rather than applying them to nothing. A parameter
+// the database path's own query string already sets cannot also be set here;
+// Open returns ErrDSNParamConflict.
+
+// TxLock sets the locking behaviour SQLite uses when a write transaction
+// begins (TxLockDeferred, TxLockImmediate - qwr's default - or
+// TxLockExclusive). Read transactions are unaffected, since the driver applies
+// the mode only to transactions that are not read-only. An empty mode clears
+// an earlier call, restoring qwr's default: the driver reads an empty _txlock
+// as no locking mode at all, which would silently downgrade to deferred.
+func (mb *qwrBuilder) TxLock(mode TxLockMode) *qwrBuilder {
+	if mode == "" {
+		return mb.clearDSNParam("_txlock")
+	}
+	return mb.setDSNParam("_txlock", string(mode))
+}
+
+// Immutable declares the database file and its journal as never changing, so
+// SQLite skips all locking and change detection. It is a reader-only setting:
+// every write fails with "attempt to write a readonly database", including the
+// journal_mode a write profile applies before the pools open. Pair it with
+// EnableWriter(false) and [profile.ReadOnly].
+func (mb *qwrBuilder) Immutable(enable bool) *qwrBuilder {
+	value := "0"
+	if enable {
+		value = "1"
+	}
+	return mb.setDSNParam("immutable", value)
+}
+
+// VFS opens the database through the named SQLite VFS, such as one returned by
+// modernc.org/sqlite/vfs.New. The name must already be registered with SQLite,
+// otherwise the first connection fails. An empty name clears an earlier call
+// and selects the default VFS: SQLite matches no VFS to the empty string, so
+// emitting one would fail every connection with "no such vfs: ".
+//
+// With a VFS set, the database path is passed to it verbatim rather than
+// resolved against the working directory, since the VFS decides what a path
+// means. modernc.org/sqlite/vfs looks it up in an fs.FS, so the path is the
+// name of an entry in that filesystem:
+//
+//	name, fs, _ := vfs.New(embedded)
+//	manager, err := qwr.New("data/app.db").VFS(name).Immutable(true).
+//	    EnableWriter(false).Reader(profile.ReadOnly()).Open()
+func (mb *qwrBuilder) VFS(name string) *qwrBuilder {
+	if name == "" {
+		return mb.clearDSNParam("vfs")
+	}
+	return mb.setDSNParam("vfs", name)
+}
+
+// Param sets any other DSN parameter, mirroring [profile.Profile.Custom] for
+// the parameters that are not PRAGMAs. The driver ignores a key it does not
+// recognise, so a misspelled key is silently inert; the typed methods above
+// are safer where they apply. An empty key is rejected by Open.
+//
+// Example:
+//
+//	qwr.New("foreign.db").Param("mode", "ro").EnableWriter(false)
+func (mb *qwrBuilder) Param(key, value string) *qwrBuilder {
+	if key == "" {
+		mb.dsnErrs = append(mb.dsnErrs, ErrDSNParamKeyEmpty)
+		return mb
+	}
+	return mb.setDSNParam(key, value)
+}
+
+// setDSNParam records an explicitly set DSN parameter, replacing any earlier
+// value for the same key so the last call wins, as with every other setter.
+func (mb *qwrBuilder) setDSNParam(key, value string) *qwrBuilder {
+	for i, p := range mb.dsnParams {
+		if p.key == key {
+			mb.dsnParams[i].value = value
+			return mb
+		}
+	}
+	mb.dsnParams = append(mb.dsnParams, dsnParam{key: key, value: value})
+	return mb
+}
+
+// clearDSNParam drops any explicitly set value for key, so the key falls back
+// to qwr's default (or to nothing, if qwr sets no default for it). The typed
+// setters use this for an empty value, where emitting "key=" would mean
+// something quite different to the driver than leaving the key out.
+func (mb *qwrBuilder) clearDSNParam(key string) *qwrBuilder {
+	mb.dsnParams = slices.DeleteFunc(mb.dsnParams, func(p dsnParam) bool {
+		return p.key == key
+	})
+	return mb
+}
+
 // Attach registers a database to be attached on every connection. The alias
 // is the schema name used to reference the attached database in SQL queries
 // (e.g. SELECT * FROM analytics.events). The path is the database file path,
@@ -490,6 +590,15 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 		return nil, ErrAttachNotSupported
 	}
 
+	// Reject the DSN parameter methods with NewSQL for the same reason: those
+	// connections arrive already open, so there is no connection string left
+	// for qwr to put the parameters on. Refuse rather than accept and silently
+	// ignore them.
+	if mb.isSQL && (len(mb.dsnParams) > 0 || len(mb.dsnErrs) > 0) {
+		cleanup()
+		return nil, ErrDSNParamsNotSupported
+	}
+
 	// Validate checkpoint mode
 	if !mb.m.checkpoint.Valid() {
 		cleanup()
@@ -502,11 +611,27 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 		return nil, errors.New("database path cannot be empty when not using NewSQL()")
 	}
 
+	// Surface any deferred DSN parameter validation errors from Param().
+	if len(mb.dsnErrs) > 0 {
+		cleanup()
+		return nil, errors.Join(mb.dsnErrs...)
+	}
+
+	// Resolve the DSN parameters once, here: they belong to the path, not to a
+	// profile, and the reader pool, the writer pool and the initialisation step
+	// must all open the same file the same way.
+	params, err := resolveDSNParams(mb.path, mb.dsnParams)
+	if err != nil {
+		cleanup()
+		return nil, err
+	}
+
 	// Reject private in-memory databases (bare :memory: and its URI forms) for
 	// the same reason attachments do: every pooled connection gets its own
 	// private database, so reads never see writes and data vanishes whenever a
-	// pooled connection is recycled.
-	if !mb.isSQL && privateMemoryDSN(mb.path) {
+	// pooled connection is recycled. The resolved parameters are consulted too,
+	// since Param can name the memory mode without it appearing in the path.
+	if !mb.isSQL && privateMemoryDSN(mb.path, params) {
 		cleanup()
 		return nil, ErrMemoryPath
 	}
@@ -540,7 +665,7 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 	// the file-based constructor). file: URIs are resolved to their filesystem
 	// path first: treating the URI itself as a path would create a junk
 	// directory named after the scheme and miss the real parent.
-	if dir := databaseDir(mb.path); dir != "" && dir != "." {
+	if dir := databaseDir(mb.path, params); dir != "" && dir != "." {
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			cleanup()
 			return nil, fmt.Errorf("failed to create directory for database: %w", err)
@@ -572,12 +697,11 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 		if mb.m.writer == nil {
 			// A fresh database file must take its on-disk parameters from
 			// the writer profile; the DSN alone cannot guarantee that.
-			if err := initialiseDatabase(mb.path, mb.m.writerProfile); err != nil {
+			if err := initialiseDatabase(mb.path, mb.m.writerProfile, params); err != nil {
 				cleanup()
 				return nil, fmt.Errorf("failed to initialise database: %w", err)
 			}
-			var err error
-			mb.m.writer, mb.m.writerConnector, err = openWithConnector(mb.path, mb.m.writerProfile, mb.attachments)
+			mb.m.writer, mb.m.writerConnector, err = openWithConnector(mb.path, mb.m.writerProfile, params, mb.attachments)
 			if err != nil {
 				cleanup()
 				return nil, err
@@ -607,13 +731,12 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 			// With no writer, the reader profile owns a fresh database
 			// file's on-disk parameters.
 			if !mb.m.options.EnableWriter {
-				if err := initialiseDatabase(mb.path, mb.m.readerProfile); err != nil {
+				if err := initialiseDatabase(mb.path, mb.m.readerProfile, params); err != nil {
 					cleanup()
 					return nil, fmt.Errorf("failed to initialise database: %w", err)
 				}
 			}
-			var err error
-			mb.m.reader, mb.m.readerConnector, err = openWithConnector(mb.path, mb.m.readerProfile, mb.attachments)
+			mb.m.reader, mb.m.readerConnector, err = openWithConnector(mb.path, mb.m.readerProfile, params, mb.attachments)
 			if err != nil {
 				cleanup()
 				return nil, err
@@ -736,13 +859,13 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 // openWithConnector opens a database using a custom connector that handles
 // per-connection PRAGMA application via DSN parameters and ATTACH statements.
 // Returns the *sql.DB and the connector for later runtime attachment updates.
-func openWithConnector(path string, p *profile.Profile, attachments []attachment) (*sql.DB, *connInit, error) {
+func openWithConnector(path string, p *profile.Profile, params []dsnParam, attachments []attachment) (*sql.DB, *connInit, error) {
 	drv, err := sqliteDriver()
 	if err != nil {
 		return nil, nil, err
 	}
 
-	dsn := buildDSN(path, p)
+	dsn := buildDSN(path, p, params)
 	connector := &connInit{
 		drv:         drv,
 		dsn:         dsn,
@@ -765,9 +888,22 @@ func openWithConnector(path string, p *profile.Profile, attachments []attachment
 // shared cache: bare :memory:, file::memory:, or any mode=memory URI. Each
 // pooled connection to such a database gets its own private copy, so reads
 // never see writes; only the cache=shared forms are usable behind a pool.
-func privateMemoryDSN(path string) bool {
-	if strings.Contains(path, "cache=shared") {
+func privateMemoryDSN(path string, params []dsnParam) bool {
+	if !memoryDSN(path, params) {
 		return false
+	}
+	if cache, ok := paramValue(params, "cache"); ok {
+		return cache != "shared"
+	}
+	return !strings.Contains(path, "cache=shared")
+}
+
+// memoryDSN reports whether path names an in-memory database, shared cache or
+// not. The resolved parameters are consulted as well as the path itself,
+// because Param("mode", "memory") never appears in the path.
+func memoryDSN(path string, params []dsnParam) bool {
+	if mode, ok := paramValue(params, "mode"); ok && mode == "memory" {
+		return true
 	}
 	return path == ":memory:" ||
 		strings.HasPrefix(path, "file::memory:") ||
@@ -777,8 +913,16 @@ func privateMemoryDSN(path string) bool {
 // databaseDir returns the directory that must exist for the database at path,
 // or "" when there is nothing to create (empty path, memory databases,
 // unparsable URIs). file: URIs are resolved to their filesystem path first.
-func databaseDir(path string) string {
-	if path == "" || path == ":memory:" {
+// The resolved parameters are consulted as well as the path, so that
+// Param("mode", "memory") suppresses the directory exactly as the equivalent
+// mode=memory in the path does.
+func databaseDir(path string, params []dsnParam) string {
+	if path == "" || memoryDSN(path, params) {
+		return ""
+	}
+	// A custom VFS need not be backed by the filesystem at all, so the path is
+	// its to interpret and there is no parent directory to create.
+	if _, ok := paramValue(params, "vfs"); ok {
 		return ""
 	}
 	if strings.HasPrefix(path, "file:") {
@@ -790,7 +934,7 @@ func databaseDir(path string) string {
 		if p == "" {
 			p = u.Opaque
 		}
-		if p == "" || p == ":memory:" || u.Query().Get("mode") == "memory" {
+		if p == "" {
 			return ""
 		}
 		return filepath.Dir(p)
@@ -802,12 +946,19 @@ func databaseDir(path string) string {
 // leaving existing file: DSNs untouched. Relative paths must be resolved to
 // absolute before building the URI, otherwise url.URL produces an invalid
 // authority component.
-func fileURI(path string) string {
+func fileURI(path string, params []dsnParam) string {
 	if strings.HasPrefix(path, "file:") {
 		return path
 	}
 	if path == ":memory:" {
 		return "file::memory:"
+	}
+	// A custom VFS resolves the path itself, so it is a name rather than a
+	// filesystem path: modernc.org/sqlite/vfs looks it up in an fs.FS, where
+	// "db" and "/home/user/db" are different entries. Absolutising it would
+	// ask the VFS for a name it does not have.
+	if _, ok := paramValue(params, "vfs"); ok {
+		return (&url.URL{Scheme: "file", Opaque: path}).String()
 	}
 	p := path
 	if !filepath.IsAbs(p) {
@@ -831,8 +982,19 @@ func fileURI(path string) string {
 // initialisation-sensitive pragmas ([profile.ReadOnly]) for those. Memory
 // databases are skipped: they are per-connection and have no file to
 // initialise.
-func initialiseDatabase(path string, p *profile.Profile) error {
-	if path == ":memory:" || strings.Contains(path, "mode=memory") {
+//
+// It opens with the same resolved DSN parameters as the pools, minus the
+// profile's _pragma entries (which are the whole reason this step exists).
+// Passing everything else rather than a hand-picked subset is what keeps the
+// two sides on the same file: vfs, mode and immutable decide which file is
+// opened and whether it can be written, so omitting any one of them would
+// initialise a different file, or write to a file the pools then open
+// read-only. The rest (_txlock, the _time_* family) is inert here, since this
+// step only execs PRAGMA statements with no bind arguments and never begins an
+// explicit transaction, but a hand-picked subset drifts the first time a
+// parameter is added.
+func initialiseDatabase(path string, p *profile.Profile, params []dsnParam) error {
+	if memoryDSN(path, params) {
 		return nil
 	}
 	stmts := p.InitStatements()
@@ -840,7 +1002,7 @@ func initialiseDatabase(path string, p *profile.Profile) error {
 		return nil
 	}
 
-	db, err := sql.Open("sqlite", fileURI(path))
+	db, err := sql.Open("sqlite", buildDSN(path, nil, params))
 	if err != nil {
 		return err
 	}
@@ -861,46 +1023,52 @@ func initialiseDatabase(path string, p *profile.Profile) error {
 	return nil
 }
 
-// buildDSN constructs a modernc.org/sqlite DSN with _pragma parameters
-// from the profile. This ensures PRAGMAs are applied on every new connection.
-func buildDSN(path string, p *profile.Profile) string {
-	// Always URI-encode, even with no pragmas to append: initialiseDatabase
-	// encodes via fileURI, and returning the raw path here would let the
-	// driver split a path containing '?' into a different filename plus bogus
-	// DSN parameters, silently targeting a file the init step never touched.
-	if p == nil {
-		return fileURI(path)
-	}
-
-	params := p.DSNPragmas()
-	if len(params) == 0 {
-		return fileURI(path)
-	}
-
+// buildDSN constructs a modernc.org/sqlite DSN from the resolved DSN
+// parameters and the profile's _pragma parameters, so both are applied on
+// every new connection. A nil profile contributes no pragmas, which is how
+// initialiseDatabase reuses this for its own connection.
+//
+// The path is always URI-encoded, even with nothing to append: initialiseDatabase
+// encodes via fileURI, and returning the raw path here would let the driver
+// split a path containing '?' into a different filename plus bogus DSN
+// parameters, silently targeting a file the init step never touched.
+func buildDSN(path string, p *profile.Profile, params []dsnParam) string {
 	var b strings.Builder
-	b.WriteString(fileURI(path))
+	b.WriteString(fileURI(path, params))
 
-	// Use & if the DSN built so far already has a query string, ? otherwise.
-	// This checks the built string, not the original path: a plain path's "?"
-	// is percent-encoded into the file URI above, so testing the original path
-	// here would wrongly append "&" and splice the rest of the path into live
-	// DSN parameters.
-	if strings.Contains(b.String(), "?") {
-		b.WriteByte('&')
-	} else {
-		b.WriteByte('?')
+	// Use & once the DSN has a query string, ? for the first parameter. The
+	// starting point is the built URI, not the original path: a plain path's
+	// "?" is percent-encoded into the file URI above, so testing the original
+	// path would wrongly start with "&" and splice the rest of the path into
+	// live DSN parameters. One writer for both parameter sources, so the two
+	// cannot disagree about the separator.
+	hasQuery := strings.Contains(b.String(), "?")
+	write := func(key, value string) {
+		if hasQuery {
+			b.WriteByte('&')
+		} else {
+			b.WriteByte('?')
+			hasQuery = true
+		}
+		b.WriteString(key)
+		b.WriteByte('=')
+		b.WriteString(url.QueryEscape(value))
 	}
 
-	for i, param := range params {
-		if i > 0 {
-			b.WriteByte('&')
-		}
-		// The _pragma values use parentheses, not =, so we need to
-		// encode only the value portion after the = sign.
-		parts := strings.SplitN(param, "=", 2)
-		b.WriteString(parts[0])
-		b.WriteByte('=')
-		b.WriteString(url.QueryEscape(parts[1]))
+	for _, param := range params {
+		// Unlike the fixed _pragma key, a Param key is user input: escape it
+		// too, or a key containing & or = would inject further parameters.
+		write(url.QueryEscape(param.key), param.value)
+	}
+
+	if p == nil {
+		return b.String()
+	}
+	for _, pragma := range p.DSNPragmas() {
+		// The _pragma values use parentheses, not =, so only the value
+		// portion after the = sign is encoded.
+		key, value, _ := strings.Cut(pragma, "=")
+		write(key, value)
 	}
 
 	return b.String()

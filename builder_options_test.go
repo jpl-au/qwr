@@ -156,11 +156,12 @@ func TestMemoryURIFormsRejected(t *testing.T) {
 	}
 }
 
-// TestPragmaFreeProfilePathWithQueryMetachar: buildDSN returns the raw path
-// when a profile contributes no DSN pragmas, while initialiseDatabase always
-// percent-encodes via fileURI. A path containing '?' then splits into a
-// different filename plus bogus DSN parameters, so the two sides operate on
-// different files.
+// TestPragmaFreeProfilePathWithQueryMetachar: a path containing '?' must be
+// percent-encoded into the filename by every side that opens it, or the driver
+// splits it into a different filename plus bogus DSN parameters and the pools
+// operate on a different file from the initialisation step. The reader profile
+// here contributes no DSN pragmas, the case where buildDSN once returned the
+// raw path.
 func TestPragmaFreeProfilePathWithQueryMetachar(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "my?db.sqlite")

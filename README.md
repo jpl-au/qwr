@@ -266,7 +266,8 @@ failed to initialise database: PRAGMA journal_mode = WAL: attempt to write a rea
 `profile.ReadOnly()` sets none of those three pragmas, so opening the database writes nothing to it:
 
 ```go
-manager, err := qwr.New("file:/path/to/foreign.db?mode=ro").
+manager, err := qwr.New("/path/to/foreign.db").
+    Param("mode", "ro").
     EnableWriter(false).
     Reader(profile.ReadOnly()).
     Open()
@@ -274,11 +275,54 @@ manager, err := qwr.New("file:/path/to/foreign.db?mode=ro").
 
 Three parts, each doing one job:
 
-- **`mode=ro`** - a standard SQLite URI parameter, passed straight through to the driver. qwr preserves the query string of any `file:` DSN, so driver parameters (`mode`, `immutable`, `_txlock`, ...) work unchanged. Note that a plain path is URI-encoded, so parameters must be given as a `file:` URI with an absolute path.
+- **`Param("mode", "ro")`** - SQLite's own read-only URI parameter. qwr always builds a `file:` URI, so `mode=ro` works from a plain path; you never have to hand-write a URI to reach it. Writing it into the path yourself (`qwr.New("file:/path/to/foreign.db?mode=ro")`) is equivalent - but do not do both, see [DSN Parameters](#dsn-parameters).
 - **`EnableWriter(false)`** - no writer connection, no write serialiser, no checkpointer.
 - **`profile.ReadOnly()`** - no initialisation-sensitive pragmas, plus `query_only` so a stray write fails on the connection rather than reaching the file.
 
 Any custom profile omitting `WithPageSize`, `WithAutoVacuum` and `WithJournalMode` behaves the same way; `profile.ReadOnly()` is just the paved version.
+
+`Immutable(true)` belongs in the same family. It tells SQLite the file and its journal never change, so all locking and change detection is skipped - a genuine speed-up for a snapshot, and a hard error for anything else: **every** write fails with `attempt to write a readonly database`, including the `journal_mode` a write profile applies before the pools open. Use it only with `EnableWriter(false)` and a profile with no initialisation-sensitive pragmas.
+
+A read-only database is still opened with `_txlock=immediate` (see below), which changes nothing here: the driver applies the locking mode only to transactions that are not read-only, so `ReadTransaction` is unaffected. `Transaction` and `TransactionFunc` run on the writer pool, so with `EnableWriter(false)` they return `ErrWriterDisabled` and never reach the connection at all.
+
+### DSN Parameters
+
+Beyond PRAGMAs, the driver accepts DSN parameters that shape the connection itself. qwr sets four of them on every connection string it builds - reader, writer, and the short-lived connection that initialises a fresh file - so all three open the same file the same way:
+
+| Parameter | qwr default | Why |
+|---|---|---|
+| `_time_format` | `sqlite` | The driver otherwise writes Go's `String()` format, which SQLite's own date functions cannot parse: `date(col)` returns null and comparisons against `CURRENT_TIMESTAMP` compare two different shapes of string. |
+| `_dqs` | `false` | SQLite silently re-reads an unresolvable double-quoted identifier as a string literal, hiding typos. `false` makes it a parse error. |
+| `_error_rc` | `true` | Suppresses the mismatched `errmsg` the legacy mode concatenates onto synthesised errors (the reason an open failure can report *out of memory* for `SQLITE_CANTOPEN`). Better error strings, and a better string-matching fallback in `ClassifyError`. |
+| `_txlock` | `immediate` | A deferred transaction that reads and then writes can fail with `SQLITE_BUSY_SNAPSHOT` once another connection has written in between, and that failure bypasses the busy handler. qwr already pins the writer to one connection, so `immediate` costs nothing in-process and fixes the cross-process case. |
+
+`_time_format=sqlite` changes what qwr writes into the database. Rows written by earlier versions carry Go's `String()` format and are not `date()`-parseable; a database with both formats sorts inconsistently. Rewrite old timestamp columns if you rely on SQLite's date functions.
+
+Four builder methods override the defaults or add parameters of their own (shown together for illustration - `Immutable(true)` needs `EnableWriter(false)`):
+
+```go
+manager, err := qwr.New("app.db").
+    TxLock(qwr.TxLockDeferred).      // _txlock: TxLockDeferred, TxLockImmediate, TxLockExclusive
+    Immutable(true).                 // immutable=1
+    VFS("myvfs").                    // vfs=myvfs, e.g. one from modernc.org/sqlite/vfs.New
+    Param("_timezone", "UTC").       // any other DSN parameter
+    Open()
+```
+
+`Param` is the escape hatch, mirroring `profile.Custom` for the parameters that are not PRAGMAs: `mode`, `nolock`, `psow`, `cache`, `_time_integer_format`, `_inttotime`, `_texttotime`, `_timezone`. The driver silently ignores a key it does not recognise, so a misspelled key does nothing at all - prefer the typed methods where they apply. An empty key is rejected by `Open()`.
+
+Precedence, in order:
+
+1. The four defaults above are the base.
+2. A builder method overrides the default for its key.
+3. A key already present in the query string of a `file:` path wins over a qwr **default** - that is how the defaults are made configurable. `qwr.New("file:/app.db?_txlock=deferred")` opens with `deferred` and qwr drops its own value rather than emitting the key twice.
+4. A key set both by a builder method **and** in the path's query string is refused: `Open()` returns `ErrDSNParamConflict` naming the key. qwr does not guess which one you meant.
+
+Only a `file:` path can carry parameters this way. A plain path is URI-encoded, so its `?` becomes part of the filename - which is exactly why `Param` exists.
+
+These parameters are not available with `NewSQL()`, which brings its own already-opened `*sql.DB`: there is no connection string left to put them on, so `Open()` returns `ErrDSNParamsNotSupported` rather than accepting them and doing nothing. Set them on your own DSN before calling `sql.Open`.
+
+An `ATTACH` path is a DSN of its own, so it does not inherit `mode` or `immutable` from the main connection. `vfs` is the exception: SQLite opens an attached file through the main connection's VFS unless the `ATTACH` path names a different one. The connection-level parameters (`_txlock`, `_dqs`, `_error_rc`, `_time_format`) apply to every schema on the connection, attached ones included.
 
 ## Attached Databases
 
@@ -759,6 +803,8 @@ func main() {
 The Manager takes full ownership of your database connections. Call `Manager.Close()` to close both reader and writer connections. Use `RetryQueue()` / `ErrorQueue()` to configure capture, retry, and persistence of async failures.
 
 Profiles can still be applied to your connections (profiles are just specified SQLite PRAGMAs).
+
+**Note:** the DSN parameter methods (`TxLock`, `Immutable`, `VFS`, `Param`) are not supported with `NewSQL()` either, and `Open()` returns `ErrDSNParamsNotSupported` if you use them. qwr builds no connection string here, so it has nowhere to put them - and none of the defaults it normally sets (`_time_format`, `_dqs`, `_error_rc`, `_txlock`, see [DSN Parameters](#dsn-parameters)) apply to your connections. Put them in the DSN you pass to `sql.Open` if you want them.
 
 **Note:** `Attach()` is not supported with `NewSQL()`. Since qwr does not control connection creation for user-provided handles, it cannot guarantee ATTACH statements run on every pooled connection. Manage `ATTACH DATABASE` statements on your own connections before passing them to `NewSQL()`.
 
