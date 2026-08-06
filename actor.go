@@ -256,14 +256,25 @@ func (a *actor) zoneFor(depth int) queueZone {
 }
 
 // checkDepth samples the queue depth and emits a backpressure state-edge event
-// when the depth band changes (refactor §2.4). It is called after a successful
-// enqueue (depth rose) and after each dequeue (depth fell). The compare-and-set
-// of the current band is guarded so concurrent producers and the actor never
-// double-emit a crossing; the event itself is emitted outside the lock so a slow
-// subscriber cannot stall submitters.
+// when the depth band changes (refactor §2.4). It is called after each dequeue
+// (depth fell); the enqueue paths use depthCrossing directly so the emit runs
+// after stopMu is released.
 func (a *actor) checkDepth() {
+	if emit := a.depthCrossing(); emit != nil {
+		emit()
+	}
+}
+
+// depthCrossing samples the queue depth and advances the band, returning the
+// state-edge emit to run (nil when the band is unchanged). The compare-and-set
+// of the current band is guarded so concurrent producers and the actor never
+// double-emit a crossing. The emit is returned rather than fired because user
+// handlers must never run under stopMu: a handler that submits re-enters the
+// read lock, and once a stop has the write lock pending, that recursive read
+// lock deadlocks the manager.
+func (a *actor) depthCrossing() func() {
 	if a.warnAt <= 0 && a.criticalAt <= 0 {
-		return // backpressure events disabled
+		return nil // backpressure events disabled
 	}
 
 	depth := len(a.queue)
@@ -275,7 +286,7 @@ func (a *actor) checkDepth() {
 	a.depthMu.Unlock()
 
 	if z == old {
-		return
+		return nil
 	}
 
 	// Ascending crossings name the band entered (a normal -> critical jump emits
@@ -283,12 +294,13 @@ func (a *actor) checkDepth() {
 	// step emits nothing: Drained is reserved for falling below the warn line.
 	switch {
 	case z > old && z == zoneCritical:
-		a.emitDepth(EventQueueDepthCritical, depth)
+		return func() { a.emitDepth(EventQueueDepthCritical, depth) }
 	case z > old && z == zoneWarn:
-		a.emitDepth(EventQueueDepthWarn, depth)
+		return func() { a.emitDepth(EventQueueDepthWarn, depth) }
 	case z < old && z == zoneNormal:
-		a.emitDepth(EventQueueDrained, depth)
+		return func() { a.emitDepth(EventQueueDrained, depth) }
 	}
+	return nil
 }
 
 // emitDepth emits a backpressure event carrying the current depth and capacity.
@@ -315,6 +327,18 @@ func (a *actor) running() bool {
 // timer in the common case where the queue has space. enqueue owns the
 // acquire/release balance for a failed submit.
 func (a *actor) enqueue(ctx context.Context, item workItem) error {
+	emit, err := a.enqueueGated(ctx, item)
+	if emit != nil {
+		emit()
+	}
+	return err
+}
+
+// enqueueGated is enqueue's lock-holding core. Any backpressure event is
+// returned as a pending emit instead of being fired here: user handlers must
+// never run under stopMu, where a handler that submits re-enters the read
+// lock and deadlocks against a pending drainAndStop write lock.
+func (a *actor) enqueueGated(ctx context.Context, item workItem) (emit func(), err error) {
 	a.acquire()
 
 	// Hold the read lock across the send so a successful enqueue is
@@ -323,17 +347,16 @@ func (a *actor) enqueue(ctx context.Context, item workItem) error {
 	defer a.stopMu.RUnlock()
 	if a.stopped {
 		a.release()
-		return ErrWorkerNotRunning
+		return nil, ErrWorkerNotRunning
 	}
 
 	// Fast path: the queue has space.
 	select {
 	case a.queue <- item:
-		a.checkDepth()
-		return nil
+		return a.depthCrossing(), nil
 	case <-a.quit:
 		a.release()
-		return ErrWorkerNotRunning
+		return nil, ErrWorkerNotRunning
 	default:
 	}
 
@@ -347,20 +370,19 @@ func (a *actor) enqueue(ctx context.Context, item workItem) error {
 
 	select {
 	case a.queue <- item:
-		a.checkDepth()
-		return nil
+		return a.depthCrossing(), nil
 	case <-ctxDone:
 		a.release()
-		return ctx.Err()
+		return nil, ctx.Err()
 	case <-timer.C:
 		// The queue stayed at capacity for the whole submit window: surface the
 		// saturation as a state event before rejecting (refactor §2.4).
 		a.release()
-		a.emitDepth(EventQueueFull, len(a.queue))
-		return ErrQueueTimeout
+		depth := len(a.queue)
+		return func() { a.emitDepth(EventQueueFull, depth) }, ErrQueueTimeout
 	case <-a.quit:
 		a.release()
-		return ErrWorkerNotRunning
+		return nil, ErrWorkerNotRunning
 	}
 }
 
@@ -399,7 +421,11 @@ func (a *actor) submit(ctx context.Context, j job, dispatch DispatchMode) (JobID
 // a cycle - the actor may be blocked handing them the next completion.
 func (a *actor) trySubmit(j job, dispatch DispatchMode) (JobID, error) {
 	item := workItem{job: j, dispatch: dispatch, queuedAt: time.Now()}
-	if err := a.tryEnqueue(item); err != nil {
+	emit, err := a.tryEnqueue(item)
+	if emit != nil {
+		emit()
+	}
+	if err != nil {
 		return j.id(), err
 	}
 	if _, op := j.(operation); !op {
@@ -408,29 +434,29 @@ func (a *actor) trySubmit(j job, dispatch DispatchMode) (JobID, error) {
 	return j.id(), nil
 }
 
-// tryEnqueue is enqueue's fast path alone: it places item only if the queue
-// has space right now, returning ErrQueueFull otherwise. Gating and the
-// acquire/release balance mirror enqueue exactly.
-func (a *actor) tryEnqueue(item workItem) error {
+// tryEnqueue is enqueueGated's fast path alone: it places item only if the
+// queue has space right now, returning ErrQueueFull otherwise. Gating, the
+// acquire/release balance, and the pending-emit contract mirror enqueueGated
+// exactly.
+func (a *actor) tryEnqueue(item workItem) (emit func(), err error) {
 	a.acquire()
 
 	a.stopMu.RLock()
 	defer a.stopMu.RUnlock()
 	if a.stopped {
 		a.release()
-		return ErrWorkerNotRunning
+		return nil, ErrWorkerNotRunning
 	}
 
 	select {
 	case a.queue <- item:
-		a.checkDepth()
-		return nil
+		return a.depthCrossing(), nil
 	case <-a.quit:
 		a.release()
-		return ErrWorkerNotRunning
+		return nil, ErrWorkerNotRunning
 	default:
 		a.release()
-		return ErrQueueFull
+		return nil, ErrQueueFull
 	}
 }
 
