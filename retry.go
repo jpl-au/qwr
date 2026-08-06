@@ -130,15 +130,17 @@ func (s *scheduler) run() {
 	}
 }
 
-// resubmit hands a due entry back to the actor. Removing the backlog entry
-// first is the claim: a manual RetryJob may have already claimed and
-// resubmitted this job, and running it here as well would execute the write
-// twice, so an entry that is no longer in the backlog is skipped. A submit
+// resubmit hands a due entry back to the actor. Claiming the backlog entry
+// first - by JobID and failure generation (Attempt) - is what makes the heap
+// entry single-use: a manual RetryJob may have claimed and resubmitted this
+// job already, and if its resubmission failed again the router re-stored the
+// job under the same ID one attempt later, a generation this entry was never
+// armed for. Running it here as well would execute the write twice. A submit
 // failure restores the backlog entry and re-arms (without burning a retry
 // attempt) until MaxSubmitStallDuration is exceeded, at which point it routes
 // to the DLQ with ErrSubmitStalled (refactor §2.12).
 func (s *scheduler) resubmit(e *retryEntry) {
-	if s.retryQueue != nil && !s.retryQueue.Remove(e.jobErr.JobID) {
+	if s.retryQueue != nil && !s.retryQueue.claim(e.jobErr.JobID, e.jobErr.Attempt) {
 		return
 	}
 

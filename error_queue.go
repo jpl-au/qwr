@@ -122,6 +122,31 @@ func (eq *ErrorQueue) Get(jobID JobID) (JobError, bool) {
 	return JobError{}, false
 }
 
+// claim removes the entry for jobID only if its Attempt still matches. The
+// retry scheduler arms one heap entry per stored failure generation, and a
+// stale heap entry must not claim a newer generation re-stored under the same
+// JobID after a manual retry failed again - that would execute the same write
+// twice. Plain Remove stays the manual-retry claim: the user takes whatever
+// generation is current by explicit choice.
+func (eq *ErrorQueue) claim(jobID JobID, attempt int) bool {
+	eq.mu.Lock()
+	elem, exists := eq.errors[jobID]
+	if exists {
+		if je, ok := elem.Value.(JobError); !ok || je.Attempt != attempt {
+			eq.mu.Unlock()
+			return false
+		}
+		eq.errorList.Remove(elem)
+		delete(eq.errors, jobID)
+	}
+	eq.mu.Unlock()
+
+	if exists {
+		eq.events.Emit(Event{Type: EventErrorRemoved, JobID: jobID})
+	}
+	return exists
+}
+
 // Remove removes an error from the queue
 func (eq *ErrorQueue) Remove(jobID JobID) bool {
 	eq.mu.Lock()
