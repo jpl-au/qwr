@@ -319,6 +319,7 @@ var eventTypeNames = [...]string{
 	EventCheckpointFailed:           "EventCheckpointFailed",
 	EventWorkerStarted:              "EventWorkerStarted",
 	EventWorkerStopped:              "EventWorkerStopped",
+	EventUncancellableWork:          "EventUncancellableWork",
 	EventReaderQueryCompleted:       "EventReaderQueryCompleted",
 	EventReaderQueryFailed:          "EventReaderQueryFailed",
 	EventReaderTransactionCompleted: "EventReaderTransactionCompleted",

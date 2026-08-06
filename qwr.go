@@ -269,7 +269,10 @@ func (m *Manager) routeClassified(jobErr JobError, retryJob job) {
 		return
 	}
 
-	// Don't schedule if shutdown has begun.
+	// Don't schedule if shutdown has begun. The entry stays in the backlog,
+	// which the close-time flush persists to the retry DB for the next run
+	// when one is configured; an in-memory backlog is the caller's explicit
+	// opt-out from persistence (see ErrorQueue.Close).
 	if m.closed.Load() {
 		return
 	}
@@ -947,8 +950,14 @@ func (m *Manager) attachOnWriter(att attachment) error {
 
 			for _, stmt := range att.schemaStatements {
 				if _, err := conn.ExecContext(context.Background(), stmt); err != nil {
-					// Roll back the ATTACH to avoid a phantom attachment.
-					conn.ExecContext(context.Background(), fmt.Sprintf("DETACH DATABASE %s", att.alias)) //nolint:errcheck
+					// Roll back the ATTACH to avoid a phantom attachment. A
+					// failed DETACH leaves the schema attached on the single
+					// writer connection while m.attachments never records it,
+					// so this log line is the only trace.
+					if _, derr := conn.ExecContext(context.Background(), fmt.Sprintf("DETACH DATABASE %s", att.alias)); derr != nil {
+						slog.Warn("qwr: failed to detach after pragma failure; the writer connection may keep a phantom attachment",
+							"alias", att.alias, "error", derr)
+					}
 					return fmt.Errorf("failed to apply pragma for %q on writer: %w", att.alias, err)
 				}
 			}
@@ -1095,6 +1104,9 @@ func (m *Manager) ResetReaderPool() error {
 // SetSecureDelete enables or disables secure_delete. It runs through the actor
 // so it is ordered against in-flight writes (refactor §2.6).
 func (m *Manager) SetSecureDelete(enabled bool) error {
+	if m.closed.Load() {
+		return ErrManagerClosed
+	}
 	if m.writer == nil || m.actor == nil {
 		return ErrWriterDisabled
 	}

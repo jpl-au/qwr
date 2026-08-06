@@ -360,6 +360,14 @@ func (qb *QueryBuilder) Batch() (JobID, error) {
 		return "", ErrWriterDisabled
 	}
 
+	// Gate on the closed flag, not just the actor: the actor keeps running
+	// through the whole close-time drain, and a query buffered in that window
+	// would sit in a batch nobody will ever flush again.
+	if qb.manager.closed.Load() {
+		releaseQueryBuilder(qb)
+		return "", ErrManagerClosed
+	}
+
 	if !qb.manager.actor.running() {
 		releaseQueryBuilder(qb)
 		return "", ErrWorkerNotRunning

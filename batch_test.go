@@ -251,8 +251,8 @@ func TestBatchAfterCloseRejected(t *testing.T) {
 	}
 
 	id, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "x").Batch()
-	if !errors.Is(err, ErrWorkerNotRunning) {
-		t.Errorf("Batch after Close = (%s, %v), want ErrWorkerNotRunning", id, err)
+	if !errors.Is(err, ErrManagerClosed) {
+		t.Errorf("Batch after Close = (%s, %v), want ErrManagerClosed", id, err)
 	}
 }
 

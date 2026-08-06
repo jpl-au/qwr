@@ -132,8 +132,15 @@ func TestClassifyError_StringFallback(t *testing.T) {
 }
 
 func TestClassifyError_InternalErrors(t *testing.T) {
-	// Internal QWR errors should be classified before attempting SQLite code extraction
-	for _, err := range []error{ErrReaderDisabled, ErrWriterDisabled, ErrWorkerNotRunning} {
+	// Every qwr sentinel that can reach a JobError classifies as internal, so
+	// a caller triaging Errors() can tell "qwr refused or interrupted this"
+	// from a genuinely unclassifiable database failure.
+	for _, err := range []error{
+		ErrReaderDisabled, ErrWriterDisabled, ErrWorkerNotRunning,
+		ErrErrorQueueDisabled, ErrManagerClosed, ErrQueueTimeout,
+		ErrQueueFull, ErrSubmitStalled, ErrDiscarded,
+		ErrConnectionUnhealthy, ErrQueryTooLarge,
+	} {
 		result := ClassifyError(err, "test")
 		if result.Category != ErrorCategoryInternal {
 			t.Errorf("%v: got category %s, want internal", err, result.Category)

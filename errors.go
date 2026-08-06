@@ -226,10 +226,15 @@ func ClassifyError(err error, operation string) *QWRError {
 		return NewQWRError(nil, ErrorCategoryInternal, RetryStrategyNone, operation)
 	}
 
-	// Check for known internal QWR errors first - these are never from SQLite
+	// Check for known internal QWR errors first - these are never from SQLite.
+	// Every sentinel that can reach a JobError is here, so a caller triaging
+	// Errors() can tell "qwr refused or interrupted this" from a genuinely
+	// unclassifiable database failure.
 	for _, qwrErr := range []error{
 		ErrReaderDisabled, ErrWriterDisabled, ErrWorkerNotRunning,
-		ErrErrorQueueDisabled,
+		ErrErrorQueueDisabled, ErrManagerClosed, ErrQueueTimeout,
+		ErrQueueFull, ErrSubmitStalled, ErrDiscarded,
+		ErrConnectionUnhealthy, ErrQueryTooLarge,
 	} {
 		if errors.Is(err, qwrErr) {
 			return NewQWRError(err, ErrorCategoryInternal, RetryStrategyNone, operation).
