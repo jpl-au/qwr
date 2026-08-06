@@ -250,12 +250,19 @@ func (m *Manager) backupAPI(ctx context.Context, dest string, db *sql.DB) error 
 
 		for more := true; more; {
 			if err := ctx.Err(); err != nil {
-				bck.Finish()
+				// Finish is where SQLite reports a failed finalisation; on an
+				// error exit the log line is the only trace of a destination
+				// left inconsistent.
+				if ferr := bck.Finish(); ferr != nil {
+					slog.Warn("qwr: backup finish failed after cancellation", "dest", dest, "error", ferr)
+				}
 				return err
 			}
 			more, err = bck.Step(pagesPerStep)
 			if err != nil {
-				bck.Finish()
+				if ferr := bck.Finish(); ferr != nil {
+					slog.Warn("qwr: backup finish failed after step error", "dest", dest, "error", ferr)
+				}
 				return fmt.Errorf("%w: %w", ErrBackupStep, err)
 			}
 		}

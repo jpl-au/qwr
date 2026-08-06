@@ -38,9 +38,10 @@ type ErrorQueue struct {
 }
 
 // NewErrorQueue creates a bounded error queue. name identifies it in events and
-// logs ("retry" or "error"). maxSize bounds the in-memory entries. dbPath, when
-// non-empty and not :memory:, persists evicted and shutdown entries to a SQLite
-// file; :memory: is rejected to avoid unbounded growth.
+// logs ("retry" or "error"). maxSize bounds the in-memory entries; a value of
+// zero or less disables the bound entirely and the queue grows without limit.
+// dbPath, when non-empty and not :memory:, persists evicted and shutdown
+// entries to a SQLite file; :memory: is rejected to avoid unbounded growth.
 func NewErrorQueue(events *EventBus, name string, maxSize int, dbPath string) *ErrorQueue {
 	eq := &ErrorQueue{
 		errors:    make(map[JobID]*list.Element),
@@ -87,6 +88,10 @@ func (eq *ErrorQueue) Store(jobErr JobError) {
 		elem.Value = jobErr
 		eq.errorList.MoveToBack(elem)
 		eq.mu.Unlock()
+		// A refresh is a store too: without the event, a re-stored failure
+		// (a submit-stalled retry's every failed placement cycle) is
+		// unobservable.
+		eq.events.Emit(Event{Type: EventErrorStored, JobID: jobErr.JobID, Err: jobErr.Err})
 		return
 	}
 

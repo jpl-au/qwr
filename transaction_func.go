@@ -149,7 +149,7 @@ func (tf *TransactionFunc) execute(ctx context.Context, db *sql.DB) *Transaction
 
 	val, err := tf.callFn(tx)
 	if err != nil {
-		tx.Rollback()
+		rollbackTx(tx)
 		result.err = err
 		result.duration = time.Since(start)
 		return result
@@ -181,7 +181,7 @@ func (tf *TransactionFunc) beginTx(ctx context.Context, db *sql.DB) (*sql.Tx, er
 func (tf *TransactionFunc) callFn(tx *sql.Tx) (val any, err error) {
 	defer func() {
 		if p := recover(); p != nil {
-			tx.Rollback()
+			rollbackTx(tx)
 			err = fmt.Errorf("transaction callback panicked: %v", p)
 		}
 	}()

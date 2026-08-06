@@ -106,13 +106,13 @@ func (rt *ReadTransaction) run(ctx context.Context, reader *sql.DB) (err error) 
 
 	defer func() {
 		if p := recover(); p != nil {
-			tx.Rollback()
+			rollbackTx(tx)
 			err = fmt.Errorf("read transaction callback panicked: %v", p)
 		}
 	}()
 
 	if cbErr := rt.fn(tx); cbErr != nil {
-		tx.Rollback()
+		rollbackTx(tx)
 		return cbErr
 	}
 

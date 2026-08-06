@@ -3,6 +3,8 @@ package qwr
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"log/slog"
 	"time"
 )
 
@@ -178,6 +180,18 @@ func (t *Transaction) ID() JobID {
 	return t.id
 }
 
+// rollbackTx rolls tx back, logging a failure at Warn: on the single writer
+// connection a rollback that fails for a reason database/sql does not treat
+// as a bad connection returns that connection to the pool in an unknown
+// state, and this log line is the only trace. sql.ErrTxDone is skipped - the
+// transaction already resolved (a failed commit force-rolls-back in the
+// driver, and a second rollback after a recovered panic is harmless).
+func rollbackTx(tx *sql.Tx) {
+	if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+		slog.Warn("qwr: transaction rollback failed", "error", err)
+	}
+}
+
 // execute runs all queries within a single transaction. Used by the actor to
 // dispatch Transaction jobs and by Write for the direct path. A non-nil ctx
 // switches on the TransactionTimeout and the context-aware database methods.
@@ -219,7 +233,7 @@ func (t *Transaction) execute(ctx context.Context, db *sql.DB) *TransactionResul
 
 	defer func() {
 		if p := recover(); p != nil {
-			tx.Rollback()
+			rollbackTx(tx)
 			panic(p)
 		}
 	}()
@@ -233,7 +247,7 @@ func (t *Transaction) execute(ctx context.Context, db *sql.DB) *TransactionResul
 
 		sqlResult, err := t.execQuery(ctx, tx, query, preparedStmts)
 		if err != nil {
-			tx.Rollback()
+			rollbackTx(tx)
 			qr.err = err
 			result.Results = append(result.Results, qr)
 			result.err = err

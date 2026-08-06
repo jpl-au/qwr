@@ -42,8 +42,12 @@ func newAsyncResult[T any](sink *pendingResult) *AsyncResult[T] {
 	return &AsyncResult[T]{sink: sink}
 }
 
-// Done returns a channel that closes when the job resolves (run to completion,
-// or routed to retry/DLQ). Use it to poll without blocking:
+// Done returns a channel that closes when the job resolves. Resolution
+// precedes failure routing: a failed job's retry-backlog or DLQ entry is
+// written by the router shortly after Done closes, so a caller that reads
+// ErrorByID or RetryByID immediately can find nothing yet - subscribe to
+// ErrorEvents to observe the routed record instead. Use Done to poll without
+// blocking:
 //
 //	select {
 //	case <-h.Done():
