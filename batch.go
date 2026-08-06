@@ -268,6 +268,13 @@ func (bc *batchCollector) inlineInserts(items []Query) ([]Query, bool) {
 			combined = append(combined, group[0])
 			continue
 		}
+		// A group whose members disagree on argument count cannot combine, and
+		// chunkByParamBudget's budget arithmetic assumes a uniform group, so
+		// run its statements individually rather than chunking them at all.
+		if !argCountsUniform(group) {
+			combined = append(combined, group...)
+			continue
+		}
 		for _, chunk := range chunkByParamBudget(group) {
 			if len(chunk) == 1 {
 				combined = append(combined, chunk[0])
@@ -289,6 +296,18 @@ func (bc *batchCollector) inlineInserts(items []Query) ([]Query, bool) {
 	}
 
 	return combined, anyCombined
+}
+
+// argCountsUniform reports whether every query in the group binds the same
+// number of arguments as the first. Inline combining flattens args in
+// submission order, so a group is only combinable when its members agree.
+func argCountsUniform(group []Query) bool {
+	for _, q := range group[1:] {
+		if len(q.Args) != len(group[0].Args) {
+			return false
+		}
+	}
+	return true
 }
 
 // chunkByParamBudget splits a group of identical-SQL queries so that no chunk's
@@ -367,6 +386,15 @@ func (bc *batchCollector) combineInsertGroup(queries []Query) (string, []any, bo
 	// simple single-tuple INSERT; reject conservatively.
 	perTuple := len(queries[0].Args)
 	if strings.Count(tuple, "?") != perTuple {
+		return "", nil, false
+	}
+
+	// The first query fixes the tuple shape, but it is every query's args that
+	// get flattened below, so the whole group must agree: one mismatched member
+	// shifts every later value across row boundaries, and when the flattened
+	// total still divides evenly by the tuple size the corrupted statement
+	// executes without an error.
+	if !argCountsUniform(queries) {
 		return "", nil, false
 	}
 

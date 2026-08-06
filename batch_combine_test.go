@@ -405,3 +405,54 @@ func TestInlineCombineCommentedValuesEndToEnd(t *testing.T) {
 			readCount(t, mgr, "SELECT COUNT(*) FROM archive"))
 	}
 }
+
+// TestCombineInsertGroupRefusesMismatchedArgCounts: the tuple's placeholder
+// count is validated against the first query only, but every query's args are
+// flattened into the combined statement. A group whose members disagree on
+// argument count must be refused: when the flattened total happens to divide
+// evenly by the tuple size, the combined INSERT succeeds with values shifted
+// across row boundaries - silent corruption in place of the loud per-statement
+// "wrong argument count" error each member would raise on its own.
+func TestCombineInsertGroupRefusesMismatchedArgCounts(t *testing.T) {
+	bc := testBatchCollector()
+	defer bc.events.Close()
+
+	queries := []Query{
+		{SQL: "INSERT INTO t (a, b) VALUES (?, ?)", Args: []any{"a1", "b1"}},
+		{SQL: "INSERT INTO t (a, b) VALUES (?, ?)", Args: []any{"a2"}},
+		{SQL: "INSERT INTO t (a, b) VALUES (?, ?)", Args: []any{"a3", "b3", "extra"}},
+	}
+	if sql, args, ok := bc.combineInsertGroup(queries); ok {
+		t.Fatalf("combined a group with argument counts 2/1/3:\nsql:  %s\nargs: %v", sql, args)
+	}
+}
+
+// TestInlineCombineMismatchedArgCountsEndToEnd: the observable consequence.
+// Three batched INSERTs share SQL but disagree on argument count, and batching
+// must produce exactly what the statements produce unbatched: the driver
+// rejects under-supplied args ("missing argument") and accepts over-supplied
+// ones with the extras ignored, so two rows land, each pairing values from a
+// single statement. Combining the group instead writes three rows with values
+// shifted across row boundaries and reports success.
+func TestInlineCombineMismatchedArgCountsEndToEnd(t *testing.T) {
+	mgr := newTestMgr(t, Options{BatchSize: 3, BatchTimeout: 50 * time.Millisecond})
+	defer mgr.Close()
+	if _, err := mgr.Query("CREATE TABLE pairs (a TEXT, b TEXT)").Exec(); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	stmt := "INSERT INTO pairs (a, b) VALUES (?, ?)"
+	for i, args := range [][]any{{"a1", "b1"}, {"a2"}, {"a3", "b3", "extra"}} {
+		if _, err := mgr.Query(stmt, args...).Batch(); err != nil {
+			t.Fatalf("Batch %d: %v", i, err)
+		}
+	}
+
+	if !eventually(func() bool { return readCount(t, mgr, "SELECT COUNT(*) FROM pairs") == 2 }) {
+		t.Fatalf("expected the 2 rows the statements produce unbatched, got %d: mismatched argument counts were combined and written with values shifted across row boundaries",
+			readCount(t, mgr, "SELECT COUNT(*) FROM pairs"))
+	}
+	if got := readCount(t, mgr, "SELECT COUNT(*) FROM pairs WHERE (a = 'a1' AND b = 'b1') OR (a = 'a3' AND b = 'b3')"); got != 2 {
+		t.Errorf("intact rows = %d, want 2: argument values crossed row boundaries", got)
+	}
+}
