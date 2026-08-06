@@ -300,6 +300,14 @@ func classifySQLiteCode(code int, err error, operation string) *QWRError {
 		return NewQWRError(err, ErrorCategoryTimeout, RetryStrategyNone, operation).
 			WithContext("sqlite_code", code)
 
+	case sqliteError:
+		// The generic SQLITE_ERROR covers SQL-level mistakes: missing tables
+		// and columns, syntax errors. Classifying it as schema matches what
+		// the message fallback concludes for the same errors, so the category
+		// no longer depends on whether the driver exposes a code.
+		return NewQWRError(err, ErrorCategorySchema, RetryStrategyNone, operation).
+			WithContext("sqlite_code", code)
+
 	case sqliteCorrupt, sqliteNotADB:
 		return NewQWRError(err, ErrorCategorySchema, RetryStrategyNone, operation).
 			WithContext("sqlite_code", code)

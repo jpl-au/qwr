@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+
+	"github.com/jpl-au/qwr/backup"
 )
 
 // testSQLiteError implements sqliteErrorCode for testing without importing a driver.
@@ -36,7 +38,10 @@ func TestClassifyError_SQLiteCode(t *testing.T) {
 		{"INTERRUPT", 9, ErrorCategoryTimeout, RetryStrategyNone},
 		{"CORRUPT", 11, ErrorCategorySchema, RetryStrategyNone},
 		{"NOTADB", 26, ErrorCategorySchema, RetryStrategyNone},
-		{"ERROR", 1, ErrorCategoryUnknown, RetryStrategyNone},
+		// SQLITE_ERROR is the code behind "no such table", "no such column"
+		// and syntax errors, so it must agree with the message fallback's
+		// schema classification.
+		{"ERROR", 1, ErrorCategorySchema, RetryStrategyNone},
 	}
 
 	for _, tt := range tests {
@@ -190,5 +195,26 @@ func TestClassifyPanicIsTerminal(t *testing.T) {
 	}
 	if qe.Category != ErrorCategoryInternal {
 		t.Errorf("category = %v, want %v", qe.Category, ErrorCategoryInternal)
+	}
+}
+
+// TestBackupErrorsPreserveDriverCode: backup failures must wrap the driver
+// error with %w, so structured classification and errors.As still see the
+// SQLite error code through the sentinel wrapping. A %v there flattens the
+// chain to text, and (for example) a disk-full backup classifies as unknown
+// instead of resource.
+func TestBackupErrorsPreserveDriverCode(t *testing.T) {
+	mgr := newTestMgr(t, DefaultOptions)
+	defer mgr.Close()
+	setupTable(t, mgr)
+
+	err := mgr.Backup(t.TempDir()+"/no/such/dir/backup.db", backup.Vacuum).Write()
+	if err == nil {
+		t.Fatal("backup into a nonexistent directory succeeded")
+	}
+
+	var coded interface{ Code() int }
+	if !errors.As(err, &coded) {
+		t.Errorf("errors.As cannot reach the driver's error code through %v: the backup wrapping flattened the error chain", err)
 	}
 }

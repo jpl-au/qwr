@@ -233,7 +233,7 @@ func (m *Manager) backupAPI(ctx context.Context, dest string, db *sql.DB) error 
 
 	conn, err := db.Conn(ctx)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrBackupConnection, err)
+		return fmt.Errorf("%w: %w", ErrBackupConnection, err)
 	}
 	defer conn.Close()
 
@@ -245,7 +245,7 @@ func (m *Manager) backupAPI(ctx context.Context, dest string, db *sql.DB) error 
 
 		bck, err := bc.NewBackup(dest)
 		if err != nil {
-			return fmt.Errorf("%w: %v", ErrBackupInit, err)
+			return fmt.Errorf("%w: %w", ErrBackupInit, err)
 		}
 
 		for more := true; more; {
@@ -256,7 +256,7 @@ func (m *Manager) backupAPI(ctx context.Context, dest string, db *sql.DB) error 
 			more, err = bck.Step(pagesPerStep)
 			if err != nil {
 				bck.Finish()
-				return fmt.Errorf("%w: %v", ErrBackupStep, err)
+				return fmt.Errorf("%w: %w", ErrBackupStep, err)
 			}
 		}
 
@@ -289,7 +289,7 @@ func (m *Manager) backupVacuum(ctx context.Context, dest string, db *sql.DB) err
 	_, err := db.ExecContext(ctx, fmt.Sprintf("VACUUM INTO '%s'", escaped))
 	if err != nil {
 		m.events.Emit(Event{Type: EventBackupFailed, BackupMethod: "vacuum", BackupDest: dest, Err: err})
-		return fmt.Errorf("%w: %v", ErrBackupFailed, err)
+		return fmt.Errorf("%w: %w", ErrBackupFailed, err)
 	}
 
 	m.events.Emit(Event{Type: EventBackupCompleted, BackupMethod: "vacuum", BackupDest: dest})
