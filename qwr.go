@@ -149,28 +149,41 @@ func (m *Manager) route(c completion) {
 	case batchOp:
 		br, ok := c.result.value.(*batchResult)
 		if !ok {
-			// A panicked batch carries no typed result. Route every member with
-			// the job-level error: members that never ran must not vanish from
-			// the failure queues (the same backstop the abandonment path has).
-			for _, rq := range j.batchQueries() {
-				if len(rq.inlined) > 0 {
-					m.routeInlinedFailure(rq, c.result.err, c.execTime)
-					continue
-				}
-				retried := rq
-				retried.retries++
-				m.routeFailure(rq, c.result.err, c.execTime, bareQuery{Query: retried})
-			}
-			return
+			// Batch execution recovers its own panics and always returns a
+			// typed result, so this should be unreachable. An empty result
+			// dead-letters every member below as a backstop, so none can
+			// vanish from the failure queues.
+			br = &batchResult{}
 		}
 		queries := j.batchQueries()
-		for i, qr := range br.Results {
-			if qr == nil || qr.Error() == nil || i >= len(queries) {
+		for i, rq := range queries {
+			var qr *QueryResult
+			if i < len(br.Results) {
+				qr = br.Results[i]
+			}
+			// No result means a panic stopped this member from running (or, at
+			// the panic point, from finishing - its fate is unknown). Nothing a
+			// panic touched is resubmitted: the caller's original statements
+			// are recorded in the DLQ with the panic error instead.
+			if qr == nil {
+				originals := rq.inlined
+				if len(originals) == 0 {
+					originals = []Query{rq}
+				}
+				for _, o := range originals {
+					m.deadLetter(queryJobError(o, c.result.err, c.execTime))
+				}
 				continue
 			}
-			rq := queries[i]
-			// A failed combined inlined group falls back to per-statement
-			// resubmission; an ordinary member retries as an individual query.
+			// A committed member is done: routing it again would re-apply a
+			// write that is already in the file.
+			if qr.Error() == nil {
+				continue
+			}
+			// A failed statement's implicit transaction rolled back, so the
+			// per-statement routing stays safe: a combined inlined group falls
+			// back to per-statement resubmission; an ordinary member retries
+			// as an individual query.
 			if len(rq.inlined) > 0 {
 				m.routeInlinedFailure(rq, qr.Error(), c.execTime)
 				continue

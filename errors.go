@@ -237,6 +237,15 @@ func ClassifyError(err error, operation string) *QWRError {
 		}
 	}
 
+	// A recovered panic leaves the interrupted statement in an unknown state:
+	// it may already have applied, so auto-retrying could double-apply (the
+	// same reasoning as SQLITE_INTERRUPT). Checked by sentinel because the
+	// panic text is arbitrary; message matching could otherwise classify a
+	// panic that happens to mention a lock as retriable.
+	if errors.Is(err, ErrJobPanicked) {
+		return NewQWRError(err, ErrorCategoryInternal, RetryStrategyNone, operation)
+	}
+
 	// Context sentinels are caller decisions, not database failures, so they
 	// classify before driver codes. Both are terminal by design: the
 	// interrupted write may already have applied, so auto-retrying could

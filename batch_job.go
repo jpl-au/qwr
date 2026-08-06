@@ -3,6 +3,9 @@ package qwr
 import (
 	"context"
 	"database/sql"
+	"fmt"
+	"log/slog"
+	"runtime/debug"
 	"time"
 )
 
@@ -20,12 +23,29 @@ type batchJob struct {
 // they own the grouping. Per-statement outcomes are collected in Results, and
 // the overall err is set to the first failure so the failure router sees the
 // completion and routes each failed statement individually.
-func (b batchJob) execute(ctx context.Context, db *sql.DB) *batchResult {
+func (b batchJob) execute(ctx context.Context, db *sql.DB) (result *batchResult) {
 	start := time.Now()
-	result := &batchResult{
+	result = &batchResult{
 		id:      b.id,
 		Results: make([]*QueryResult, len(b.Queries)),
 	}
+
+	// Recover panics here rather than letting the actor's generic recovery
+	// catch them: statements before the panic committed in their own implicit
+	// transactions, and discarding the partial results would make the failure
+	// router treat every member as failed and re-apply the committed ones.
+	statement := -1
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("qwr: recovered panic in batch execution",
+				"job_id", b.id,
+				"statement", statement,
+				"panic", r,
+				"stack", string(debug.Stack()))
+			result.err = fmt.Errorf("%w: %v", ErrJobPanicked, r)
+			result.duration = time.Since(start)
+		}
+	}()
 
 	if ctx == nil {
 		ctx = context.Background()
@@ -53,6 +73,7 @@ func (b batchJob) execute(ctx context.Context, db *sql.DB) *batchResult {
 	}
 
 	for i, q := range b.Queries {
+		statement = i
 		qStart := time.Now()
 		qr := &QueryResult{id: q.id}
 

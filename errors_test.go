@@ -178,3 +178,17 @@ func TestClassifyError_SQLiteCodeContext(t *testing.T) {
 		t.Errorf("got sqlite_code %v, want 2067", code)
 	}
 }
+
+// TestClassifyPanicIsTerminal: a recovered panic is classified by sentinel,
+// not by message text: the interrupted statement may already have applied, so
+// a panic whose text happens to mention a lock must not classify as retriable.
+func TestClassifyPanicIsTerminal(t *testing.T) {
+	err := fmt.Errorf("%w: %v", ErrJobPanicked, "database is locked")
+	qe := ClassifyError(err, "test")
+	if qe.IsRetriable() {
+		t.Errorf("panic classified as retriable (category %v): auto-retrying could double-apply the interrupted statement", qe.Category)
+	}
+	if qe.Category != ErrorCategoryInternal {
+		t.Errorf("category = %v, want %v", qe.Category, ErrorCategoryInternal)
+	}
+}
