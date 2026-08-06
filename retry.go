@@ -2,7 +2,6 @@ package qwr
 
 import (
 	"container/heap"
-	"context"
 	"sync"
 	"time"
 )
@@ -42,13 +41,12 @@ func (h *retryHeap) Pop() any {
 // they come due. One goroutine, one heap: it is the sole owner of pending
 // retries, replacing the old per-failure time.AfterFunc timers (refactor §2.12).
 type scheduler struct {
-	actor         *actor
-	events        *EventBus
-	retryQueue    *ErrorQueue
-	errorQueue    *ErrorQueue
-	config        RetryQueueConfig
-	submitTimeout time.Duration // QueueSubmitTimeout, for the resubmit submit-step
-	maxStall      time.Duration // MaxSubmitStallDuration; 0 disables the bound
+	actor      *actor
+	events     *EventBus
+	retryQueue *ErrorQueue
+	errorQueue *ErrorQueue
+	config     RetryQueueConfig
+	maxStall   time.Duration // MaxSubmitStallDuration; 0 disables the bound
 
 	add  chan *retryEntry
 	quit chan struct{}
@@ -60,15 +58,14 @@ type scheduler struct {
 // with stop.
 func newScheduler(a *actor, events *EventBus, retryQueue, errorQueue *ErrorQueue, config RetryQueueConfig, opts Options) *scheduler {
 	return &scheduler{
-		actor:         a,
-		events:        events,
-		retryQueue:    retryQueue,
-		errorQueue:    errorQueue,
-		config:        config,
-		submitTimeout: opts.QueueSubmitTimeout,
-		maxStall:      opts.MaxSubmitStallDuration,
-		add:           make(chan *retryEntry, 64),
-		quit:          make(chan struct{}),
+		actor:      a,
+		events:     events,
+		retryQueue: retryQueue,
+		errorQueue: errorQueue,
+		config:     config,
+		maxStall:   opts.MaxSubmitStallDuration,
+		add:        make(chan *retryEntry, 64),
+		quit:       make(chan struct{}),
 	}
 }
 
@@ -145,16 +142,16 @@ func (s *scheduler) resubmit(e *retryEntry) {
 		return
 	}
 
-	attempt := e.jobErr.Attempt + 1
-	s.events.Emit(Event{Type: EventRetryStarted, JobID: e.jobErr.JobID, Attempt: attempt})
-
-	ctx, cancel := context.WithTimeout(context.Background(), s.submitTimeout)
-	_, err := s.actor.submit(ctx, e.job, DispatchAsync)
-	cancel()
-
+	// Never wait for queue space here: a scheduler camped in a blocking
+	// submit stops draining the add channel, so the failure router blocks
+	// behind it while the actor blocks behind the router. A full queue flows
+	// into the re-arm policy below instead, which already paces and bounds
+	// the wait.
+	_, err := s.actor.trySubmit(e.job, DispatchAsync)
 	if err == nil {
 		// Resubmitted; if the retry fails again the router re-stores it with
 		// the incremented attempt.
+		s.events.Emit(Event{Type: EventRetryStarted, JobID: e.jobErr.JobID, Attempt: e.jobErr.Attempt + 1})
 		return
 	}
 

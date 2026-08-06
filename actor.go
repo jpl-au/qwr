@@ -392,6 +392,48 @@ func (a *actor) submit(ctx context.Context, j job, dispatch DispatchMode) (JobID
 	return j.id(), nil
 }
 
+// trySubmit queues a job only if the queue has space right now, never waiting
+// for a slot. It exists for the failure router and the retry scheduler: both
+// feed jobs back into the queue that only the actor drains, and both sit
+// downstream of the actor's completion handoff, so waiting for space there is
+// a cycle - the actor may be blocked handing them the next completion.
+func (a *actor) trySubmit(j job, dispatch DispatchMode) (JobID, error) {
+	item := workItem{job: j, dispatch: dispatch, queuedAt: time.Now()}
+	if err := a.tryEnqueue(item); err != nil {
+		return j.id(), err
+	}
+	if _, op := j.(operation); !op {
+		a.emitQueued(j, dispatch)
+	}
+	return j.id(), nil
+}
+
+// tryEnqueue is enqueue's fast path alone: it places item only if the queue
+// has space right now, returning ErrQueueFull otherwise. Gating and the
+// acquire/release balance mirror enqueue exactly.
+func (a *actor) tryEnqueue(item workItem) error {
+	a.acquire()
+
+	a.stopMu.RLock()
+	defer a.stopMu.RUnlock()
+	if a.stopped {
+		a.release()
+		return ErrWorkerNotRunning
+	}
+
+	select {
+	case a.queue <- item:
+		a.checkDepth()
+		return nil
+	case <-a.quit:
+		a.release()
+		return ErrWorkerNotRunning
+	default:
+		a.release()
+		return ErrQueueFull
+	}
+}
+
 // submitWait queues a job and blocks until it resolves (the Exec path). The
 // returned error is the submit-step or wait error only; the job's own execution
 // error travels in the jobResult and is surfaced by the caller.

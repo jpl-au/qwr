@@ -325,17 +325,17 @@ func (m *Manager) fallbackInlined(combined Query, runErr error, category ErrorCa
 		m.retryQueue.Remove(combined.ID())
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), m.options.QueueSubmitTimeout)
-	defer cancel()
-
+	// Never wait for queue space here: this runs on the failure router, the
+	// actor's sole consumer, so the actor may be blocked handing this very
+	// goroutine its next completion while the queue stays full. A row that
+	// cannot be placed right now (saturation or shutdown) is recorded so it
+	// is not silently lost.
 	for _, orig := range combined.inlined {
 		o := orig
 		o.async = true
 		o.retries = 0
 		o.inlined = nil
-		if _, err := m.actor.submit(ctx, bareQuery{Query: o}, DispatchAsync); err != nil {
-			// The submit step failed (saturation or shutdown): record the row so
-			// it is not silently lost.
+		if _, err := m.actor.trySubmit(bareQuery{Query: o}, DispatchAsync); err != nil {
 			m.deadLetter(queryJobError(o, err, 0))
 		}
 	}
