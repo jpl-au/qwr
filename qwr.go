@@ -591,6 +591,17 @@ func (m *Manager) routeAbandoned(items []workItem) {
 				// transactions have no statements to record and surface only
 				// through their handle.
 				m.deadLetter(shutdownTxError(j.id(), j.statements()))
+			case operation:
+				// Maintenance and backup ops carry no statements; record the
+				// abandonment so an async op cannot vanish at shutdown - the
+				// same backstop route gives a failed op.
+				m.deadLetter(JobError{
+					JobID:     j.id(),
+					JobType:   JobTypeOperation,
+					Err:       ErrManagerClosed,
+					Category:  ClassifyError(ErrManagerClosed, "async_operation").Category,
+					timestamp: time.Now(),
+				})
 			}
 		}
 
@@ -1054,7 +1065,11 @@ func (m *Manager) ResetReaderPool() error {
 	m.readerMu.Lock()
 	if m.closed.Load() {
 		m.readerMu.Unlock()
-		newCache.Close()
+		// newCache is nil when the statement cache is disabled, exactly as
+		// the swap below and Close treat it.
+		if newCache != nil {
+			newCache.Close()
+		}
 		return errors.Join(ErrManagerClosed, newReader.Close())
 	}
 	oldReader := m.reader
