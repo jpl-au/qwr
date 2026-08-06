@@ -609,6 +609,8 @@ INSERT INTO users (name) VALUES (?)   -- "Charlie"
 INSERT INTO users (name) VALUES (?), (?), (?)   -- "Alice", "Bob", "Charlie"
 ```
 
+Batching is **unordered**: statements within and across flush windows may execute in any order. Inlining groups identical INSERTs together (so a statement submitted between two of them runs after both), and a size-triggered flush can overtake a timer flush. Statements whose order matters belong in one transaction, not a batch.
+
 Inlining is a **latency optimisation, not a change to which rows fail**. If a combined group hits a terminal error (e.g. a constraint violation on one row), the router rebuilds the original statements and resubmits them individually (`EventBatchInlineFallback`), so only the offending row is dead-lettered while the good rows commit. A retriable failure (busy/locked) keeps the combined group intact: with auto-retry on it is retried as-is, and with auto-retry off it is captured whole in the retry backlog for manual replay. The combined statement is also chunked to stay within SQLite's bound-parameter limit.
 
 ## Monitoring

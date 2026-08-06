@@ -25,7 +25,11 @@
 //   - Async Write: Non-blocking, failures captured in the retry/dead-letter queues
 //   - Submit: Non-blocking, returns a typed *AsyncResult handle to observe one job
 //   - Batch Write: Best-effort grouping; each statement runs in its own implicit
-//     transaction, so a failing statement isolates rather than rolling back its peers
+//     transaction, so a failing statement isolates rather than rolling back its
+//     peers. Batching is unordered: statements within and across flush windows
+//     may execute in any order (inlining groups identical INSERTs together, and
+//     a size-triggered flush can overtake a timer flush), so statements whose
+//     order matters belong in one Transaction, not a batch
 //   - Transactions: Multi-statement atomic operations (the caller chooses the group)
 //
 // Example writes:
