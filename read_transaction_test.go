@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // TestReadTransaction covers snapshot reads, the no-reader rejection, and error
@@ -71,4 +72,25 @@ func TestReadTransaction(t *testing.T) {
 			t.Errorf("got %v, want sentinel", err)
 		}
 	})
+}
+
+// TestReadTransactionHonoursUseContexts: with UseContexts enabled and no
+// context supplied anywhere, ReadTransaction must still take the ctx-aware
+// path so TransactionTimeout applies, exactly as every other execution shape's
+// effectiveCtx does. Without it a wedged callback pins a reader-pool
+// connection indefinitely.
+func TestReadTransactionHonoursUseContexts(t *testing.T) {
+	mgr := newTestMgr(t, Options{UseContexts: true, TransactionTimeout: 50 * time.Millisecond})
+	defer mgr.Close()
+	setupTable(t, mgr)
+
+	err := mgr.ReadTransaction(func(tx *sql.Tx) error {
+		time.Sleep(200 * time.Millisecond)
+		var n int
+		return tx.QueryRow("SELECT COUNT(*) FROM users").Scan(&n)
+	}).Run()
+
+	if err == nil {
+		t.Fatal("read transaction outlived TransactionTimeout with UseContexts enabled, want a deadline error")
+	}
 }

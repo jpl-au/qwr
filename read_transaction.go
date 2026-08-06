@@ -55,8 +55,14 @@ func (rt *ReadTransaction) Run() error {
 	}
 
 	ctx := rt.ctx
-	if ctx == nil && rt.manager.ctx != nil {
+	if ctx == nil {
 		ctx = rt.manager.ctx
+	}
+	if ctx == nil && rt.manager.options.UseContexts {
+		// Contexts are enabled but none was supplied anywhere: still take the
+		// ctx-aware path so TransactionTimeout applies as documented, matching
+		// every other execution shape's effectiveCtx.
+		ctx = context.Background()
 	}
 
 	start := time.Now()

@@ -185,7 +185,7 @@ func (t *Transaction) execute(ctx context.Context, db *sql.DB) *TransactionResul
 	start := time.Now()
 	result := &TransactionResult{
 		id:      t.id,
-		Results: make([]*QueryResult, len(t.queries)),
+		Results: make([]*QueryResult, 0, len(t.queries)),
 	}
 
 	if len(t.queries) == 0 {
@@ -224,7 +224,10 @@ func (t *Transaction) execute(ctx context.Context, db *sql.DB) *TransactionResul
 		}
 	}()
 
-	for i, query := range t.queries {
+	// Results grows by append, so it holds exactly one entry per statement
+	// that ran and never a nil hole: an early failure leaves the failed
+	// statement's entry last, and callers can range over Results safely.
+	for _, query := range t.queries {
 		qStart := time.Now()
 		qr := &QueryResult{id: query.ID()}
 
@@ -232,7 +235,7 @@ func (t *Transaction) execute(ctx context.Context, db *sql.DB) *TransactionResul
 		if err != nil {
 			tx.Rollback()
 			qr.err = err
-			result.Results[i] = qr
+			result.Results = append(result.Results, qr)
 			result.err = err
 			result.duration = time.Since(start)
 			return result
@@ -240,7 +243,7 @@ func (t *Transaction) execute(ctx context.Context, db *sql.DB) *TransactionResul
 
 		qr.SQLResult = sqlResult
 		qr.duration = time.Since(qStart)
-		result.Results[i] = qr
+		result.Results = append(result.Results, qr)
 	}
 
 	if err := tx.Commit(); err != nil {
