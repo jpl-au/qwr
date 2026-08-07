@@ -61,9 +61,13 @@ type QueryBuilder struct {
 	ctx     context.Context
 }
 
-// WithContext adds a context to the query and enables context usage for this specific query.
-// The context will be used for timeouts, cancellation, and deadlines during query execution.
-// Note: Batch operations ignore query-level contexts and use the manager's internal context.
+// WithContext attaches a context to this query, which puts it on the context
+// path: it gains cancellation and JobTimeout. Being the most specific context
+// available, it overrides any manager-level one.
+//
+// Batch is the exception. A batched query always executes on the bare path, so
+// rather than ignore the context it refuses the combination with
+// ErrBatchContextNotSupported.
 func (qb *QueryBuilder) WithContext(ctx context.Context) *QueryBuilder {
 	qb.ctx = ctx
 	return qb

@@ -102,11 +102,17 @@ func (m *Manager) Query(sql string, args ...any) *QueryBuilder {
 	return qb
 }
 
-// resolveCtx makes the context-tier decision for every execution shape. An
-// explicit per-call context always wins; otherwise UseContexts decides whether
-// the shape takes the context path at all, falling back to the manager-level
-// context or, when none was supplied, to context.Background(). A nil return
-// selects the bare path.
+// resolveCtx makes the context-tier decision for every execution shape. The
+// most specific context wins: the per-call one, then the manager-level one. A
+// context supplied at either level is used, because handing one to qwr is
+// itself the request to run on the context path. UseContexts only decides what
+// happens when none was supplied at all, taking the context path with a
+// background context so the shape's timeout still applies. A nil return selects
+// the bare path.
+//
+// Keeping the two settings independent is deliberate: supplying a context and
+// enabling the option answer different questions, so no order of builder calls
+// can produce a state that has to be arbitrated.
 //
 // Opting in via UseContexts opts a shape into cancellation, not into a deadline.
 // What deadline the context path imposes is the shape's own business: JobTimeout
@@ -123,13 +129,13 @@ func (m *Manager) resolveCtx(callCtx context.Context) context.Context {
 	if callCtx != nil {
 		return callCtx
 	}
-	if !m.options.UseContexts {
-		return nil
-	}
 	if m.ctx != nil {
 		return m.ctx
 	}
-	return context.Background()
+	if m.options.UseContexts {
+		return context.Background()
+	}
+	return nil
 }
 
 // WaitForIdle blocks until no work is queued, executing, or pending in the

@@ -293,28 +293,51 @@ func TestResolveCtx(t *testing.T) {
 // cannot collide with anything else.
 type ctxTestKey struct{}
 
-// TestContextOptOutBeatsManagerContext pins the tie-break when a manager context
-// is set and the option is then cleared, which the builder allows because
-// WithContext enables the option as a side effect. Clearing it afterwards is the
-// caller's later and more specific instruction, so it wins and every shape stays
-// bare. Before the tier was resolved in one place the shapes disagreed here:
-// queries went bare while transactions used the manager context regardless,
-// which quietly made UseContexts(false) ineffective for them.
-func TestContextOptOutBeatsManagerContext(t *testing.T) {
-	mgr, err := New(testDSN(t)).
-		WithContext(context.Background()).
-		UseContexts(false).
-		Open()
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	defer mgr.Close()
-
-	for _, s := range ctxShapes() {
-		if ctx := s.resolve(t, mgr); ctx != nil {
-			t.Errorf("%s resolved %v after UseContexts(false); the opt-out must win", s.name, ctx)
+// TestSuppliedContextIsIndependentOfTheFlag pins the split between the two
+// settings. Supplying a context and enabling the option are separate decisions:
+// a context that was handed to qwr is used, and UseContexts only chooses the
+// default for calls where no context was supplied at all. Kept apart this way
+// the two cannot contradict each other, so there is no tie-break to get wrong
+// and no invalid combination for the builder to reject.
+func TestSuppliedContextIsIndependentOfTheFlag(t *testing.T) {
+	// Supplying a context must not flip the option behind the caller's back.
+	// This is the case that proves the two are separate: nothing here mentions
+	// UseContexts, so if it comes back on, WithContext set it.
+	t.Run("with_context_alone_leaves_the_flag_off", func(t *testing.T) {
+		mgr, err := New(testDSN(t)).WithContext(context.Background()).Open()
+		if err != nil {
+			t.Fatalf("open: %v", err)
 		}
-	}
+		defer mgr.Close()
+
+		if mgr.options.UseContexts {
+			t.Error("WithContext turned UseContexts on as a side effect; the two settings must stay independent")
+		}
+		for _, s := range ctxShapes() {
+			if s.resolve(t, mgr) == nil {
+				t.Errorf("%s ignored the supplied manager context", s.name)
+			}
+		}
+	})
+
+	// And with the option explicitly off, a supplied context is still used: the
+	// flag only chooses the default for calls that supply none.
+	t.Run("flag_off_still_uses_a_supplied_context", func(t *testing.T) {
+		mgr, err := New(testDSN(t)).
+			WithContext(context.Background()).
+			UseContexts(false).
+			Open()
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		defer mgr.Close()
+
+		for _, s := range ctxShapes() {
+			if s.resolve(t, mgr) == nil {
+				t.Errorf("%s ignored the supplied manager context; a context handed to qwr is meant to be used", s.name)
+			}
+		}
+	})
 }
 
 // TestAttachUnderManagerContext covers Attach on the context path. Attach used

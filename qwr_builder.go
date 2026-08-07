@@ -154,15 +154,20 @@ func NewSQL(reader, writer *sql.DB, opts ...Options) *qwrBuilder {
 	return b
 }
 
-// WithContext sets the manager-level context (the default per-call context for
-// submitted work) and enables context usage. It deliberately does not touch
-// the auto-batcher: a batch flush executes on the bare path, with its submit
-// step bounded by a private background context, so cancelling the user's
-// context cannot kill an in-flight flush mid-write. The user's context governs
-// only the work they submit, never qwr's own housekeeping.
+// WithContext sets the manager-level context: the default context for submitted
+// work that supplies none of its own. Handing qwr a context is enough on its own
+// to put that work on the context path; it does not touch UseContexts, which
+// only decides the default for a manager that was given no context at all. The
+// two are independent, so they cannot contradict each other whatever order they
+// are called in.
+//
+// It deliberately does not touch the auto-batcher: a batch flush executes on the
+// bare path, with its submit step bounded by a private background context, so
+// cancelling the user's context cannot kill an in-flight flush mid-write. The
+// user's context governs only the work they submit, never qwr's own
+// housekeeping.
 func (mb *qwrBuilder) WithContext(ctx context.Context) *qwrBuilder {
 	mb.m.ctx = ctx
-	mb.m.options.UseContexts = true
 	return mb
 }
 

@@ -74,12 +74,16 @@
 // backoff fires, and a dead context would burn the retry budget without one
 // real re-execution.
 //
-// UseContexts is a blanket opt-in and every execution shape honours it:
-// queries, both transaction shapes, read transactions, maintenance operations
-// and backups all take the context path once it is set, and all stay bare
-// while it is clear. A per-call WithContext overrides it in either direction,
-// because passing a context to one call is a stronger signal than the
-// manager-wide default.
+// There are two ways onto the context path and they are independent. Supplying
+// a context, per call or manager-wide, is itself the request: the most specific
+// one wins and is used. UseContexts answers a different question, namely what
+// to do for work that supplies no context at all, and setting it puts that work
+// on the context path with a background context so the shape's timeout still
+// applies. Because the two settings answer different questions, no combination
+// of them contradicts, and the order they are configured in does not matter.
+//
+// Every execution shape follows the same rule: queries, both transaction
+// shapes, read transactions, maintenance operations and backups.
 //
 // What opting in grants is cancellation, not a deadline. Which deadline the
 // context path imposes is the shape's own business: JobTimeout for a query,
