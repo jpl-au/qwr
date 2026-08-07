@@ -834,22 +834,8 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 		)
 
 		// A flush that cannot reach a saturated queue routes its queries to the
-		// dead-letter queue rather than dropping them (refactor §2.4). A
-		// combined inlined INSERT group expands back to its original per-row
-		// queries (matching deadLetterAbandoned), so callers can look up the
-		// job IDs they were given by Batch(), not the combiner's synthetic ID.
-		manager := mb.m
-		mb.m.batcher.dropToDLQ = func(queries []Query, err error) {
-			for _, q := range queries {
-				if len(q.inlined) > 0 {
-					for _, orig := range q.inlined {
-						manager.deadLetter(queryJobError(orig, err, 0))
-					}
-					continue
-				}
-				manager.deadLetter(queryJobError(q, err, 0))
-			}
-		}
+		// dead-letter queue rather than dropping them (refactor §2.4).
+		mb.m.batcher.dropToDLQ = mb.m.deadLetterQueries
 	}
 
 	mb.m.events.Emit(Event{Type: EventManagerOpened})

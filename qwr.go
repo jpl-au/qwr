@@ -514,6 +514,18 @@ func (m *Manager) routeAbandoned(items []workItem) {
 	}
 }
 
+// deadLetterQueries records a set of queries that never reached the queue, one
+// entry each. A combined INSERT group expands back to the rows it was built
+// from, so the IDs in the queue are the ones Batch() handed out rather than the
+// combiner's synthetic one.
+func (m *Manager) deadLetterQueries(queries []Query, err error) {
+	for _, q := range queries {
+		for _, orig := range expandInlined(q) {
+			m.deadLetter(queryJobError(orig, err, 0))
+		}
+	}
+}
+
 // deadLetterAbandoned records everything a job would have written, for a job
 // abandoned at shutdown. It asks the job the same question the failure router
 // asks, so a shape describes its failures in one place whether it failed or
