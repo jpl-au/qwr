@@ -990,6 +990,10 @@ func fileURI(path string, params []dsnParam) string {
 // step only execs PRAGMA statements with no bind arguments and never begins an
 // explicit transaction, but a hand-picked subset drifts the first time a
 // parameter is added.
+//
+// busy_timeout is the one pragma this connection does carry, and it is qwr's
+// own rather than the profile's. It is not initialisation-sensitive, so adding
+// it cannot disturb the ordering above.
 func initialiseDatabase(path string, p *profile.Profile, params []dsnParam) error {
 	if memoryDSN(path, params) {
 		return nil
@@ -999,25 +1003,88 @@ func initialiseDatabase(path string, p *profile.Profile, params []dsnParam) erro
 		return nil
 	}
 
-	db, err := sql.Open("sqlite", buildDSN(path, nil, params))
+	// Wait for the lock rather than be turned away. The statements below take an
+	// exclusive lock on a database being created, so when several processes
+	// start at once only one can proceed and the rest must queue behind it. With
+	// no busy handler they are refused instantly with SQLITE_BUSY, which fails a
+	// first run on a new machine for every process but the winner. A warm start
+	// hides it completely: on a database already in WAL the statements take no
+	// lock, so nothing has to wait and every opener succeeds.
+	db, err := sql.Open("sqlite", buildDSN(path, profile.New().WithBusyTimeout(initLockWait), params))
 	if err != nil {
 		return err
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 
-	for _, stmt := range stmts {
-		if _, err := db.Exec(stmt); err != nil {
-			// Name the statement and the way out: the most common cause is
-			// pointing a WAL profile at a database qwr does not own, where
-			// the bare driver error gives no hint that a profile choice,
-			// not the database, is the problem.
-			return fmt.Errorf("%s: %w (qwr applies page_size, auto_vacuum and journal_mode to the "+
-				"file before its pools open; use profile.ReadOnly(), or any profile omitting those "+
-				"three pragmas, for a database qwr does not own)", stmt, err)
-		}
+	stmt, err := execInitStatements(db, stmts)
+	if err != nil {
+		// Name the statement and the way out: the most common cause is
+		// pointing a WAL profile at a database qwr does not own, where
+		// the bare driver error gives no hint that a profile choice,
+		// not the database, is the problem.
+		return fmt.Errorf("%s: %w (qwr applies page_size, auto_vacuum and journal_mode to the "+
+			"file before its pools open; use profile.ReadOnly(), or any profile omitting those "+
+			"three pragmas, for a database qwr does not own)", stmt, err)
 	}
 	return nil
+}
+
+// initLockWait is how long, in milliseconds, the connection that creates a
+// database file waits for the lock the creation itself takes.
+//
+// It is qwr's own value rather than the profile's busy_timeout. The two answer
+// different questions: the profile's setting is how patient the caller wants to
+// be with contended queries, while this is how long qwr waits for another
+// process to finish creating the same file, which is a few statements and over
+// in moments. A caller who wants no patience for contended queries still needs
+// their first run to succeed.
+const initLockWait = 5000
+
+// execInitStatements runs the initialisation pragmas, retrying the whole
+// sequence while another process holds the database locked. It returns the
+// statement that failed along with the error, so the caller can name it.
+//
+// busy_timeout alone is not enough. Switching a fresh database to WAL must
+// promote a shared lock to an exclusive one, and while another connection holds
+// a shared lock SQLite returns SQLITE_BUSY without invoking the busy handler,
+// since waiting there could deadlock. The wait therefore has to happen here.
+//
+// Replaying the whole sequence is safe: once any process has created the file,
+// page_size and auto_vacuum no longer apply and journal_mode re-states the mode
+// already set, so a losing process adopts the file the winner created.
+func execInitStatements(db *sql.DB, stmts []string) (string, error) {
+	deadline := time.Now().Add(initLockWait * time.Millisecond)
+
+	for attempt := 0; ; attempt++ {
+		failed, err := execAll(db, stmts)
+		if err == nil {
+			return "", nil
+		}
+		if !isLockError(err) || time.Now().After(deadline) {
+			return failed, err
+		}
+
+		// Back off a little so the contenders do not all wake together, and
+		// keep it short: the winner only has these same few statements to run.
+		time.Sleep(min(time.Duration(attempt+1)*time.Millisecond, 25*time.Millisecond))
+	}
+}
+
+// execAll runs every statement in order, returning the first one to fail.
+func execAll(db *sql.DB, stmts []string) (string, error) {
+	for _, stmt := range stmts {
+		if _, err := db.Exec(stmt); err != nil {
+			return stmt, err
+		}
+	}
+	return "", nil
+}
+
+// isLockError reports whether err is SQLite telling us the database is held by
+// someone else, which is the one condition worth retrying here.
+func isLockError(err error) bool {
+	return ClassifyError(err, "initialise").Category == ErrorCategoryLock
 }
 
 // buildDSN constructs a modernc.org/sqlite DSN from the resolved DSN
