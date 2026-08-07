@@ -15,10 +15,10 @@ import (
 // inline fallback and the retry scheduler - using an unstarted actor with a
 // zero-capacity queue, so saturation is deterministic.
 
-// TestFallbackInlinedNeverWaitsOnFullQueue: resubmitting a terminal inlined
+// TestFanOutInlinedNeverWaitsOnFullQueue: resubmitting a terminal inlined
 // group's rows must not block on a saturated queue; a row that cannot be
 // placed immediately is recorded in the DLQ instead.
-func TestFallbackInlinedNeverWaitsOnFullQueue(t *testing.T) {
+func TestFanOutInlinedNeverWaitsOnFullQueue(t *testing.T) {
 	events := NewEventBus()
 	defer events.Close()
 
@@ -40,11 +40,11 @@ func TestFallbackInlinedNeverWaitsOnFullQueue(t *testing.T) {
 	}
 
 	start := time.Now()
-	m.fallbackInlined(combined, errors.New("terminal failure"), ErrorCategoryUnknown)
+	m.fanOutInlined(queryDisposition(combined, errors.New("terminal failure"), 0, nil))
 	elapsed := time.Since(start)
 
 	if elapsed > 500*time.Millisecond {
-		t.Errorf("fallbackInlined took %v on a full queue: the router waited for queue space that only the goroutine it is blocking can free", elapsed)
+		t.Errorf("fanOutInlined took %v on a full queue: the router waited for queue space that only the goroutine it is blocking can free", elapsed)
 	}
 	if got := len(m.errorQueue.GetAll()); got != 2 {
 		t.Errorf("DLQ has %d entries, want 2: every row that could not be placed must be recorded", got)

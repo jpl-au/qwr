@@ -295,6 +295,17 @@ func (bc *batchCollector) inlineInserts(items []Query) ([]Query, bool) {
 	return combined, anyCombined
 }
 
+// expandInlined returns the original per-row queries a combined INSERT group was
+// built from, or q alone when it was never combined. A combined group's ID is
+// synthetic and no caller has ever seen it, so anything naming the statements a
+// caller submitted goes through here.
+func expandInlined(q Query) []Query {
+	if len(q.inlined) == 0 {
+		return []Query{q}
+	}
+	return q.inlined
+}
+
 // argCountsUniform reports whether every query in the group binds the same
 // number of arguments as the first. Inline combining flattens args in
 // submission order, so a group is only combinable when its members agree.

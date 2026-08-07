@@ -155,115 +155,36 @@ func (m *Manager) route(c completion) {
 		return
 	}
 
-	switch j := c.job.(type) {
-	case queryJob:
-		q := j.query()
-		// A combined inlined INSERT group (possibly mid-retry) routes through
-		// the fallback path, which keeps its originals (§2.10).
-		if len(q.inlined) > 0 {
-			m.routeInlinedFailure(q, c.result.err, c.execTime)
-			return
-		}
-		// retry() keeps the job's tier (ctx-aware or bare) but detaches a
-		// ctx-tier retry from the request context that submitted it, which may
-		// be dead by the time the backoff fires. The tier is also recorded on
-		// the JobError so a manual RetryJob replay preserves it.
-		jobErr := queryJobError(q, c.result.err, c.execTime)
-		if cj, ok := c.job.(ctxQuery); ok {
-			jobErr.ctxTier = true
-			jobErr.ctxTimeout = cj.timeout
-		}
-		m.routeClassified(jobErr, j.retry())
-
-	case batchOp:
-		br, ok := c.result.value.(*batchResult)
-		if !ok {
-			// Batch execution recovers its own panics and always returns a
-			// typed result, so this should be unreachable. An empty result
-			// dead-letters every member below as a backstop, so none can
-			// vanish from the failure queues.
-			br = &batchResult{}
-		}
-		queries := j.batchQueries()
-		for i, rq := range queries {
-			var qr *QueryResult
-			if i < len(br.Results) {
-				qr = br.Results[i]
-			}
-			// No result means a panic stopped this member from running (or, at
-			// the panic point, from finishing - its fate is unknown). Nothing a
-			// panic touched is resubmitted: the caller's original statements
-			// are recorded in the DLQ with the panic error instead.
-			if qr == nil {
-				originals := rq.inlined
-				if len(originals) == 0 {
-					originals = []Query{rq}
-				}
-				for _, o := range originals {
-					m.deadLetter(queryJobError(o, c.result.err, c.execTime))
-				}
-				continue
-			}
-			// A committed member is done: routing it again would re-apply a
-			// write that is already in the file.
-			if qr.Error() == nil {
-				continue
-			}
-			// A failed statement's implicit transaction rolled back, so the
-			// per-statement routing stays safe: a combined inlined group falls
-			// back to per-statement resubmission; an ordinary member retries
-			// as an individual query.
-			if len(rq.inlined) > 0 {
-				m.routeInlinedFailure(rq, qr.Error(), c.execTime)
-				continue
-			}
-			rq.retries++
-			m.routeFailure(queries[i], qr.Error(), c.execTime, bareQuery{Query: rq})
-		}
-
-	case txJob:
-		// A declarative transaction fails as one unit: capture every statement
-		// it held in a single grouped DLQ entry, and retry the whole tx (§2.7).
-		qwrErr := ClassifyError(c.result.err, "async_transaction")
-		jobErr := JobError{
-			JobID:      j.id(),
-			JobType:    JobTypeTransaction,
-			Statements: j.statements(),
-			Err:        c.result.err,
-			Category:   qwrErr.Category,
-			Attempt:    j.attempt(),
-			timestamp:  time.Now(),
-			duration:   c.execTime,
-			strategy:   qwrErr.Strategy,
-		}
-		// Record the tier so a manual RetryJob replay preserves it (the
-		// TransactionTimeout itself comes from the manager options at
-		// execution, so the flag alone is enough).
-		if _, ok := c.job.(ctxTx); ok {
-			jobErr.ctxTier = true
-		}
-		m.routeClassified(jobErr, j.retry())
-
-	case operation:
-		// Maintenance and backup ops carry no statements and are not auto-retried
-		// (they are heavyweight one-shots). Capture the failure in the DLQ as the
-		// async backstop (§2.6); the op also emitted its own EventVacuumFailed /
-		// EventBackupFailed / EventCheckpointFailed.
-		m.deadLetter(JobError{
-			JobID:     j.id(),
-			JobType:   JobTypeOperation,
-			Err:       c.result.err,
-			Category:  ClassifyError(c.result.err, "async_operation").Category,
-			timestamp: time.Now(),
-			duration:  c.execTime,
-		})
+	for _, d := range c.job.dispositions(c.result, c.execTime) {
+		m.apply(d)
 	}
 }
 
-// routeFailure routes one failed single statement (a query or a batch member),
-// building its grouped record before handing off to routeClassified.
-func (m *Manager) routeFailure(failed Query, runErr error, execTime time.Duration, retryJob job) {
-	m.routeClassified(queryJobError(failed, runErr, execTime), retryJob)
+// apply files one reported failure. This is where policy lives: the shape has
+// already said what failed and what would retry it, and the manager decides
+// whether that happens.
+func (m *Manager) apply(d disposition) {
+	// A panicked statement or a one-shot operation is never resubmitted, so it
+	// skips classification and goes straight to the dead-letter queue.
+	if d.terminal {
+		m.deadLetter(d.jobErr)
+		return
+	}
+
+	// A combined INSERT group keeps its shape while a retry is still worth
+	// making: fanning N rows into an already contended writer would only
+	// amplify the pressure that caused the failure. Once the failure is
+	// terminal, or the retries are spent, the rows go back individually so only
+	// those that really fail are recorded.
+	if len(d.fanOut) > 0 {
+		exhausted := m.retryConfig.AutoRetry && d.jobErr.Attempt >= m.retryConfig.MaxRetries
+		if !d.jobErr.Retriable() || exhausted {
+			m.fanOutInlined(d)
+			return
+		}
+	}
+
+	m.routeClassified(d.jobErr, d.retry)
 }
 
 // routeClassified routes an already-built JobError. Terminal failures go
@@ -316,45 +237,20 @@ func (m *Manager) routeClassified(jobErr JobError, retryJob job) {
 	})
 }
 
-// routeInlinedFailure handles a failed auto-inlined INSERT group (refactor
-// §2.10). A retriable failure (busy, locked) retries the combined group as-is,
-// because per-row resubmission would only produce N of the same error. A
-// terminal failure, or a retriable one that has exhausted its retries, falls
-// back to resubmitting the original statements individually so only the rows
-// that actually fail land in the dead-letter queue.
-func (m *Manager) routeInlinedFailure(combined Query, runErr error, execTime time.Duration) {
-	qwrErr := ClassifyError(runErr, "async_query")
-
-	// A retriable failure keeps the combined group intact: fanning N rows out
-	// into an already-contended writer at the moment it is busiest would only
-	// amplify the pressure that caused the failure. The group is captured in
-	// the retry backlog (and scheduled when auto-retry is on); the per-row
-	// fallback is reserved for terminal failures and retry exhaustion.
-	exhausted := m.retryConfig.AutoRetry && combined.retries >= m.retryConfig.MaxRetries
-	if qwrErr.IsRetriable() && !exhausted {
-		retried := combined
-		retried.retries++
-		m.routeFailure(combined, runErr, execTime, bareQuery{Query: retried})
-		return
-	}
-
-	m.fallbackInlined(combined, runErr, qwrErr.Category)
-}
-
-// fallbackInlined resubmits an inlined group's original statements as individual
+// fanOutInlined resubmits a combined group's original statements as individual
 // queries through the normal submit path, so each commits or fails on its own.
-func (m *Manager) fallbackInlined(combined Query, runErr error, category ErrorCategory) {
+func (m *Manager) fanOutInlined(d disposition) {
 	m.events.Emit(Event{
 		Type:          EventBatchInlineFallback,
-		OriginalCount: len(combined.inlined),
-		Err:           runErr,
-		ErrCategory:   category,
+		OriginalCount: len(d.fanOut),
+		Err:           d.jobErr.Err,
+		ErrCategory:   d.jobErr.Category,
 	})
 
 	// Drop the combined group's backlog entry if a retry pass had stored it;
 	// the rows now resubmit individually and surface on their own.
 	if m.retryQueue != nil {
-		m.retryQueue.Remove(combined.ID())
+		m.retryQueue.Remove(d.jobErr.JobID)
 	}
 
 	// Never wait for queue space here: this runs on the failure router, the
@@ -362,7 +258,7 @@ func (m *Manager) fallbackInlined(combined Query, runErr error, category ErrorCa
 	// goroutine its next completion while the queue stays full. A row that
 	// cannot be placed right now (saturation or shutdown) is recorded so it
 	// is not silently lost.
-	for _, orig := range combined.inlined {
+	for _, orig := range d.fanOut {
 		o := orig
 		o.retries = 0
 		o.inlined = nil

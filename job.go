@@ -16,6 +16,10 @@ type job interface {
 	id() JobID
 	jobType() JobType
 	run(e execEnv) jobResult
+	// dispositions reports the failures this job produced, one per record the
+	// router must file. The shape owns the mapping from its own result to those
+	// records; the router owns what happens to them. See disposition.go.
+	dispositions(res jobResult, elapsed time.Duration) []disposition
 }
 
 // execEnv is what a job runs against: the writer pool and its statement cache. The

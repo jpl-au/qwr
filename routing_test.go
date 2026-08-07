@@ -171,6 +171,24 @@ func routingCases() []routingCase {
 			},
 		},
 		{
+			// The backstop path: a batch that produced no typed result at all.
+			// Every member's fate is unknown, so none may be resubmitted, even
+			// though the error on its own classifies as retriable.
+			name: "batch/members_with_no_result_are_never_resubmitted",
+			setup: func(t *testing.T, m *Manager) (job, jobResult, DispatchMode) {
+				a := Query{id: "nr-a", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{60}}
+				b := Query{id: "nr-b", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{61}}
+				bj := batchJob{id: "batch-noresult", Queries: []Query{a, b}}
+				return bareBatch{batch: bj}, jobResult{id: bj.id, err: retriable}, DispatchAsync
+			},
+			check: func(t *testing.T, m *Manager, j job) {
+				mustDeadLetter(t, m, "nr-a")
+				mustDeadLetter(t, m, "nr-b")
+				mustNotBeInRetry(t, m, "nr-a")
+				mustNotBeInRetry(t, m, "nr-b")
+			},
+		},
+		{
 			name: "sync_failures_are_never_routed",
 			setup: func(t *testing.T, m *Manager) (job, jobResult, DispatchMode) {
 				q := Query{id: "sync-1", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{40}}
