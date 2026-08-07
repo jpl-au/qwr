@@ -158,21 +158,10 @@ func (t *Transaction) Submit() *AsyncResult[*TransactionResult] {
 	return newAsyncResult[*TransactionResult](sink)
 }
 
-// effectiveCtx resolves the context for this transaction: the per-call ctx if
-// set, otherwise the manager-level default, otherwise nil (the bare path).
+// effectiveCtx resolves the context for this transaction. A non-nil result
+// applies TransactionTimeout.
 func (t *Transaction) effectiveCtx() context.Context {
-	if t.ctx != nil {
-		return t.ctx
-	}
-	if t.manager.ctx != nil {
-		return t.manager.ctx
-	}
-	if t.manager.options.UseContexts {
-		// Contexts are enabled but none was supplied anywhere: still take
-		// the ctx-aware path so TransactionTimeout applies as documented.
-		return context.Background()
-	}
-	return nil
+	return t.manager.resolveCtx(t.ctx)
 }
 
 // ID returns the transaction ID

@@ -39,7 +39,6 @@ func releaseQueryBuilder(qb *QueryBuilder) {
 	// Reset QueryBuilder fields
 	qb.manager = nil
 	qb.ctx = nil
-	qb.useContexts = false
 
 	// Reset embedded Query fields
 	qb.query.SQL = ""
@@ -49,7 +48,6 @@ func releaseQueryBuilder(qb *QueryBuilder) {
 	qb.query.Args = qb.query.Args[:0]
 	qb.query.id = ""
 	qb.query.prepared = false
-	qb.query.async = false
 	qb.query.retries = 0
 	qb.query.inlined = nil
 
@@ -58,10 +56,9 @@ func releaseQueryBuilder(qb *QueryBuilder) {
 
 // QueryBuilder provides a fluent API for building and executing queries
 type QueryBuilder struct {
-	manager     *Manager
-	query       Query
-	ctx         context.Context
-	useContexts bool // Tracks whether to use contexts for this query
+	manager *Manager
+	query   Query
+	ctx     context.Context
 }
 
 // WithContext adds a context to the query and enables context usage for this specific query.
@@ -69,7 +66,6 @@ type QueryBuilder struct {
 // Note: Batch operations ignore query-level contexts and use the manager's internal context.
 func (qb *QueryBuilder) WithContext(ctx context.Context) *QueryBuilder {
 	qb.ctx = ctx
-	qb.useContexts = true
 	return qb
 }
 
@@ -205,7 +201,6 @@ func (qb *QueryBuilder) Async() (JobID, error) {
 
 	qb.ensureID()
 	id := qb.query.ID()
-	qb.query.async = true
 
 	ctx := qb.effectiveCtx()
 	j := qb.queryJob(ctx)
@@ -280,7 +275,6 @@ func (qb *QueryBuilder) Submit() *AsyncResult[*QueryResult] {
 	}
 
 	qb.ensureID()
-	qb.query.async = true
 
 	ctx := qb.effectiveCtx()
 	j := qb.queryJob(ctx)
@@ -296,22 +290,10 @@ func (qb *QueryBuilder) Submit() *AsyncResult[*QueryResult] {
 	return newAsyncResult[*QueryResult](sink)
 }
 
-// effectiveCtx resolves the context for this query: nil when contexts are off,
-// otherwise the per-call ctx if set, otherwise the manager-level default. A
-// non-nil result selects the ctx-aware job variant (refactor §2.1).
+// effectiveCtx resolves the context for this query. A non-nil result selects the
+// ctx-aware job variant, which applies JobTimeout (refactor §2.1).
 func (qb *QueryBuilder) effectiveCtx() context.Context {
-	if !qb.useContexts {
-		return nil
-	}
-	if qb.ctx != nil {
-		return qb.ctx
-	}
-	if qb.manager.ctx != nil {
-		return qb.manager.ctx
-	}
-	// Contexts are enabled but none was supplied anywhere: still take the
-	// ctx-aware path so JobTimeout applies as documented.
-	return context.Background()
+	return qb.manager.resolveCtx(qb.ctx)
 }
 
 // queryJob snapshots the builder's query (copying args) and wraps it in the ctx
@@ -382,7 +364,6 @@ func (qb *QueryBuilder) Batch() (JobID, error) {
 		queryForBatch.Args = make([]any, len(qb.query.Args))
 		copy(queryForBatch.Args, qb.query.Args)
 	}
-	queryForBatch.async = true
 
 	// Add to batch - the batcher runs flushes on its own private context.
 	// Note: QueryBuilder context is deliberately ignored for batch operations.

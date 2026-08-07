@@ -21,7 +21,7 @@ func injectFailure(mgr *Manager, jobID JobID, dispatch DispatchMode, err error) 
 	// keeps the in-flight count balanced for the synthetic failure.
 	mgr.actor.acquire()
 	mgr.actor.done <- completion{
-		job:      bareQuery{Query: Query{id: jobID, async: dispatch == DispatchAsync}},
+		job:      bareQuery{Query: Query{id: jobID}},
 		result:   jobResult{id: jobID, err: err},
 		dispatch: dispatch,
 	}

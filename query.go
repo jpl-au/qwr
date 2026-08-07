@@ -26,8 +26,7 @@ type Query struct {
 	Args     []any
 	id       JobID
 	prepared bool
-	async    bool // Indicates if this query was submitted via Async() and should use error queue on failure
-	retries  int  // Number of retry attempts this query has undergone
+	retries  int // Number of retry attempts this query has undergone
 
 	// inlined holds the original statements this query was combined from when
 	// the auto-batcher inlined an INSERT group (refactor §2.10). It is set only

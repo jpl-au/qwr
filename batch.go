@@ -44,8 +44,6 @@ func newBatchCollector(ctx context.Context, a *actor, events *EventBus, options 
 // Returns ErrQueueTimeout if a size-triggered flush cannot submit to the actor
 // queue within QueueSubmitTimeout, or ErrWorkerNotRunning after shutdown.
 func (bc *batchCollector) Add(q Query) error {
-	q.async = true
-
 	bc.mutex.Lock()
 
 	// Start timer if this is the first item
@@ -285,7 +283,6 @@ func (bc *batchCollector) inlineInserts(items []Query) ([]Query, bool) {
 					SQL:     combinedSQL,
 					Args:    combinedArgs,
 					id:      nextJobID(),
-					async:   true,
 					inlined: append([]Query(nil), chunk...), // originals, for terminal-failure fallback
 				})
 				anyCombined = true

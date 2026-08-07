@@ -108,8 +108,8 @@ func TestPanickedBatchRoutesMembersToFailureQueues(t *testing.T) {
 	mgr := newTestMgr(t, Options{})
 	defer mgr.Close()
 
-	q1 := Query{id: nextJobID(), SQL: "INSERT INTO users (id) VALUES (1)", async: true}
-	q2 := Query{id: nextJobID(), SQL: "INSERT INTO users (id) VALUES (2)", async: true}
+	q1 := Query{id: nextJobID(), SQL: "INSERT INTO users (id) VALUES (1)"}
+	q2 := Query{id: nextJobID(), SQL: "INSERT INTO users (id) VALUES (2)"}
 	injectCompletion(mgr,
 		bareBatch{batch: batchJob{Queries: []Query{q1, q2}, id: nextJobID()}},
 		jobResult{err: ErrJobPanicked}, DispatchAsync)

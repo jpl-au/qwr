@@ -89,7 +89,6 @@ func (m *Manager) Query(sql string, args ...any) *QueryBuilder {
 	qb.manager = m
 	qb.query.SQL = sql
 	qb.query.prepared = m.options.UsePreparedStatements
-	qb.useContexts = m.options.UseContexts
 
 	// Ensure Args slice has enough capacity
 	if cap(qb.query.Args) < len(args) {
@@ -100,6 +99,36 @@ func (m *Manager) Query(sql string, args ...any) *QueryBuilder {
 	copy(qb.query.Args, args)
 
 	return qb
+}
+
+// resolveCtx makes the context-tier decision for every execution shape. An
+// explicit per-call context always wins; otherwise UseContexts decides whether
+// the shape takes the context path at all, falling back to the manager-level
+// context or, when none was supplied, to context.Background(). A nil return
+// selects the bare path.
+//
+// Opting in via UseContexts opts a shape into cancellation, not into a deadline.
+// What deadline the context path imposes is the shape's own business: JobTimeout
+// for a query, TransactionTimeout for a transaction, and none at all for a
+// heavyweight one-shot such as VACUUM or a backup, which must not be cut off
+// part-way by a timeout the caller never chose. That is why enabling the option
+// changes no observable behaviour for those operations even though it moves them
+// onto the context path.
+//
+// Every shape resolves its context here. Five near-identical copies of this
+// decision had already drifted apart once, leaving ReadTransaction running
+// unbounded while every other shape honoured the option.
+func (m *Manager) resolveCtx(callCtx context.Context) context.Context {
+	if callCtx != nil {
+		return callCtx
+	}
+	if !m.options.UseContexts {
+		return nil
+	}
+	if m.ctx != nil {
+		return m.ctx
+	}
+	return context.Background()
 }
 
 // routeFailures consumes failed async jobs from the actor and routes them to
@@ -335,7 +364,6 @@ func (m *Manager) fallbackInlined(combined Query, runErr error, category ErrorCa
 	// is not silently lost.
 	for _, orig := range combined.inlined {
 		o := orig
-		o.async = true
 		o.retries = 0
 		o.inlined = nil
 		if _, err := m.actor.trySubmit(bareQuery{Query: o}, DispatchAsync); err != nil {
@@ -815,7 +843,7 @@ func (m *Manager) RetryJob(jobID JobID) error {
 		for i, s := range jobError.Statements {
 			// Clone the args: the caller may still hold this JobError and must
 			// not share backing storage with the queued resubmission.
-			queries[i] = Query{SQL: s.SQL, Args: copyArgs(s.Args), async: true}
+			queries[i] = Query{SQL: s.SQL, Args: copyArgs(s.Args)}
 		}
 		tx := &Transaction{
 			queries: queries,
@@ -830,7 +858,6 @@ func (m *Manager) RetryJob(jobID JobID) error {
 		}
 	} else {
 		q := jobError.CreateRetryQuery()
-		q.async = true
 		if jobError.ctxTier {
 			timeout := jobError.ctxTimeout
 			if timeout <= 0 {
@@ -934,26 +961,48 @@ func (m *Manager) Attach(alias, path string, p ...*profile.Profile) error {
 // job pins a single writer connection for the duration so the worker cannot
 // interleave between the ATTACH and its per-schema PRAGMAs.
 func (m *Manager) attachOnWriter(att attachment) error {
+	// Attach takes the context path when the manager opted into contexts, so a
+	// wedged ATTACH can be interrupted. The *sql.Conn API requires a context
+	// either way, so the bare path normalises to Background rather than
+	// branching on nil: its Done channel is nil, which makes it exactly as
+	// uncancellable as passing no context at all.
+	//
+	// The context governs execution only, never the wait below. Attach is the
+	// one shape whose outcome the manager records: abandoning the wait while the
+	// job runs on would let the ATTACH commit on the pooled writer connection
+	// while m.attachments never learns of it, which is precisely the phantom
+	// attachment the rollback further down exists to prevent. Waiting on the
+	// job's own resolution instead means a cancellation surfaces as a failed
+	// driver call and the caller always learns the true outcome.
+	ctx := m.resolveCtx(nil)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
 	j := &opJob{
 		jobID:  nextJobID(),
 		events: m.events,
 		exec: func(e execEnv) error {
-			conn, err := e.db.Conn(context.Background())
+			conn, err := e.db.Conn(ctx)
 			if err != nil {
 				return fmt.Errorf("failed to acquire writer connection for attach: %w", err)
 			}
 			defer conn.Close()
 
-			if _, err := conn.ExecContext(context.Background(), att.attachSQL, att.path); err != nil {
+			if _, err := conn.ExecContext(ctx, att.attachSQL, att.path); err != nil {
 				return fmt.Errorf("failed to attach %q on writer: %w", att.alias, err)
 			}
 
 			for _, stmt := range att.schemaStatements {
-				if _, err := conn.ExecContext(context.Background(), stmt); err != nil {
-					// Roll back the ATTACH to avoid a phantom attachment. A
-					// failed DETACH leaves the schema attached on the single
-					// writer connection while m.attachments never records it,
-					// so this log line is the only trace.
+				if _, err := conn.ExecContext(ctx, stmt); err != nil {
+					// Roll back the ATTACH to avoid a phantom attachment. The
+					// rollback keeps its own background context: a cancellation
+					// is one of the ways the PRAGMA above fails, and a DETACH
+					// issued on the dead context would fail too, leaving exactly
+					// the phantom attachment this is here to prevent. A failed
+					// DETACH leaves the schema attached on the single writer
+					// connection while m.attachments never records it, so this
+					// log line is the only trace.
 					if _, derr := conn.ExecContext(context.Background(), fmt.Sprintf("DETACH DATABASE %s", att.alias)); derr != nil {
 						slog.Warn("qwr: failed to detach after pragma failure; the writer connection may keep a phantom attachment",
 							"alias", att.alias, "error", derr)
@@ -1116,16 +1165,21 @@ func (m *Manager) SetSecureDelete(enabled bool) error {
 	}
 	sql := fmt.Sprintf("PRAGMA secure_delete = %s", val)
 
+	ctx := m.resolveCtx(nil)
 	j := &opJob{
 		jobID:  nextJobID(),
 		events: m.events,
 		exec: func(e execEnv) error {
+			if ctx != nil {
+				_, err := e.db.ExecContext(ctx, sql)
+				return err
+			}
 			_, err := e.db.Exec(sql)
 			return err
 		},
 	}
 
-	res, err := m.actor.submitWait(nil, j, DispatchSync)
+	res, err := m.actor.submitWait(ctx, j, DispatchSync)
 	if err != nil {
 		return err
 	}

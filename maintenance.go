@@ -174,13 +174,12 @@ func (op *maintenanceOp) precheck() error {
 	return nil
 }
 
-// effectiveCtx resolves the operation context: the per-call ctx if set,
-// otherwise the manager-level default, otherwise nil.
+// effectiveCtx resolves the operation context. A non-nil result makes the
+// operation cancellable but imposes no deadline of its own: a VACUUM or
+// checkpoint is a one-shot whose duration depends on the database, so bounding
+// it by a query timeout the caller never chose would abort useful work.
 func (op *maintenanceOp) effectiveCtx() context.Context {
-	if op.ctx != nil {
-		return op.ctx
-	}
-	return op.manager.ctx
+	return op.manager.resolveCtx(op.ctx)
 }
 
 // job builds the actor job. A non-nil ctx runs the statement with ExecContext

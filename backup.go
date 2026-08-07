@@ -186,13 +186,12 @@ func (b *backupOp) run(ctx context.Context, apiDB, vacuumDB *sql.DB) error {
 	}
 }
 
-// effectiveCtx resolves the backup context: the per-call ctx if set, otherwise
-// the manager-level default, otherwise nil.
+// effectiveCtx resolves the backup context. A non-nil result makes the backup
+// cancellable but imposes no deadline of its own, for the same reason a
+// maintenance operation does not: how long a backup takes is a property of the
+// database, not of the caller's request.
 func (b *backupOp) effectiveCtx() context.Context {
-	if b.ctx != nil {
-		return b.ctx
-	}
-	return b.manager.ctx
+	return b.manager.resolveCtx(b.ctx)
 }
 
 // validateDest checks if the backup destination is valid.

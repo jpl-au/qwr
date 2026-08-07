@@ -75,13 +75,12 @@ func TestRetriableInlinedFailureNotFannedOutByDefault(t *testing.T) {
 	getEvents := collectEvents(mgr)
 	setupTable(t, mgr)
 
-	row1 := Query{id: nextJobID(), SQL: "INSERT INTO users (id, name) VALUES (?, ?)", Args: []any{5, "a"}, async: true}
-	row2 := Query{id: nextJobID(), SQL: "INSERT INTO users (id, name) VALUES (?, ?)", Args: []any{6, "b"}, async: true}
+	row1 := Query{id: nextJobID(), SQL: "INSERT INTO users (id, name) VALUES (?, ?)", Args: []any{5, "a"}}
+	row2 := Query{id: nextJobID(), SQL: "INSERT INTO users (id, name) VALUES (?, ?)", Args: []any{6, "b"}}
 	combined := Query{
 		id:      nextJobID(),
 		SQL:     "INSERT INTO users (id, name) VALUES (?, ?), (?, ?)",
 		Args:    []any{5, "a", 6, "b"},
-		async:   true,
 		inlined: []Query{row1, row2},
 	}
 	injectCompletion(mgr, bareQuery{Query: combined},

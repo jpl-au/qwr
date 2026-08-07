@@ -74,6 +74,25 @@
 // backoff fires, and a dead context would burn the retry budget without one
 // real re-execution.
 //
+// UseContexts is a blanket opt-in and every execution shape honours it:
+// queries, both transaction shapes, read transactions, maintenance operations
+// and backups all take the context path once it is set, and all stay bare
+// while it is clear. A per-call WithContext overrides it in either direction,
+// because passing a context to one call is a stronger signal than the
+// manager-wide default.
+//
+// What opting in grants is cancellation, not a deadline. Which deadline the
+// context path imposes is the shape's own business: JobTimeout for a query,
+// TransactionTimeout for either transaction shape, and none at all for a
+// heavyweight one-shot such as VACUUM, a checkpoint or a backup, whose runtime
+// is a property of the database rather than of the caller's request and which
+// must not be cut off part-way by a bound the caller never chose. Enabling the
+// option therefore changes nothing observable for those operations: they move
+// onto the context path but receive a context that never cancels unless one is
+// supplied. This is deliberate, and Manager.resolveCtx is the single place the
+// tier is decided, so a new shape cannot quietly answer the question
+// differently.
+//
 // Two boundaries follow from the split. Batch always executes on the bare
 // path, never on a per-query context: batching decouples submission from
 // execution, so by the time a flush runs the submitting contexts may be

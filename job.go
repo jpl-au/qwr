@@ -64,9 +64,12 @@ type queryJob interface {
 }
 
 // bareQuery is the zero-ctx query variant, one half of the two-path design
-// (see the package documentation's Two Execution Paths section). Its run has
-// no context anywhere on its path: it uses db.Exec / stmt.Exec directly and
-// honours no per-job timeout. This is deliberate, not an omission. A bare job
+// (see the package documentation's Two Execution Paths section). Its run uses
+// db.Exec / stmt.Exec and honours no per-job timeout. The distinction from the
+// ctx variant is the timeout and the cancellation lever, not the driver method:
+// database/sql defines Exec as ExecContext with a background context, so what
+// the bare path really means is a context that can never be cancelled and no
+// deadline layered over it. This is deliberate, not an omission. A bare job
 // is uncancellable by contract: once accepted onto the queue it always runs
 // to completion, because interrupting a write the caller never opted into
 // cancelling has an ambiguous outcome. Cancellation and timeouts live

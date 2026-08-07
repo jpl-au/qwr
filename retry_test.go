@@ -187,7 +187,7 @@ func TestManualRetryNeverDoublesWithScheduler(t *testing.T) {
 	// A retriable failure carrying a real statement, so both retry paths
 	// would insert a row if allowed to run.
 	const jobID = "7"
-	q := Query{id: jobID, SQL: "INSERT INTO users (name) VALUES (?)", Args: []any{"once"}, async: true}
+	q := Query{id: jobID, SQL: "INSERT INTO users (name) VALUES (?)", Args: []any{"once"}}
 	mgr.actor.acquire()
 	mgr.actor.done <- completion{
 		job:      bareQuery{Query: q},
@@ -254,7 +254,7 @@ func TestAutoRetrySucceeds(t *testing.T) {
 	// Inject a retriable (SQLITE_BUSY) failure carrying a real INSERT. The
 	// scheduler resubmits it; the resubmission runs the INSERT and succeeds.
 	id := nextJobID()
-	q := Query{id: id, SQL: "INSERT INTO users (name) VALUES (?)", Args: []any{"retry-me"}, async: true}
+	q := Query{id: id, SQL: "INSERT INTO users (name) VALUES (?)", Args: []any{"retry-me"}}
 	mgr.actor.acquire()
 	mgr.actor.done <- completion{
 		job:      bareQuery{Query: q},
@@ -296,7 +296,7 @@ func TestRetryExhaustionToDLQ(t *testing.T) {
 
 	// A retriable failure already at MaxRetries (retries=3).
 	id := nextJobID()
-	q := Query{id: id, SQL: "INSERT INTO t VALUES (1)", async: true, retries: 3}
+	q := Query{id: id, SQL: "INSERT INTO t VALUES (1)", retries: 3}
 	mgr.actor.acquire()
 	mgr.actor.done <- completion{
 		job:      bareQuery{Query: q},
@@ -368,7 +368,7 @@ func TestExhaustedFailureBypassesRetryBacklog(t *testing.T) {
 	defer mgr.Close()
 	getEvents := collectEvents(mgr)
 
-	q := Query{id: "exhausted-1", SQL: "INSERT INTO users (id) VALUES (1)", retries: 2, async: true}
+	q := Query{id: "exhausted-1", SQL: "INSERT INTO users (id) VALUES (1)", retries: 2}
 	mgr.routeClassified(queryJobError(q, codedError{code: 5, msg: "database is locked"}, 0), bareQuery{Query: q})
 
 	if _, found := mgr.ErrorByID("exhausted-1"); !found {
@@ -401,7 +401,7 @@ func TestRetryJobDoesNotAliasInspectedArgs(t *testing.T) {
 	t.Cleanup(func() { mgr.Close() })
 	setupTable(t, mgr)
 
-	q := Query{id: "alias-1", SQL: "INSERT INTO users (id, name) VALUES (?, ?)", Args: []any{1, "alice"}, async: true}
+	q := Query{id: "alias-1", SQL: "INSERT INTO users (id, name) VALUES (?, ?)", Args: []any{1, "alice"}}
 	injectCompletion(mgr, bareQuery{Query: q},
 		jobResult{id: q.id, err: codedError{code: 5, msg: "database is locked"}}, DispatchAsync)
 	if !eventually(func() bool { _, found := mgr.RetryByID("alias-1"); return found }) {
@@ -460,13 +460,12 @@ func TestManualRetryOfInlinedGroupKeepsPerRowFallback(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 
-	row1 := Query{id: nextJobID(), SQL: "INSERT INTO users (id, name) VALUES (?, ?)", Args: []any{1, "a"}, async: true}
-	row2 := Query{id: nextJobID(), SQL: "INSERT INTO users (id, name) VALUES (?, ?)", Args: []any{2, "b"}, async: true}
+	row1 := Query{id: nextJobID(), SQL: "INSERT INTO users (id, name) VALUES (?, ?)", Args: []any{1, "a"}}
+	row2 := Query{id: nextJobID(), SQL: "INSERT INTO users (id, name) VALUES (?, ?)", Args: []any{2, "b"}}
 	combined := Query{
 		id:      nextJobID(),
 		SQL:     "INSERT INTO users (id, name) VALUES (?, ?), (?, ?)",
 		Args:    []any{1, "a", 2, "b"},
-		async:   true,
 		inlined: []Query{row1, row2},
 	}
 
@@ -508,7 +507,7 @@ func TestCtxTierRetryProducesRealAttempt(t *testing.T) {
 	setupTable(t, mgr)
 
 	ctx, cancel := context.WithCancel(context.Background())
-	q := Query{id: "ctx-1", SQL: "INSERT INTO users (id, name) VALUES (?, ?)", Args: []any{9, "z"}, async: true}
+	q := Query{id: "ctx-1", SQL: "INSERT INTO users (id, name) VALUES (?, ?)", Args: []any{9, "z"}}
 	injectCompletion(mgr, ctxQuery{Query: q, ctx: ctx, timeout: 30 * time.Second},
 		jobResult{id: q.id, err: codedError{code: 5, msg: "database is locked"}}, DispatchAsync)
 	cancel() // the request that submitted the job has finished
@@ -546,7 +545,7 @@ func TestCtxRetryKeepsJobTimeout(t *testing.T) {
 	defer mgr.Close()
 
 	slow := "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c LIMIT 1000000) SELECT count(*) FROM c"
-	q := Query{id: "tier-1", SQL: slow, async: true}
+	q := Query{id: "tier-1", SQL: slow}
 	injectCompletion(mgr, ctxQuery{Query: q, ctx: context.Background(), timeout: time.Millisecond},
 		jobResult{id: q.id, err: codedError{code: 5, msg: "database is locked"}}, DispatchAsync)
 
@@ -570,7 +569,7 @@ func TestManualRetryKeepsCtxTier(t *testing.T) {
 	defer mgr.Close()
 
 	slow := "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c LIMIT 1000000) SELECT count(*) FROM c"
-	q := Query{id: "manual-ctx-1", SQL: slow, async: true}
+	q := Query{id: "manual-ctx-1", SQL: slow}
 	injectCompletion(mgr, ctxQuery{Query: q, ctx: context.Background(), timeout: time.Millisecond},
 		jobResult{id: q.id, err: codedError{code: 5, msg: "database is locked"}}, DispatchAsync)
 
@@ -603,7 +602,7 @@ func TestManualRetryKeepsTxCtxTier(t *testing.T) {
 	defer mgr.Close()
 
 	slow := "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c LIMIT 1000000) SELECT count(*) FROM c"
-	tx := &Transaction{queries: []Query{{SQL: slow, async: true}}, id: "manual-tx-1", manager: mgr}
+	tx := &Transaction{queries: []Query{{SQL: slow}}, id: "manual-tx-1", manager: mgr}
 	injectCompletion(mgr, ctxTx{tx: tx, ctx: context.Background()},
 		jobResult{id: "manual-tx-1", err: codedError{code: 5, msg: "database is locked"}}, DispatchAsync)
 

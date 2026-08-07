@@ -54,19 +54,8 @@ func (rt *ReadTransaction) Run() error {
 		return ErrNoReaderConfigured
 	}
 
-	ctx := rt.ctx
-	if ctx == nil {
-		ctx = rt.manager.ctx
-	}
-	if ctx == nil && rt.manager.options.UseContexts {
-		// Contexts are enabled but none was supplied anywhere: still take the
-		// ctx-aware path so TransactionTimeout applies as documented, matching
-		// every other execution shape's effectiveCtx.
-		ctx = context.Background()
-	}
-
 	start := time.Now()
-	err := rt.run(ctx, reader)
+	err := rt.run(rt.effectiveCtx(), reader)
 	execTime := time.Since(start)
 
 	if err != nil {
@@ -84,6 +73,12 @@ func (rt *ReadTransaction) Run() error {
 	}
 
 	return err
+}
+
+// effectiveCtx resolves the context for this read transaction. A non-nil result
+// applies TransactionTimeout, matching the writer-side transaction shapes.
+func (rt *ReadTransaction) effectiveCtx() context.Context {
+	return rt.manager.resolveCtx(rt.ctx)
 }
 
 // run begins the read-only transaction, invokes the callback (recovering any

@@ -80,21 +80,10 @@ func (tf *TransactionFunc) Exec() (*TransactionFuncResult, error) {
 	return r, r.err
 }
 
-// effectiveCtx resolves the context for this transaction: the per-call ctx if
-// set, otherwise the manager-level default, otherwise nil (the bare path).
+// effectiveCtx resolves the context for this transaction. A non-nil result
+// applies TransactionTimeout.
 func (tf *TransactionFunc) effectiveCtx() context.Context {
-	if tf.ctx != nil {
-		return tf.ctx
-	}
-	if tf.manager.ctx != nil {
-		return tf.manager.ctx
-	}
-	if tf.manager.options.UseContexts {
-		// Contexts are enabled but none was supplied anywhere: still take
-		// the ctx-aware path so TransactionTimeout applies as documented.
-		return context.Background()
-	}
-	return nil
+	return tf.manager.resolveCtx(tf.ctx)
 }
 
 // Write executes the transaction directly on the writer connection,
