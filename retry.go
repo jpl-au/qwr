@@ -39,7 +39,7 @@ func (h *retryHeap) Pop() any {
 
 // scheduler owns the retry min-heap and resubmits entries to the actor when
 // they come due. One goroutine, one heap: it is the sole owner of pending
-// retries, replacing the old per-failure time.AfterFunc timers (refactor §2.12).
+// retries, replacing the old per-failure time.AfterFunc timers.
 type scheduler struct {
 	actor      *actor
 	events     *EventBus
@@ -74,8 +74,8 @@ func (s *scheduler) start() {
 	go s.run()
 }
 
-// stop ends the scheduler and routes any pending heap entries to the DLQ (per
-// §2.3's "route remainder to DLQ" shutdown policy).
+// stop ends the scheduler and routes any pending heap entries to the DLQ,
+// matching how shutdown routes the rest of the remaining work.
 func (s *scheduler) stop() {
 	close(s.quit)
 	s.wg.Wait()
@@ -138,7 +138,7 @@ func (s *scheduler) run() {
 // armed for. Running it here as well would execute the write twice. A submit
 // failure restores the backlog entry and re-arms (without burning a retry
 // attempt) until MaxSubmitStallDuration is exceeded, at which point it routes
-// to the DLQ with ErrSubmitStalled (refactor §2.12).
+// to the DLQ with ErrSubmitStalled.
 func (s *scheduler) resubmit(e *retryEntry) {
 	if s.retryQueue != nil && !s.retryQueue.claim(e.jobErr.JobID, e.jobErr.Attempt) {
 		return

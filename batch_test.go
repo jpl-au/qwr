@@ -9,9 +9,9 @@ import (
 	"time"
 )
 
-// TestBatchBestEffort verifies the auto-batcher is best-effort, not atomic
-// (refactor §2.7): a failing statement isolates to itself, the other members
-// still commit, and the failure lands in the dead-letter queue.
+// TestBatchBestEffort verifies the auto-batcher is best-effort, not atomic: a
+// failing statement isolates to itself, the other members still commit, and the
+// failure lands in the dead-letter queue.
 func TestBatchBestEffort(t *testing.T) {
 	opts := DefaultOptions
 	opts.BatchSize = 2 // flush as soon as both statements are queued
@@ -60,7 +60,7 @@ func TestBatchBestEffort(t *testing.T) {
 
 // TestDiscardBatch verifies DiscardBatch drops the pending buffer: the queries
 // never execute, each surfaces as ErrDiscarded in the dead-letter queue, and
-// EventBatchDiscarded carries the count (refactor §2.7).
+// EventBatchDiscarded carries the count.
 func TestDiscardBatch(t *testing.T) {
 	opts := DefaultOptions
 	opts.BatchSize = 100 // large, so the adds below never auto-flush
@@ -122,7 +122,7 @@ func TestDiscardBatch(t *testing.T) {
 
 // TestBatchFlushSaturationRoutesToDLQ verifies that when a flush cannot place
 // its batch on a saturated queue, the queries route to the dead-letter queue
-// rather than being silently dropped (refactor §2.4).
+// rather than being silently dropped.
 func TestBatchFlushSaturationRoutesToDLQ(t *testing.T) {
 	events := NewEventBus()
 	defer events.Close()

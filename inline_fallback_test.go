@@ -2,8 +2,7 @@ package qwr
 
 import "testing"
 
-// TestInlineDefaultsOn verifies inlining is on by default after normalisation
-// (refactor §2.10).
+// TestInlineDefaultsOn verifies inlining is on by default after normalisation.
 func TestInlineDefaultsOn(t *testing.T) {
 	mgr := newTestMgr(t, Options{})
 	defer mgr.Close()
@@ -15,7 +14,7 @@ func TestInlineDefaultsOn(t *testing.T) {
 // TestInlineFallbackOnTerminalFailure verifies that when an auto-inlined INSERT
 // group fails terminally, the router resubmits the originals individually: the
 // good rows commit, only the conflicting row lands in the dead-letter queue, and
-// EventBatchInlineFallback is emitted (refactor §2.7 / §2.10).
+// EventBatchInlineFallback is emitted.
 func TestInlineFallbackOnTerminalFailure(t *testing.T) {
 	mgr := newTestMgr(t, Options{Inline: InlineOn, BatchSize: 3})
 	getEvents := collectEvents(mgr)

@@ -7,7 +7,7 @@ import (
 )
 
 // TestEventJobQueuedFields verifies the per-submission canonical fields are
-// populated on EventJobQueued (refactor §2.5): the dispatch mode, and the
+// populated on EventJobQueued: the dispatch mode, and the
 // queue-depth / in-flight snapshot taken just after the job entered the queue.
 func TestEventJobQueuedFields(t *testing.T) {
 	mgr := newTestMgr(t, Options{})
@@ -72,7 +72,7 @@ func TestEventJobQueuedFields(t *testing.T) {
 
 // TestEventJobFailedRetryStrategy verifies EventJobFailed carries the classified
 // retry strategy and category, matching what the classifier returns for the
-// failure (refactor §2.5).
+// failure.
 func TestEventJobFailedRetryStrategy(t *testing.T) {
 	mgr := newTestMgr(t, Options{})
 	defer mgr.Close()

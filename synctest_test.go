@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// This file holds the deterministic concurrency matrix (refactor §4). Each test
+// This file holds the deterministic concurrency matrix. Each test
 // runs inside a testing/synctest bubble so the actor, failure router, retry
 // scheduler, and batcher goroutines are stepped on a fake clock with no flaky
 // sleeps: synctest.Wait advances time only once every goroutine is durably
@@ -31,7 +31,7 @@ func countType(events []Event, t EventType) int {
 // TestSyncSubmitDuringClose races queued submissions against Close. With the
 // actor held mid-job, Close blocks draining; once released the queue drains
 // cleanly, so every queued job runs and none is orphaned to the dead-letter
-// queue (refactor §2.3).
+// queue.
 func TestSyncSubmitDuringClose(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		mgr := newTestMgr(t, Options{})
@@ -75,7 +75,7 @@ func TestSyncSubmitDuringClose(t *testing.T) {
 // TestSyncActorCtxCancelDecoupled confirms the actor's lifecycle is tied to quit
 // alone: cancelling the manager-level context does not stop the actor, and work
 // submitted afterwards still runs. This is the structural guard against the
-// motivating shutdown bug (refactor §2.3).
+// motivating shutdown bug.
 func TestSyncActorCtxCancelDecoupled(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -110,7 +110,7 @@ func TestSyncActorCtxCancelDecoupled(t *testing.T) {
 // TestSyncCtxJobCancelledDuringDequeue cancels a ctx-tier job's context while it
 // is queued behind a blocked actor. When the actor reaches it, the job still
 // runs but returns immediately with context.Canceled, and the handle resolves
-// with that error (refactor §2.2).
+// with that error.
 func TestSyncCtxJobCancelledDuringDequeue(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		mgr := newTestMgr(t, Options{})
@@ -136,7 +136,7 @@ func TestSyncCtxJobCancelledDuringDequeue(t *testing.T) {
 
 // TestSyncRetrySchedulerClose schedules a retriable failure an hour out, then
 // closes before its timer fires. The pending heap entry must route to the
-// dead-letter queue rather than be lost (refactor §2.3 / §2.12).
+// dead-letter queue rather than be lost.
 func TestSyncRetrySchedulerClose(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		mgr, err := New(memDSN(t), Options{}).
@@ -170,7 +170,7 @@ func TestSyncRetrySchedulerClose(t *testing.T) {
 
 // TestSyncBatcherFlushClose verifies Close flushes a pending auto-batcher buffer
 // one final time, so batched writes are not lost when neither the size nor the
-// timeout trigger has fired (refactor §2.3).
+// timeout trigger has fired.
 func TestSyncBatcherFlushClose(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		opts := DefaultOptions
@@ -209,7 +209,7 @@ func TestSyncBatcherFlushClose(t *testing.T) {
 
 // TestSyncDiscardBatchMidArm drops the pending buffer while the flush timer is
 // armed (but not yet fired). The queries never execute, and each surfaces as
-// ErrDiscarded in the dead-letter queue (refactor §2.7).
+// ErrDiscarded in the dead-letter queue.
 func TestSyncDiscardBatchMidArm(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		opts := DefaultOptions

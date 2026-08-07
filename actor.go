@@ -13,13 +13,13 @@ import (
 
 // actor owns the writer connection and processes queued jobs one at a time, in
 // order. It is the default ordered path; Write() bypasses it by going straight
-// to the 1-conn writer pool (see refactor §2.1). The actor consumes the small
+// to the 1-conn writer pool. The actor consumes the small
 // job interface and knows nothing about contexts: a ctx-aware job carries its
 // own ctx and execution deadline.
 //
 // Shutdown is driven solely by the quit channel (closed once via shutdownOnce).
 // The actor selects on queue + quit only; a manager-level context never governs
-// its lifecycle, so a cancelled context can no longer strand it (refactor §2.3).
+// its lifecycle, so a cancelled context can no longer strand it.
 // The queue is never closed, so a submit racing shutdown cannot panic on a
 // closed channel: submitters select on quit and back out instead, and the
 // stopMu/stopped gate guarantees any send that does win its select lands
@@ -53,14 +53,14 @@ type actor struct {
 	// enqueued and decremented when processJob finishes; a failed async job
 	// re-acquires before it is handed to the router and is released once the router
 	// has routed it, so a waiter never sees idle while a synchronous inline-INSERT
-	// fallback (refactor §2.10) is still resubmitting its rows. idleCh is closed
+	// fallback is still resubmitting its rows. idleCh is closed
 	// and replaced on every inFlight -> 0 transition, broadcasting to all waiters
 	// in WaitForIdle; idleMu guards the swap.
 	inFlight atomic.Int64
 	idleMu   sync.Mutex
 	idleCh   chan struct{}
 
-	// done carries failed jobs to the failure router (refactor §2.12). The
+	// done carries failed jobs to the failure router. The
 	// actor sends; the router drains it and exits when it is closed at
 	// shutdown. Buffered so a brief routing lag does not stall the actor; a
 	// full buffer blocks the actor's send, which is intentional backpressure.
@@ -71,7 +71,7 @@ type actor struct {
 	// warnAt / criticalAt are the queue depths (absolute, derived from the
 	// configured percentages) at which the backpressure state-edge events fire;
 	// zero means that threshold is disabled. zone records the depth band the
-	// queue is currently in so each crossing emits exactly once (refactor §2.4);
+	// queue is currently in so each crossing emits exactly once;
 	// depthMu guards the compare-and-update.
 	warnAt     int
 	criticalAt int
@@ -157,7 +157,7 @@ const shutdownDrainTick = time.Second
 // by drainCtx (nil waits indefinitely); when drainCtx expires, or when abort is
 // true, the worker is told to abandon the rest of the queue (a job already
 // executing always runs to completion), and the leftover items are returned for
-// the caller to route to the dead-letter queue (refactor §2.3). Safe to call
+// the caller to route to the dead-letter queue. Safe to call
 // more than once; only the first call drives the shutdown.
 func (a *actor) drainAndStop(drainCtx context.Context, abort bool) []workItem {
 	a.shutdownOnce.Do(func() { close(a.quit) })
@@ -256,7 +256,7 @@ func (a *actor) zoneFor(depth int) queueZone {
 }
 
 // checkDepth samples the queue depth and emits a backpressure state-edge event
-// when the depth band changes (refactor §2.4). It is called after each dequeue
+// when the depth band changes. It is called after each dequeue
 // (depth fell); the enqueue paths use depthCrossing directly so the emit runs
 // after stopMu is released.
 func (a *actor) checkDepth() {
@@ -323,7 +323,7 @@ func (a *actor) running() bool {
 
 // enqueue places item on the queue, bounded by the submit-step wait: the
 // earliest of the caller's ctx deadline (when ctx is non-nil) and
-// QueueSubmitTimeout (refactor §2.16). A non-blocking send avoids allocating a
+// QueueSubmitTimeout. A non-blocking send avoids allocating a
 // timer in the common case where the queue has space. enqueue owns the
 // acquire/release balance for a failed submit.
 func (a *actor) enqueue(ctx context.Context, item workItem) error {
@@ -376,7 +376,7 @@ func (a *actor) enqueueGated(ctx context.Context, item workItem) (emit func(), e
 		return nil, ctx.Err()
 	case <-timer.C:
 		// The queue stayed at capacity for the whole submit window: surface the
-		// saturation as a state event before rejecting (refactor §2.4).
+		// saturation as a state event before rejecting.
 		a.release()
 		depth := len(a.queue)
 		return func() { a.emitDepth(EventQueueFull, depth) }, ErrQueueTimeout
@@ -386,9 +386,9 @@ func (a *actor) enqueueGated(ctx context.Context, item workItem) (emit func(), e
 	}
 }
 
-// emitQueued emits EventJobQueued with the per-submission canonical fields
-// (refactor §2.5): the dispatch mode, plus the queue depth and in-flight count
-// observed just after the job entered the queue. Operations emit their own
+// emitQueued emits EventJobQueued with the per-submission canonical fields: the
+// dispatch mode, plus the queue depth and in-flight count observed just after
+// the job entered the queue. Operations emit their own
 // event family, so callers skip this for them.
 func (a *actor) emitQueued(j job, dispatch DispatchMode) {
 	a.events.Emit(Event{
@@ -497,7 +497,7 @@ func (a *actor) submitWait(ctx context.Context, j job, dispatch DispatchMode) (j
 // sink is returned already resolved with that error so the caller's handle
 // surfaces it from Wait, and the error is also returned so the caller can
 // dead-letter the job: the handle is optional, and a dropped handle must not
-// be the only record of a write that never reached the queue (refactor §2.2).
+// be the only record of a write that never reached the queue.
 func (a *actor) submitHandle(ctx context.Context, j job, dispatch DispatchMode) (*pendingResult, error) {
 	sink := newPendingResult()
 	item := workItem{job: j, dispatch: dispatch, queuedAt: time.Now(), sink: sink}
@@ -513,7 +513,7 @@ func (a *actor) submitHandle(ctx context.Context, j job, dispatch DispatchMode) 
 
 // run pulls jobs off the queue until shutdown. Quit is the sole stop signal: a
 // manager-level context never reaches here, so cancelling it cannot strand the
-// actor (refactor §2.3). On quit the actor drains any jobs already buffered,
+// actor. On quit the actor drains any jobs already buffered,
 // then returns, so work submitted just before shutdown still runs.
 func (a *actor) run() {
 	for {
@@ -634,7 +634,7 @@ func (a *actor) processJob(item workItem) {
 	// routing. Successes, and failures the caller already owns (sync/direct),
 	// do not need routing. Re-acquire before the handoff so the in-flight count
 	// stays above zero across routing: a terminal inline-INSERT group resubmits
-	// its rows synchronously inside route (refactor §2.10), and those resubmits
+	// its rows synchronously inside route, and those resubmits
 	// re-acquire before the router releases, so WaitForIdle never reports idle in
 	// the gap. The router releases once it has routed the completion.
 	if result.err != nil && item.dispatch == DispatchAsync {

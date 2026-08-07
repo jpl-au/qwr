@@ -35,7 +35,7 @@ func enqueueN(t *testing.T, a *actor, n int) {
 // TestQueueDepthBackpressureEvents verifies the state-edge crossings: a warn
 // event when the depth first reaches the warn threshold, a critical event at the
 // critical threshold, and a drained event when the depth falls back below the
-// warn line (refactor §2.4). The actor's loop is not started, so the queue fills
+// warn line. The actor's loop is not started, so the queue fills
 // deterministically and stays filled until the test drains it by hand.
 func TestQueueDepthBackpressureEvents(t *testing.T) {
 	events := NewEventBus()
@@ -89,7 +89,7 @@ func TestQueueDepthBackpressureEvents(t *testing.T) {
 }
 
 // TestQueueFullEvent verifies that a submission rejected because the queue is at
-// capacity emits EventQueueFull and returns ErrQueueTimeout (refactor §2.4).
+// capacity emits EventQueueFull and returns ErrQueueTimeout.
 func TestQueueFullEvent(t *testing.T) {
 	events := NewEventBus()
 	defer events.Close()
@@ -111,7 +111,7 @@ func TestQueueFullEvent(t *testing.T) {
 }
 
 // TestBackpressureDisabled verifies that a negative threshold percentage
-// disables the corresponding event (refactor §2.4).
+// disables the corresponding event.
 func TestBackpressureDisabled(t *testing.T) {
 	events := NewEventBus()
 	defer events.Close()

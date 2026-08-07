@@ -499,8 +499,7 @@ func (mb *qwrBuilder) initFailureQueues() {
 
 // Subscribe registers an event handler that will receive events from the moment
 // the manager is opened, so it captures EventManagerOpened. It mirrors the
-// runtime Manager.Subscribe; the builder form is the pre-registration variant
-// (refactor §2.9).
+// runtime Manager.Subscribe; the builder form is the pre-registration variant.
 func (mb *qwrBuilder) Subscribe(handler EventHandler) *qwrBuilder {
 	mb.pendingObservers = append(mb.pendingObservers, handler)
 	return mb
@@ -783,7 +782,7 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 		mb.initFailureQueues()
 
 		// Start the actor. Quit is its sole shutdown signal; a manager-level
-		// context never governs its lifecycle (refactor §2.3).
+		// context never governs its lifecycle.
 		mb.m.actor.Start()
 
 		// A cancelled manager-level context does not stop accepted work (see
@@ -808,7 +807,7 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 
 		// The retry scheduler only exists when auto-retry is enabled; the
 		// router always runs to drain the actor's failure channel and route
-		// captures to the backlog / dead-letter queue (refactor §2.12).
+		// captures to the backlog / dead-letter queue.
 		if mb.m.retryConfig.AutoRetry {
 			mb.m.scheduler = newScheduler(
 				mb.m.actor,
@@ -834,7 +833,7 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 		)
 
 		// A flush that cannot reach a saturated queue routes its queries to the
-		// dead-letter queue rather than dropping them (refactor §2.4).
+		// dead-letter queue rather than dropping them.
 		mb.m.batcher.dropToDLQ = mb.m.deadLetterQueries
 	}
 

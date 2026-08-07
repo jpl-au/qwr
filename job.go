@@ -10,7 +10,7 @@ import (
 
 // job is the actor's unit of work. It knows nothing about contexts: the
 // ctx-aware concrete variants carry their own ctx and execution timeout, while
-// the bare variants have no context on their path at all (see refactor §2.1).
+// the bare variants have no context on their path at all.
 // The actor dequeues a job, runs it, and routes the jobResult.
 type job interface {
 	id() JobID
@@ -24,7 +24,7 @@ type job interface {
 
 // execEnv is what a job runs against: the writer pool and its statement cache. The
 // pool's MaxOpenConns(1) is the serialisation point, so the actor never pins a
-// connection (refactor §2.1); jobs that need a dedicated *sql.Conn acquire one
+// connection; jobs that need a dedicated *sql.Conn acquire one
 // inside their own run.
 type execEnv struct {
 	db         *sql.DB
@@ -166,7 +166,7 @@ func (j ctxQuery) run(e execEnv) jobResult {
 
 // txJob is implemented by the declarative-transaction variants so the failure
 // router can capture the whole transaction's statements as one grouped DLQ
-// entry (§2.7) and rebuild a retry job that re-runs the transaction with the
+// entry and rebuild a retry job that re-runs the transaction with the
 // attempt count advanced.
 type txJob interface {
 	job
@@ -267,7 +267,7 @@ func (j ctxTxFunc) run(e execEnv) jobResult {
 }
 
 // batchOp is implemented by the batch job so the failure router can route
-// each failed member statement individually (best-effort, §2.7).
+// each failed member statement individually (best-effort).
 type batchOp interface {
 	batchQueries() []Query
 }
@@ -298,7 +298,7 @@ type Statement struct {
 }
 
 // JobError is the record of a failed async job, held in the retry backlog or
-// the dead-letter queue (refactor §2.7). One record shape serves every job
+// the dead-letter queue. One record shape serves every job
 // shape: Statements carries the job's own statements, so a consumer inspects a
 // single-query, batch, or transaction failure the same way.
 type JobError struct {

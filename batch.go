@@ -20,7 +20,7 @@ type batchCollector struct {
 
 	// dropToDLQ routes a flush's queries to the dead-letter queue when the
 	// submit step cannot place them on a saturated queue, so they are never
-	// silently lost (refactor §2.4). Set by the manager at construction.
+	// silently lost. Set by the manager at construction.
 	dropToDLQ func(queries []Query, err error)
 }
 
@@ -159,7 +159,7 @@ func (bc *batchCollector) dispatchBatch(bj batchJob, reason string) error {
 
 // submitBatch sends the batch to the actor queue, bounded by the submit-step
 // timeout (QueueSubmitTimeout). On failure the batch's queries route to the
-// dead-letter queue rather than vanishing (refactor §2.4). Returns
+// dead-letter queue rather than vanishing. Returns
 // ErrWorkerNotRunning or the submit-step error if submission fails.
 func (bc *batchCollector) submitBatch(bj batchJob) error {
 	if !bc.actor.running() {
@@ -233,7 +233,7 @@ func (bc *batchCollector) Discard() []Query {
 // maxBoundParameters is SQLite's default SQLITE_MAX_VARIABLE_NUMBER on modern
 // builds (3.32.0 and later). A combined multi-row INSERT binds one parameter
 // per placeholder, so a group is chunked at flush time to keep each combined
-// statement within this limit (refactor §2.10).
+// statement within this limit.
 const maxBoundParameters = 32766
 
 // inlineInserts attempts to combine multiple INSERT statements with identical

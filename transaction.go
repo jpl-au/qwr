@@ -122,9 +122,9 @@ func (t *Transaction) Exec() (*TransactionResult, error) {
 	return tr, tr.err
 }
 
-// Submit queues the transaction and returns a handle to observe its outcome
-// (refactor §2.2). It is dispatched async; the handle resolves with the
-// transaction's result or error.
+// Submit queues the transaction and returns a handle to observe its outcome. It
+// is dispatched async; the handle resolves with the transaction's result or
+// error.
 func (t *Transaction) Submit() *AsyncResult[*TransactionResult] {
 	if t.manager.writer == nil || t.manager.actor == nil {
 		return newAsyncResult[*TransactionResult](resolvedResult(jobResult{err: ErrWriterDisabled}))

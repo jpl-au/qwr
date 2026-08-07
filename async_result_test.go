@@ -34,7 +34,7 @@ func TestSubmitQuerySuccess(t *testing.T) {
 }
 
 // TestSubmitQueryFailureSurfacesTwice verifies a failed Submit job surfaces in
-// both places §2.2 promises: the handle's Wait, and the dead-letter queue (the
+// both places it is promised: the handle's Wait, and the dead-letter queue (the
 // universal backstop), since Submit does not change failure routing.
 func TestSubmitQueryFailureSurfacesTwice(t *testing.T) {
 	mgr, err := New(testDSN(t)).

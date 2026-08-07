@@ -255,11 +255,11 @@ func (qb *QueryBuilder) Exec() (*QueryResult, error) {
 	return qr, qr.err
 }
 
-// Submit queues the query and returns a handle to observe its outcome
-// (refactor §2.2). The query is dispatched async, so a failure also lands in
-// the error queue and is eligible for retry; the handle is a read-only overlay
-// on top of that routing. Async stays the lean fire-and-forget verb; Submit is
-// the opt-in observed one, paying for a handle only where a caller wants it.
+// Submit queues the query and returns a handle to observe its outcome. The
+// query is dispatched async, so a failure also lands in the error queue and is
+// eligible for retry; the handle is a read-only overlay on top of that routing.
+// Async stays the lean fire-and-forget verb; Submit is the opt-in observed one,
+// paying for a handle only where a caller wants it.
 func (qb *QueryBuilder) Submit() *AsyncResult[*QueryResult] {
 	if err := qb.validate(); err != nil {
 		releaseQueryBuilder(qb)
@@ -291,7 +291,7 @@ func (qb *QueryBuilder) Submit() *AsyncResult[*QueryResult] {
 }
 
 // effectiveCtx resolves the context for this query. A non-nil result selects the
-// ctx-aware job variant, which applies JobTimeout (refactor §2.1).
+// ctx-aware job variant, which applies JobTimeout.
 func (qb *QueryBuilder) effectiveCtx() context.Context {
 	return qb.manager.resolveCtx(qb.ctx)
 }

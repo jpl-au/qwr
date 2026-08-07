@@ -17,7 +17,7 @@ type backuper interface {
 	NewBackup(string) (*sqlite.Backup, error)
 }
 
-// backupOp is the fluent builder for a database backup (refactor §2.6).
+// backupOp is the fluent builder for a database backup.
 //
 //	err     := db.Backup(dest, backup.API).Write()  // direct, blocks
 //	id, err := db.Backup(dest, backup.API).Async()  // queued, fire-and-forget
@@ -45,7 +45,7 @@ func (m *Manager) Backup(dest string, method backup.Method) *backupOp {
 
 // WithContext supplies a per-call context. On cancellation the API backup's
 // Step loop stops between steps and VACUUM INTO is interrupted; any partial
-// destination file is cleaned up so a retry is not blocked (refactor §2.6).
+// destination file is cleaned up so a retry is not blocked.
 func (b *backupOp) WithContext(ctx context.Context) *backupOp {
 	b.ctx = ctx
 	return b
@@ -79,7 +79,7 @@ func (b *backupOp) Write() error {
 
 // Async queues the backup through the actor and returns its job ID. It runs on
 // the writer-pool connection the actor holds; for backup.API this trades the
-// reader-pool optimisation for ordering against other writes (refactor §2.6).
+// reader-pool optimisation for ordering against other writes.
 func (b *backupOp) Async() (JobID, error) {
 	m := b.manager
 	if m.closed.Load() {
@@ -97,7 +97,7 @@ func (b *backupOp) Async() (JobID, error) {
 }
 
 // Submit queues the backup through the actor and returns a handle to observe
-// its outcome (refactor §2.2). Like Async it runs on the writer connection.
+// its outcome. Like Async it runs on the writer connection.
 func (b *backupOp) Submit() *AsyncResult[*OpResult] {
 	m := b.manager
 	if m.closed.Load() {

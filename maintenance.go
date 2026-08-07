@@ -9,9 +9,9 @@ import (
 
 // maintenanceOp is the fluent builder for a one-shot writer maintenance
 // operation: Vacuum, IncrementalVacuum, or Checkpoint. The terminal verbs run
-// it through the actor so it is ordered against other queued writes (refactor
-// §2.6). Supply a per-call context with WithContext to make a long-running
-// operation cancellable.
+// it through the actor so it is ordered against other queued writes. Supply a
+// per-call context with WithContext to make a long-running operation
+// cancellable.
 //
 //	err     := db.Vacuum().Exec()                  // queued, blocks
 //	id, err := db.Vacuum().Async()                 // queued, fire-and-forget
@@ -107,8 +107,8 @@ func (m *Manager) Checkpoint(mode checkpoint.Mode, schema ...string) *maintenanc
 }
 
 // WithContext supplies a per-call context. A long-running maintenance operation
-// is cancelled when the context is cancelled (the operations are all safe to
-// interrupt mid-flight; see refactor §2.6).
+// is cancelled when the context is cancelled; the operations are all safe to
+// interrupt mid-flight.
 func (op *maintenanceOp) WithContext(ctx context.Context) *maintenanceOp {
 	op.ctx = ctx
 	return op
@@ -144,8 +144,7 @@ func (op *maintenanceOp) Async() (JobID, error) {
 	return op.manager.actor.submit(ctx, op.job(ctx), DispatchAsync)
 }
 
-// Submit queues the operation and returns a handle to observe its outcome
-// (refactor §2.2).
+// Submit queues the operation and returns a handle to observe its outcome.
 func (op *maintenanceOp) Submit() *AsyncResult[*OpResult] {
 	if err := op.precheck(); err != nil {
 		return newAsyncResult[*OpResult](resolvedResult(jobResult{err: err}))

@@ -5,9 +5,9 @@ import (
 	"testing"
 )
 
-// TestJobErrorCapturesStatement verifies the redesigned JobError (refactor §2.7)
-// captures the failed query's statement, type, category, and attempt count when
-// a terminal async failure routes to the dead-letter queue.
+// TestJobErrorCapturesStatement verifies JobError captures the failed query's
+// statement, type, category, and attempt count when a terminal async failure
+// routes to the dead-letter queue.
 func TestJobErrorCapturesStatement(t *testing.T) {
 	mgr := newTestMgr(t, Options{})
 	defer mgr.Close()
@@ -60,7 +60,7 @@ func TestJobErrorCapturesStatement(t *testing.T) {
 
 // TestTransactionGroupRoutesToDLQ verifies a declarative transaction submitted
 // via Submit() that fails terminally is captured as one grouped dead-letter
-// entry holding every statement it bundled (refactor §2.7 / §2.8).
+// entry holding every statement it bundled.
 func TestTransactionGroupRoutesToDLQ(t *testing.T) {
 	mgr := newTestMgr(t, Options{})
 	defer mgr.Close()
@@ -99,7 +99,7 @@ func TestTransactionGroupRoutesToDLQ(t *testing.T) {
 }
 
 // TestOperationFailureRoutesToDLQ verifies a failed async maintenance/backup
-// operation is captured in the dead-letter queue as the async backstop (§2.6),
+// operation is captured in the dead-letter queue as the async backstop,
 // tagged JobTypeOperation and carrying no statements.
 func TestOperationFailureRoutesToDLQ(t *testing.T) {
 	mgr := newTestMgr(t, Options{})

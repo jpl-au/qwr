@@ -46,7 +46,7 @@ type opJob struct {
 func (o *opJob) id() JobID { return o.jobID }
 
 // jobType reports an operation. The actor skips the generic EventJob* events
-// for operations, but the failure router uses it to tag a DLQ entry (§2.6).
+// for operations, but the failure router uses it to tag a DLQ entry.
 func (o *opJob) jobType() JobType { return JobTypeOperation }
 
 func (o *opJob) isOperation() {}

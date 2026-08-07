@@ -12,7 +12,7 @@ import (
 // TestSchedulerStallRoutesToDLQ verifies that when the retry scheduler cannot
 // get a resubmission onto a saturated queue for longer than
 // MaxSubmitStallDuration, it routes the entry to the dead-letter queue with
-// ErrSubmitStalled instead of re-arming forever (refactor §2.12).
+// ErrSubmitStalled instead of re-arming forever.
 func TestSchedulerStallRoutesToDLQ(t *testing.T) {
 	events := NewEventBus()
 	defer events.Close()

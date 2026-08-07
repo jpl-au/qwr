@@ -234,7 +234,7 @@ func (eq *ErrorQueue) evictExcess() []JobError {
 // PersistError logs a failure to the database. The full statement slice is
 // stored CBOR-encoded in statements_cbor; the first statement is also written
 // to sql_statement / args_cbor so simple single-query failures stay readable
-// without decoding the blob (refactor §2.7).
+// without decoding the blob.
 func (eq *ErrorQueue) PersistError(jobErr JobError, reason string) error {
 	if eq.db == nil {
 		return nil

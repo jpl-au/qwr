@@ -16,7 +16,7 @@ type batchJob struct {
 	stmtCache *stmtCache // optional cache for prepared statement reuse within the batch
 }
 
-// execute runs each query in the batch on a best-effort basis (refactor §2.7):
+// execute runs each query in the batch on a best-effort basis:
 // every statement runs in its own implicit transaction, so a failure isolates
 // to that statement and the others still commit. There is no atomic batch mode;
 // callers who need all-or-nothing across N statements choose Transaction, where

@@ -29,9 +29,9 @@ type Query struct {
 	retries  int // Number of retry attempts this query has undergone
 
 	// inlined holds the original statements this query was combined from when
-	// the auto-batcher inlined an INSERT group (refactor §2.10). It is set only
+	// the auto-batcher inlined an INSERT group. It is set only
 	// on a combined multi-row INSERT, and lets the failure router rebuild and
-	// resubmit the originals individually on a terminal failure (§2.7).
+	// resubmit the originals individually on a terminal failure.
 	inlined []Query
 }
 

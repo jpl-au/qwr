@@ -61,7 +61,7 @@ const (
 
 	// --- Queue backpressure (writer side) ---
 	// State-edge events: each fires once when the queue depth crosses a
-	// threshold, not per submission (refactor §2.4). Filter: QueueEvents().
+	// threshold, not per submission. Filter: QueueEvents().
 
 	// EventQueueDepthWarn is emitted when the queue depth first rises to the warn
 	// threshold (WarnQueueDepthPct of WorkerQueueDepth).
@@ -367,7 +367,7 @@ type Event struct {
 
 	// --- Per-submission state ---
 	// Set by EventJobQueued: the actor's queue depth and in-flight count observed
-	// just after the job entered the queue (refactor §2.5). They let a consumer
+	// just after the job entered the queue. They let a consumer
 	// reconstruct submit-time pressure without sampling the pools separately.
 	QueueDepthAtSubmit int
 	InFlightAtSubmit   int
@@ -375,7 +375,7 @@ type Event struct {
 	// --- Queue backpressure ---
 	// Set by the queue state-edge events (EventQueueDepthWarn,
 	// EventQueueDepthCritical, EventQueueFull, EventQueueDrained): the queue depth
-	// at the crossing and the queue's total capacity (refactor §2.4).
+	// at the crossing and the queue's total capacity.
 	Depth    int
 	Capacity int
 
@@ -415,7 +415,7 @@ type Event struct {
 	// RetryStrategy is the classified retry strategy for a failure (none,
 	// immediate, exponential, linear). Set alongside Err and ErrCategory by
 	// EventJobFailed so a consumer can see how a failure will be retried without
-	// re-classifying it (refactor §2.5). Zero-valued (RetryStrategyNone) for
+	// re-classifying it. Zero-valued (RetryStrategyNone) for
 	// successes and non-retriable failures.
 	RetryStrategy RetryStrategy
 
