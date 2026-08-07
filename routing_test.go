@@ -1,0 +1,314 @@
+package qwr
+
+import (
+	"context"
+	"testing"
+	"time"
+)
+
+// This file pins Manager.route: for each job shape and each kind of failure,
+// which queue the failure lands in, under which job ID, and carrying which
+// statements. It is written before the routing refactor, not after, so the
+// behaviour being preserved is stated up front and every row can be shown to
+// fail when the branch it covers is broken.
+//
+// route is called directly rather than driven through the actor. The shape
+// dispatch is what these cases are about, and calling it directly removes the
+// queue, the worker and the router goroutine from the assertions entirely.
+
+// routingCase is one row of the routing matrix: a completed job, and what must
+// be recorded as a result.
+type routingCase struct {
+	name string
+	// setup builds the job and the result the actor would have produced for it.
+	setup func(t *testing.T, m *Manager) (job, jobResult, DispatchMode)
+	check func(t *testing.T, m *Manager, j job)
+}
+
+func routingCases() []routingCase {
+	// terminal is a constraint violation: never retriable, so it must always
+	// dead-letter. retriable is SQLITE_BUSY, which must reach the backlog.
+	terminal := codedError{code: 19, msg: "UNIQUE constraint failed"}
+	retriable := codedError{code: 5, msg: "database is locked"}
+
+	return []routingCase{
+		{
+			name: "query/terminal_dead_letters_under_its_own_id",
+			setup: func(t *testing.T, m *Manager) (job, jobResult, DispatchMode) {
+				q := Query{id: "q-terminal", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{1}}
+				return bareQuery{Query: q}, jobResult{id: q.id, err: terminal}, DispatchAsync
+			},
+			check: func(t *testing.T, m *Manager, j job) {
+				je := mustDeadLetter(t, m, "q-terminal")
+				if je.JobType != JobTypeQuery {
+					t.Errorf("JobType = %v, want JobTypeQuery", je.JobType)
+				}
+				if len(je.Statements) != 1 || je.Statements[0].Args[0] != 1 {
+					t.Errorf("statements = %v, want the one submitted statement", je.Statements)
+				}
+				mustNotBeInRetry(t, m, "q-terminal")
+			},
+		},
+		{
+			name: "query/retriable_reaches_the_backlog_not_the_dead_letter_queue",
+			setup: func(t *testing.T, m *Manager) (job, jobResult, DispatchMode) {
+				q := Query{id: "q-retriable", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{2}}
+				return bareQuery{Query: q}, jobResult{id: q.id, err: retriable}, DispatchAsync
+			},
+			check: func(t *testing.T, m *Manager, j job) {
+				if _, found := m.RetryByID("q-retriable"); !found {
+					t.Error("retriable query failure missing from the retry backlog")
+				}
+				if _, found := m.ErrorByID("q-retriable"); found {
+					t.Error("retriable query failure also dead-lettered; it must be in one queue only")
+				}
+			},
+		},
+		{
+			name: "query/context_tier_is_recorded_for_replay",
+			setup: func(t *testing.T, m *Manager) (job, jobResult, DispatchMode) {
+				q := Query{id: "q-ctx", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{3}}
+				j := ctxQuery{Query: q, ctx: context.Background(), timeout: 7 * time.Second}
+				return j, jobResult{id: q.id, err: terminal}, DispatchAsync
+			},
+			check: func(t *testing.T, m *Manager, j job) {
+				je := mustDeadLetter(t, m, "q-ctx")
+				if !je.ctxTier {
+					t.Error("ctxTier not recorded; a manual replay would silently demote the job to the bare path")
+				}
+				if je.ctxTimeout != 7*time.Second {
+					t.Errorf("ctxTimeout = %v, want the timeout the caller opted into", je.ctxTimeout)
+				}
+			},
+		},
+		{
+			name: "transaction/records_one_grouped_entry_with_every_statement",
+			setup: func(t *testing.T, m *Manager) (job, jobResult, DispatchMode) {
+				tx := &Transaction{
+					id:      "tx-1",
+					manager: m,
+					queries: []Query{
+						{SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{10}},
+						{SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{11}},
+					},
+				}
+				return bareTx{tx: tx}, jobResult{id: tx.id, err: terminal}, DispatchAsync
+			},
+			check: func(t *testing.T, m *Manager, j job) {
+				je := mustDeadLetter(t, m, "tx-1")
+				if je.JobType != JobTypeTransaction {
+					t.Errorf("JobType = %v, want JobTypeTransaction", je.JobType)
+				}
+				if len(je.Statements) != 2 {
+					t.Errorf("statements = %d, want 2: a transaction fails as one unit and records all of them", len(je.Statements))
+				}
+				if n := len(m.Errors()); n != 1 {
+					t.Errorf("dead-letter entries = %d, want 1 grouped entry rather than one per statement", n)
+				}
+			},
+		},
+		{
+			name: "operation/dead_letters_with_no_statements_and_never_retries",
+			setup: func(t *testing.T, m *Manager) (job, jobResult, DispatchMode) {
+				op := &opJob{jobID: "op-1", events: m.events}
+				return op, jobResult{id: "op-1", err: retriable}, DispatchAsync
+			},
+			check: func(t *testing.T, m *Manager, j job) {
+				je := mustDeadLetter(t, m, "op-1")
+				if je.JobType != JobTypeOperation {
+					t.Errorf("JobType = %v, want JobTypeOperation", je.JobType)
+				}
+				if len(je.Statements) != 0 {
+					t.Errorf("statements = %d, want 0: an operation carries none", len(je.Statements))
+				}
+				// Retriable by classification, but operations are heavyweight
+				// one-shots that are never resubmitted automatically.
+				mustNotBeInRetry(t, m, "op-1")
+			},
+		},
+		{
+			name: "batch/routes_only_the_failed_member",
+			setup: func(t *testing.T, m *Manager) (job, jobResult, DispatchMode) {
+				good := Query{id: "b-good", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{20}}
+				bad := Query{id: "b-bad", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{21}}
+				bj := batchJob{id: "batch-1", Queries: []Query{good, bad}}
+				res := &batchResult{
+					id: bj.id,
+					Results: []*QueryResult{
+						{id: good.id},
+						{id: bad.id, err: terminal},
+					},
+					err: terminal,
+				}
+				return bareBatch{batch: bj}, jobResult{id: bj.id, err: terminal, value: res}, DispatchAsync
+			},
+			check: func(t *testing.T, m *Manager, j job) {
+				mustDeadLetter(t, m, "b-bad")
+				if _, found := m.ErrorByID("b-good"); found {
+					t.Error("a committed batch member was routed; resubmitting it would re-apply a write already in the file")
+				}
+				if _, found := m.ErrorByID("batch-1"); found {
+					t.Error("the batch was recorded under its own ID; members must surface under the IDs their callers were given")
+				}
+			},
+		},
+		{
+			name: "batch/panicked_member_with_no_result_is_recorded",
+			setup: func(t *testing.T, m *Manager) (job, jobResult, DispatchMode) {
+				ran := Query{id: "p-ran", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{30}}
+				never := Query{id: "p-never", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{31}}
+				bj := batchJob{id: "batch-panic", Queries: []Query{ran, never}}
+				// A panic leaves the later members without a result at all.
+				res := &batchResult{id: bj.id, Results: []*QueryResult{{id: ran.id}}, err: ErrJobPanicked}
+				return bareBatch{batch: bj}, jobResult{id: bj.id, err: ErrJobPanicked, value: res}, DispatchAsync
+			},
+			check: func(t *testing.T, m *Manager, j job) {
+				mustDeadLetter(t, m, "p-never")
+				if _, found := m.ErrorByID("p-ran"); found {
+					t.Error("a member that committed before the panic was routed; its write is already in the file")
+				}
+				mustNotBeInRetry(t, m, "p-never")
+			},
+		},
+		{
+			name: "sync_failures_are_never_routed",
+			setup: func(t *testing.T, m *Manager) (job, jobResult, DispatchMode) {
+				q := Query{id: "sync-1", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{40}}
+				return bareQuery{Query: q}, jobResult{id: q.id, err: terminal}, DispatchSync
+			},
+			check: func(t *testing.T, m *Manager, j job) {
+				mustNotBeInRetry(t, m, "sync-1")
+				if _, found := m.ErrorByID("sync-1"); found {
+					t.Error("a sync failure was queued; its caller already received the error and owns it")
+				}
+			},
+		},
+		{
+			name: "successful_jobs_are_never_routed",
+			setup: func(t *testing.T, m *Manager) (job, jobResult, DispatchMode) {
+				q := Query{id: "ok-1", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{50}}
+				return bareQuery{Query: q}, jobResult{id: q.id}, DispatchAsync
+			},
+			check: func(t *testing.T, m *Manager, j job) {
+				if n := len(m.Errors()) + len(m.Retryable()); n != 0 {
+					t.Errorf("a successful job produced %d queue entries, want 0", n)
+				}
+			},
+		},
+	}
+}
+
+// TestRoutingMatrix runs every row of the routing matrix.
+func TestRoutingMatrix(t *testing.T) {
+	for _, tc := range routingCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			m := routingManager(t)
+			defer m.Close()
+
+			j, res, dispatch := tc.setup(t, m)
+			m.route(completion{job: j, result: res, dispatch: dispatch})
+			tc.check(t, m, j)
+		})
+	}
+}
+
+// TestRoutingInlinedGroupSurfacesOriginalIDs covers the branch the routing
+// refactor most affects. A combined multi-row INSERT is an internal artefact
+// with a synthetic ID that no caller has ever seen, so a terminal failure must
+// surface under the per-row IDs Batch() handed out instead. This is driven
+// through the manager rather than route alone, because the per-row fallback
+// resubmits through the actor.
+func TestRoutingInlinedGroupSurfacesOriginalIDs(t *testing.T) {
+	m := routingManager(t)
+	defer m.Close()
+	setupTable(t, m)
+
+	if _, err := m.Query("INSERT INTO users (id, name) VALUES (?, ?)", 1, "seed").Exec(); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	const sql = "INSERT INTO users (id, name) VALUES (?, ?)"
+	rowA := Query{id: "row-a", SQL: sql, Args: []any{1, "a"}} // conflicts with the seed
+	rowB := Query{id: "row-b", SQL: sql, Args: []any{2, "b"}}
+	combined := Query{
+		id:      "combined-synthetic",
+		SQL:     sql,
+		Args:    []any{1, "a", 2, "b"},
+		inlined: []Query{rowA, rowB},
+	}
+
+	m.route(completion{
+		job:    bareQuery{Query: combined},
+		result: jobResult{id: combined.id, err: codedError{code: 19, msg: "UNIQUE constraint failed"}},
+
+		dispatch: DispatchAsync,
+	})
+
+	waitIdle(t, m)
+
+	if _, found := m.ErrorByID("combined-synthetic"); found {
+		t.Error("the combined group's synthetic ID reached the dead-letter queue; no caller holds that ID")
+	}
+	if _, found := m.ErrorByID("row-a"); !found {
+		t.Error("the conflicting row is not recorded under the ID its caller was given")
+	}
+	if _, found := m.ErrorByID("row-b"); found {
+		t.Error("the non-conflicting row was dead-lettered; the fallback resubmits it and it commits")
+	}
+}
+
+// routingManager opens a manager with both failure queues enabled and auto-retry
+// off, so a retriable failure is captured in the backlog and left there rather
+// than being scheduled and resubmitted mid-assertion.
+func routingManager(t *testing.T) *Manager {
+	t.Helper()
+
+	mgr, err := New(testDSN(t)).
+		RetryQueue(RetryQueueConfig{MaxSize: 100}).
+		ErrorQueue(QueueConfig{MaxSize: 100}).
+		Open()
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	return mgr
+}
+
+// mustDeadLetter fetches a dead-letter entry, failing the test when it is absent.
+func mustDeadLetter(t *testing.T, m *Manager, id JobID) JobError {
+	t.Helper()
+
+	je, found := m.ErrorByID(id)
+	if !found {
+		t.Fatalf("no dead-letter entry for %s; recorded instead: %s", id, recordedIDs(m))
+	}
+	return je
+}
+
+// mustNotBeInRetry asserts an ID is absent from the retry backlog.
+func mustNotBeInRetry(t *testing.T, m *Manager, id JobID) {
+	t.Helper()
+
+	if _, found := m.RetryByID(id); found {
+		t.Errorf("%s reached the retry backlog; it must not be resubmitted", id)
+	}
+}
+
+// recordedIDs summarises both queues for a failure message, so a miss says what
+// was recorded rather than only what was not.
+func recordedIDs(m *Manager) string {
+	out := "dead-letter["
+	for i, je := range m.Errors() {
+		if i > 0 {
+			out += " "
+		}
+		out += string(je.JobID)
+	}
+	out += "] retry["
+	for i, je := range m.Retryable() {
+		if i > 0 {
+			out += " "
+		}
+		out += string(je.JobID)
+	}
+	return out + "]"
+}
