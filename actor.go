@@ -112,6 +112,17 @@ type workItem struct {
 	sink *pendingResult
 }
 
+// resolve delivers res to a caller waiting on this item, if one is. Every
+// accepted item resolves exactly once: after execution in processJob, or
+// through abandon when the drain never ran it.
+func (item workItem) resolve(res jobResult) {
+	if item.sink == nil {
+		return
+	}
+	item.sink.res = res
+	close(item.sink.done)
+}
+
 // newActor creates an actor bound to the writer pool and its statement cache.
 func newActor(db *sql.DB, queueDepth int, events *EventBus, writeCache *stmtCache, options Options) *actor {
 	return &actor{
@@ -625,10 +636,7 @@ func (a *actor) processJob(item workItem) {
 	}
 
 	// Deliver result to a waiting Exec / Submit handle.
-	if item.sink != nil {
-		item.sink.res = result
-		close(item.sink.done)
-	}
+	item.resolve(result)
 
 	// Hand async failures to the router for classification and retry/DLQ
 	// routing. Successes, and failures the caller already owns (sync/direct),

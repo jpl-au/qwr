@@ -184,27 +184,13 @@ func (qb *QueryBuilder) Write() (*QueryResult, error) {
 // Returns immediately with a job ID that can be used to check for errors later.
 // Failed async queries are automatically added to the error queue for inspection or retry.
 func (qb *QueryBuilder) Async() (JobID, error) {
-	if err := qb.validate(); err != nil {
+	j, ctx, err := qb.queued()
+	if err != nil {
 		releaseQueryBuilder(qb)
 		return "", err
 	}
 
-	if qb.manager.writer == nil || qb.manager.actor == nil {
-		releaseQueryBuilder(qb)
-		return "", ErrWriterDisabled
-	}
-
-	if !qb.manager.actor.running() {
-		releaseQueryBuilder(qb)
-		return "", ErrWorkerNotRunning
-	}
-
-	qb.ensureID()
 	id := qb.query.ID()
-
-	ctx := qb.effectiveCtx()
-	j := qb.queryJob(ctx)
-
 	_, submitErr := qb.manager.actor.submit(ctx, j, DispatchAsync)
 
 	releaseQueryBuilder(qb)
@@ -215,25 +201,11 @@ func (qb *QueryBuilder) Async() (JobID, error) {
 // Provides queued execution with immediate error feedback. Query will be serialised
 // with other operations but the caller will block until completion.
 func (qb *QueryBuilder) Exec() (*QueryResult, error) {
-	if err := qb.validate(); err != nil {
+	j, ctx, err := qb.queued()
+	if err != nil {
 		releaseQueryBuilder(qb)
 		return nil, err
 	}
-
-	if qb.manager.writer == nil || qb.manager.actor == nil {
-		releaseQueryBuilder(qb)
-		return nil, ErrWriterDisabled
-	}
-
-	if !qb.manager.actor.running() {
-		releaseQueryBuilder(qb)
-		return nil, ErrWorkerNotRunning
-	}
-
-	qb.ensureID()
-
-	ctx := qb.effectiveCtx()
-	j := qb.queryJob(ctx)
 
 	result, err := qb.manager.actor.submitWait(ctx, j, DispatchSync)
 	if err != nil {
@@ -261,23 +233,12 @@ func (qb *QueryBuilder) Exec() (*QueryResult, error) {
 // Async stays the lean fire-and-forget verb; Submit is the opt-in observed one,
 // paying for a handle only where a caller wants it.
 func (qb *QueryBuilder) Submit() *AsyncResult[*QueryResult] {
-	if err := qb.validate(); err != nil {
+	j, ctx, err := qb.queued()
+	if err != nil {
 		releaseQueryBuilder(qb)
 		return newAsyncResult[*QueryResult](resolvedResult(jobResult{err: err}))
 	}
-	if qb.manager.writer == nil || qb.manager.actor == nil {
-		releaseQueryBuilder(qb)
-		return newAsyncResult[*QueryResult](resolvedResult(jobResult{err: ErrWriterDisabled}))
-	}
-	if !qb.manager.actor.running() {
-		releaseQueryBuilder(qb)
-		return newAsyncResult[*QueryResult](resolvedResult(jobResult{err: ErrWorkerNotRunning}))
-	}
 
-	qb.ensureID()
-
-	ctx := qb.effectiveCtx()
-	j := qb.queryJob(ctx)
 	sink, err := qb.manager.actor.submitHandle(ctx, j, DispatchAsync)
 	if err != nil {
 		// The write never reached the queue. Capture it in the dead-letter
@@ -288,6 +249,32 @@ func (qb *QueryBuilder) Submit() *AsyncResult[*QueryResult] {
 
 	releaseQueryBuilder(qb)
 	return newAsyncResult[*QueryResult](sink)
+}
+
+// queued prepares the query for the three verbs that hand it to the actor:
+// Exec, Async and Submit. It resolves everything they share, in the order they
+// share it, so a caller sees the same error from each for the same problem.
+// Validation runs first because an empty statement is the caller's own mistake,
+// and is worth reporting even when the writer is unavailable as well.
+//
+// Write and Batch keep their own checks: Write skips the actor entirely, and
+// Batch additionally needs the batcher and refuses a per-call context. The
+// builder is not released here, so each verb keeps its pool boundary visible at
+// the point it returns.
+func (qb *QueryBuilder) queued() (job, context.Context, error) {
+	if err := qb.validate(); err != nil {
+		return nil, nil, err
+	}
+	if qb.manager.writer == nil || qb.manager.actor == nil {
+		return nil, nil, ErrWriterDisabled
+	}
+	if !qb.manager.actor.running() {
+		return nil, nil, ErrWorkerNotRunning
+	}
+
+	qb.ensureID()
+	ctx := qb.effectiveCtx()
+	return qb.queryJob(ctx), ctx, nil
 }
 
 // effectiveCtx resolves the context for this query. A non-nil result selects the

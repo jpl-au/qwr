@@ -211,10 +211,11 @@ func (m *Manager) doClose(drainCtx context.Context, abort bool) error {
 // only through their handle.
 func (m *Manager) routeAbandoned(items []workItem) {
 	for _, item := range items {
-		if item.sink != nil {
-			item.sink.res = jobResult{id: item.job.id(), err: ErrManagerClosed}
-			close(item.sink.done)
-		}
+		// Resolve the caller's handle first. AsyncResult.Done documents that
+		// resolution precedes routing, so a handle that has resolved may still
+		// find nothing in the failure queues for a moment; recording first would
+		// quietly reverse that.
+		item.resolve(jobResult{id: item.job.id(), err: ErrManagerClosed})
 
 		if item.dispatch == DispatchAsync {
 			m.deadLetterAbandoned(item.job)

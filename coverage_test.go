@@ -6,6 +6,33 @@ import (
 	"testing"
 )
 
+// TestQueryVerbErrorPrecedence pins the order the queued verbs check their
+// preconditions. Validation comes first: an empty statement is the caller's own
+// mistake and is reported as such even when the writer is unavailable too, so
+// fixing one problem does not just surface a different error. The three verbs
+// must agree, since they are the same decision reached three ways.
+func TestQueryVerbErrorPrecedence(t *testing.T) {
+	mgr, err := New(testDSN(t), Options{EnableReader: true, EnableWriter: false}).Open()
+	if err != nil {
+		t.Fatalf("open reader-only: %v", err)
+	}
+	defer mgr.Close()
+
+	// Both an empty statement and a disabled writer. Validation wins.
+	if _, err := mgr.Query("").Exec(); !errors.Is(err, ErrInvalidQuery) {
+		t.Errorf("Exec = %v, want ErrInvalidQuery to win over ErrWriterDisabled", err)
+	}
+	if _, err := mgr.Query("").Async(); !errors.Is(err, ErrInvalidQuery) {
+		t.Errorf("Async = %v, want ErrInvalidQuery to win over ErrWriterDisabled", err)
+	}
+	if _, err := mgr.Query("").Submit().Wait(); !errors.Is(err, ErrInvalidQuery) {
+		t.Errorf("Submit = %v, want ErrInvalidQuery to win over ErrWriterDisabled", err)
+	}
+	if _, err := mgr.Query("").Batch(); !errors.Is(err, ErrInvalidQuery) {
+		t.Errorf("Batch = %v, want ErrInvalidQuery to win over ErrWriterDisabled", err)
+	}
+}
+
 // TestWriterDisabled verifies every write verb reports ErrWriterDisabled on a
 // reader-only manager (EnableWriter: false).
 func TestWriterDisabled(t *testing.T) {
