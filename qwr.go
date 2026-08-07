@@ -504,32 +504,7 @@ func (m *Manager) routeAbandoned(items []workItem) {
 		}
 
 		if item.dispatch == DispatchAsync {
-			switch j := item.job.(type) {
-			case queryJob:
-				m.deadLetterAbandoned(j.query())
-			case batchOp:
-				for _, q := range j.batchQueries() {
-					m.deadLetterAbandoned(q)
-				}
-			case txJob:
-				// A declarative transaction abandoned at shutdown captures its
-				// whole statement set in one grouped entry, matching how a
-				// failed async transaction routes (§2.7). Callback
-				// transactions have no statements to record and surface only
-				// through their handle.
-				m.deadLetter(shutdownTxError(j.id(), j.statements()))
-			case operation:
-				// Maintenance and backup ops carry no statements; record the
-				// abandonment so an async op cannot vanish at shutdown - the
-				// same backstop route gives a failed op.
-				m.deadLetter(JobError{
-					JobID:     j.id(),
-					JobType:   JobTypeOperation,
-					Err:       ErrManagerClosed,
-					Category:  ClassifyError(ErrManagerClosed, "async_operation").Category,
-					timestamp: time.Now(),
-				})
-			}
+			m.deadLetterAbandoned(item.job)
 		}
 
 		// Balance the acquire taken when the item was enqueued; the release
@@ -539,35 +514,24 @@ func (m *Manager) routeAbandoned(items []workItem) {
 	}
 }
 
-// deadLetterAbandoned records an abandoned query in the dead-letter queue,
-// expanding a combined inlined INSERT group back to its original per-row
-// queries (matching routeInlinedFailure) so callers can look up the job IDs
-// they were given at submission.
-func (m *Manager) deadLetterAbandoned(q Query) {
-	if len(q.inlined) > 0 {
-		for _, orig := range q.inlined {
-			m.deadLetter(shutdownJobError(orig))
+// deadLetterAbandoned records everything a job would have written, for a job
+// abandoned at shutdown. It asks the job the same question the failure router
+// asks, so a shape describes its failures in one place whether it failed or
+// never ran.
+//
+// Nothing is resubmitted here, which is the difference from routing a real
+// failure: the writer is shutting down, so a combined INSERT group is recorded
+// as its original rows rather than sent back through the queue. A callback
+// transaction reports nothing, because qwr never saw the closure's statements.
+func (m *Manager) deadLetterAbandoned(j job) {
+	for _, d := range j.dispositions(jobResult{id: j.id(), err: ErrManagerClosed}, 0) {
+		if len(d.fanOut) > 0 {
+			for _, orig := range d.fanOut {
+				m.deadLetter(queryJobError(orig, ErrManagerClosed, 0))
+			}
+			continue
 		}
-		return
-	}
-	m.deadLetter(shutdownJobError(q))
-}
-
-// shutdownJobError builds a dead-letter entry for a query abandoned at shutdown.
-func shutdownJobError(q Query) JobError {
-	return queryJobError(q, ErrManagerClosed, 0)
-}
-
-// shutdownTxError builds a grouped dead-letter entry for a declarative
-// transaction abandoned at shutdown.
-func shutdownTxError(id JobID, statements []Statement) JobError {
-	return JobError{
-		JobID:      id,
-		JobType:    JobTypeTransaction,
-		Statements: statements,
-		Err:        ErrManagerClosed,
-		Category:   ClassifyError(ErrManagerClosed, "shutdown_transaction").Category,
-		timestamp:  time.Now(),
+		m.deadLetter(d.jobErr)
 	}
 }
 

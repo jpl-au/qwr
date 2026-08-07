@@ -275,6 +275,42 @@ func TestRoutingInlinedGroupSurfacesOriginalIDs(t *testing.T) {
 	}
 }
 
+// TestAbandonedInlinedGroupSurfacesOriginalIDs is the shutdown counterpart of
+// TestRoutingInlinedGroupSurfacesOriginalIDs. A batch abandoned at shutdown may
+// still hold a combined multi-row INSERT, and its synthetic ID is no use to a
+// caller looking up the row it submitted. Nothing ran, so every row is recorded.
+func TestAbandonedInlinedGroupSurfacesOriginalIDs(t *testing.T) {
+	m := routingManager(t)
+	defer m.Close()
+
+	const sql = "INSERT INTO users (id, name) VALUES (?, ?)"
+	rowA := Query{id: "ab-a", SQL: sql, Args: []any{1, "a"}}
+	rowB := Query{id: "ab-b", SQL: sql, Args: []any{2, "b"}}
+	combined := Query{
+		id:      "ab-combined",
+		SQL:     sql,
+		Args:    []any{1, "a", 2, "b"},
+		inlined: []Query{rowA, rowB},
+	}
+	bj := batchJob{id: "ab-batch", Queries: []Query{combined}}
+
+	// routeAbandoned releases the in-flight hold each item took at submit time.
+	m.actor.acquire()
+	m.routeAbandoned([]workItem{{job: bareBatch{batch: bj}, dispatch: DispatchAsync}})
+
+	for _, id := range []JobID{"ab-a", "ab-b"} {
+		if _, found := m.ErrorByID(id); !found {
+			t.Errorf("row %s not recorded; nothing ran, so every row must be recoverable", id)
+		}
+	}
+	if _, found := m.ErrorByID("ab-combined"); found {
+		t.Error("the combined group's synthetic ID was recorded; no caller holds that ID")
+	}
+	if n := m.actor.inFlight.Load(); n != 0 {
+		t.Errorf("in-flight count = %d after routing an abandoned item, want 0", n)
+	}
+}
+
 // routingManager opens a manager with both failure queues enabled and auto-retry
 // off, so a retriable failure is captured in the backlog and left there rather
 // than being scheduled and resubmitted mid-assertion.
