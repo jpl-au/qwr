@@ -2,6 +2,7 @@ package qwr
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 )
@@ -350,19 +351,20 @@ func mustNotBeInRetry(t *testing.T, m *Manager, id JobID) {
 // recordedIDs summarises both queues for a failure message, so a miss says what
 // was recorded rather than only what was not.
 func recordedIDs(m *Manager) string {
-	out := "dead-letter["
+	var out strings.Builder
+	out.WriteString("dead-letter[")
 	for i, je := range m.Errors() {
 		if i > 0 {
-			out += " "
+			out.WriteString(" ")
 		}
-		out += string(je.JobID)
+		out.WriteString(string(je.JobID))
 	}
-	out += "] retry["
+	out.WriteString("] retry[")
 	for i, je := range m.Retryable() {
 		if i > 0 {
-			out += " "
+			out.WriteString(" ")
 		}
-		out += string(je.JobID)
+		out.WriteString(string(je.JobID))
 	}
-	return out + "]"
+	return out.String() + "]"
 }
