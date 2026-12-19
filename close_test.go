@@ -88,7 +88,7 @@ func TestClose(t *testing.T) {
 				if err := mgr.Abort(); err != nil {
 					t.Errorf("Abort after Close: %v", err)
 				}
-				if err := mgr.CloseContext(context.Background()); err != nil {
+				if err := mgr.CloseContext(t.Context()); err != nil {
 					t.Errorf("CloseContext after Close: %v", err)
 				}
 			},
@@ -374,7 +374,7 @@ func TestCloseContext(t *testing.T) {
 		}
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
 	done := make(chan error, 1)
@@ -482,7 +482,7 @@ func TestAbort(t *testing.T) {
 				if got := mgr.actor.inFlight.Load(); got != 0 {
 					t.Errorf("inFlight = %d after Abort, want 0", got)
 				}
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 				defer cancel()
 				if err := mgr.WaitForIdle(ctx); err != nil {
 					t.Errorf("WaitForIdle after Abort: %v", err)

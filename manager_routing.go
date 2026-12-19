@@ -150,7 +150,7 @@ func (m *Manager) fanOutInlined(d disposition) {
 		o := orig
 		o.retries = 0
 		o.inlined = nil
-		if _, err := m.actor.trySubmit(bareQuery{query: o}, DispatchAsync); err != nil {
+		if err := m.actor.trySubmit(bareQuery{query: o}, DispatchAsync); err != nil {
 			m.deadLetter(queryJobError(o, err, 0))
 		}
 	}

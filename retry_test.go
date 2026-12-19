@@ -76,7 +76,7 @@ func TestRetryJob(t *testing.T) {
 				}
 
 				time.Sleep(300 * time.Millisecond)
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 				defer cancel()
 				if err := mgr.WaitForIdle(ctx); err != nil {
 					t.Fatalf("WaitForIdle: %v", err)
@@ -112,7 +112,7 @@ func TestRetryJob(t *testing.T) {
 				held.Statements[0].Args[1] = "EVIL"
 				releaseOnce()
 
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 				defer cancel()
 				if err := mgr.WaitForIdle(ctx); err != nil {
 					t.Fatalf("WaitForIdle: %v", err)
@@ -222,6 +222,42 @@ func TestRetryJob(t *testing.T) {
 
 				if !eventually(func() bool { _, found := mgr.ErrorByID("manual-tx-1"); return found }) {
 					t.Fatal("manually replayed ctx-tier transaction lost its TransactionTimeout and committed")
+				}
+			},
+		},
+		{
+			name: "wraps underlying error when resubmission fails",
+			run: func(t *testing.T) {
+				mgr := newTestMgr(t, Options{WorkerQueueDepth: 1, QueueSubmitTimeout: 10 * time.Millisecond})
+				t.Cleanup(func() { mgr.Close() })
+				setupTable(t, mgr)
+
+				const jobID = "wrap-1"
+				mgr.retryQueue.store(JobError{
+					JobID:      jobID,
+					JobType:    JobTypeQuery,
+					Statements: []Statement{{SQL: "INSERT INTO users (name) VALUES (?)", Args: []any{"a"}}},
+					Err:        codedError{code: 5, msg: "database is locked"},
+				})
+
+				release := occupyActor(t, mgr)
+				releaseOnce := sync.OnceFunc(func() { close(release) })
+				t.Cleanup(releaseOnce)
+
+				// Fill the single queue slot so RetryJob's submit times out.
+				if _, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "filler").Async(); err != nil {
+					t.Fatalf("Async filler: %v", err)
+				}
+
+				err := mgr.RetryJob(jobID)
+				if !errors.Is(err, ErrRetrySubmissionFailed) {
+					t.Errorf("RetryJob err = %v, want ErrRetrySubmissionFailed", err)
+				}
+				if !errors.Is(err, ErrQueueTimeout) {
+					t.Errorf("RetryJob err = %v, want wrapped ErrQueueTimeout", err)
+				}
+				if _, found := mgr.RetryByID(jobID); !found {
+					t.Error("entry should be restored to retry backlog after submission failure")
 				}
 			},
 		},

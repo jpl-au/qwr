@@ -551,7 +551,7 @@ func TestAttach(t *testing.T) {
 						mgr.attachMu.Unlock()
 
 						_, queryErr := mgr.Query("SELECT count(*) FROM analytics.events").
-							WithContext(context.Background()).
+							WithContext(t.Context()).
 							Write()
 						live := queryErr == nil
 

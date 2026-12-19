@@ -46,7 +46,7 @@ func TestBatch(t *testing.T) {
 					t.Fatalf("batch dup: %v", err)
 				}
 
-				if err := mgr.WaitForIdle(context.Background()); err != nil {
+				if err := mgr.WaitForIdle(t.Context()); err != nil {
 					t.Fatalf("wait for idle: %v", err)
 				}
 
@@ -202,7 +202,7 @@ func TestBatch(t *testing.T) {
 				setupTable(t, mgr)
 
 				_, err := mgr.Query("INSERT INTO users (id, name) VALUES (1, 'batched')").
-					WithContext(context.Background()).Batch()
+					WithContext(t.Context()).Batch()
 				if !errors.Is(err, ErrBatchContextNotSupported) {
 					t.Fatalf("Batch with per-call context = %v, want ErrBatchContextNotSupported", err)
 				}
@@ -258,7 +258,7 @@ func TestBatch(t *testing.T) {
 				if !eventually(func() bool { return len(mgr.Errors()) >= 2 }) {
 					t.Fatalf("failure queue has %d entries, want 2", len(mgr.Errors()))
 				}
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 				defer cancel()
 				if err := mgr.WaitForIdle(ctx); err != nil {
 					t.Fatalf("WaitForIdle: %v", err)
@@ -401,7 +401,7 @@ func TestDiscardBatch(t *testing.T) {
 		t.Errorf("EventBatchDiscarded count = %d, want 3", discardedCount)
 	}
 
-	if err := mgr.WaitForIdle(context.Background()); err != nil {
+	if err := mgr.WaitForIdle(t.Context()); err != nil {
 		t.Fatalf("wait: %v", err)
 	}
 	if count := readCount(t, mgr, "SELECT COUNT(*) FROM users"); count != 0 {

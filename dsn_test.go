@@ -1,7 +1,6 @@
 package qwr
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"net/url"
@@ -339,7 +338,7 @@ func TestBuildDSN(t *testing.T) {
 				}
 
 				reader, _ := mgr.readerPool()
-				tx, err := reader.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: false})
+				tx, err := reader.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: false})
 				if err == nil {
 					tx.Rollback()
 					t.Error("a write transaction on the query_only reader succeeded")

@@ -178,7 +178,7 @@ func ctxShapes() []ctxShape {
 type ctxTestKey struct{}
 
 func TestResolveCtx(t *testing.T) {
-	callCtx := context.WithValue(context.Background(), ctxTestKey{}, "per-call")
+	callCtx := context.WithValue(t.Context(), ctxTestKey{}, "per-call")
 
 	tests := []struct {
 		name string
@@ -334,7 +334,7 @@ func seedConflict(t *testing.T, mgr *Manager) {
 func waitIdle(t *testing.T, mgr *Manager) {
 	t.Helper()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
 	if err := mgr.WaitForIdle(ctx); err != nil {

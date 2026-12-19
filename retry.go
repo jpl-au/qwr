@@ -156,7 +156,7 @@ func (s *scheduler) resubmit(e *retryEntry) {
 	// the actor blocks behind the router. When the queue is full, the re-arm
 	// logic below handles it, and that logic already paces the retries and
 	// bounds how long they may stall.
-	_, err := s.actor.trySubmit(e.job, DispatchAsync)
+	err := s.actor.trySubmit(e.job, DispatchAsync)
 	if err == nil {
 		// The job is back on the queue. If it fails again, the router stores
 		// it with the attempt number advanced.

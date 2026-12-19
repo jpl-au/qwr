@@ -432,19 +432,19 @@ func (a *actor) submit(ctx context.Context, j job, dispatch DispatchMode) (JobID
 // feed jobs back into the queue that only the actor drains, and both sit
 // downstream of the actor's completion handoff, so waiting for space there is
 // a cycle - the actor may be blocked handing them the next completion.
-func (a *actor) trySubmit(j job, dispatch DispatchMode) (JobID, error) {
+func (a *actor) trySubmit(j job, dispatch DispatchMode) error {
 	item := workItem{job: j, dispatch: dispatch, queuedAt: time.Now()}
 	emit, err := a.tryEnqueue(item)
 	if emit != nil {
 		emit()
 	}
 	if err != nil {
-		return j.id(), err
+		return err
 	}
 	if _, op := j.(operation); !op {
 		a.emitQueued(j, dispatch)
 	}
-	return j.id(), nil
+	return nil
 }
 
 // tryEnqueue is enqueueGated's fast path alone: it places item only if the

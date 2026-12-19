@@ -3,7 +3,6 @@
 package qwr
 
 import (
-	"context"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -67,7 +66,7 @@ func TestSubscribeFiltered(t *testing.T) {
 						t.Fatalf("insert %d: %v", i, err)
 					}
 				}
-				mgr.WaitForIdle(context.Background())
+				mgr.WaitForIdle(t.Context())
 
 				if got := metrics.completed.Load(); got != 5 {
 					t.Errorf("completed: got %d, want 5", got)
@@ -83,7 +82,7 @@ func TestSubscribeFiltered(t *testing.T) {
 				}
 
 				_, _ = mgr.Query("INSERT INTO nonexistent (x) VALUES (1)").Exec()
-				mgr.WaitForIdle(context.Background())
+				mgr.WaitForIdle(t.Context())
 
 				if got := metrics.failed.Load(); got != 1 {
 					t.Errorf("failed: got %d, want 1", got)
@@ -114,7 +113,7 @@ func TestSubscribeFiltered(t *testing.T) {
 				if _, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "good").Exec(); err != nil {
 					t.Fatalf("insert: %v", err)
 				}
-				mgr.WaitForIdle(context.Background())
+				mgr.WaitForIdle(t.Context())
 
 				mu.Lock()
 				if len(errs) != 0 {
@@ -124,7 +123,7 @@ func TestSubscribeFiltered(t *testing.T) {
 
 				badSQL := "INSERT INTO nonexistent_table (x) VALUES (1)"
 				_, _ = mgr.Query(badSQL).Exec()
-				mgr.WaitForIdle(context.Background())
+				mgr.WaitForIdle(t.Context())
 
 				mu.Lock()
 				defer mu.Unlock()
@@ -180,7 +179,7 @@ func TestSubscribeFiltered(t *testing.T) {
 				if _, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "slog_test").Exec(); err != nil {
 					t.Fatalf("insert: %v", err)
 				}
-				mgr.WaitForIdle(context.Background())
+				mgr.WaitForIdle(t.Context())
 
 				output := buf.String()
 				if !strings.Contains(output, "query completed") {
@@ -216,7 +215,7 @@ func TestSubscribeFiltered(t *testing.T) {
 						t.Fatalf("insert %d: %v", i, err)
 					}
 				}
-				mgr.WaitForIdle(context.Background())
+				mgr.WaitForIdle(t.Context())
 
 				q := queued.Load()
 				d := dequeued.Load()

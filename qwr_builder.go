@@ -58,8 +58,8 @@ func New(path string, opts ...Options) *Builder {
 		manager.options = opts[0]
 	}
 
-	// Validate and set defaults for options
-	manager.options.Validate()
+	// Set defaults for options (Open runs full validation)
+	manager.options.SetDefaults()
 
 	// Create the builder holding the manager under construction
 	b := &Builder{
@@ -114,8 +114,8 @@ func NewSQL(reader, writer *sql.DB, opts ...Options) *Builder {
 		manager.options = opts[0]
 	}
 
-	// Validate and set defaults for options
-	manager.options.Validate()
+	// Set defaults for options (Open runs full validation)
+	manager.options.SetDefaults()
 
 	// Automatically disable reader/writer if nil connections are provided.
 	// Applied after Validate so the "both flags unset -> enable both" default

@@ -172,7 +172,7 @@ func TestBackup(t *testing.T) {
 					t.Error("expected a non-empty job id")
 				}
 
-				if err := mgr.WaitForIdle(context.Background()); err != nil {
+				if err := mgr.WaitForIdle(t.Context()); err != nil {
 					t.Fatalf("wait for idle: %v", err)
 				}
 				mgr.Close()
@@ -252,7 +252,7 @@ func TestBackup(t *testing.T) {
 					t.Fatalf("create: %v", err)
 				}
 
-				ctx, cancel := context.WithCancel(context.Background())
+				ctx, cancel := context.WithCancel(t.Context())
 				cancel()
 				if err := mgr.Backup(dest, backup.API).WithContext(ctx).Write(); err == nil {
 					t.Fatal("cancelled backup returned nil error")
@@ -369,7 +369,7 @@ func TestBackup(t *testing.T) {
 				}
 				releaseOnce()
 
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 				defer cancel()
 				if err := mgr.WaitForIdle(ctx); err != nil {
 					t.Fatalf("WaitForIdle: %v", err)
@@ -446,7 +446,7 @@ func TestBackup(t *testing.T) {
 					}
 				}, BackupEvents())
 
-				ctx, cancel := context.WithCancel(context.Background())
+				ctx, cancel := context.WithCancel(t.Context())
 				cancel()
 
 				err := mgr.Backup(filepath.Join(t.TempDir(), "cancelled.db"), backup.API).WithContext(ctx).Write()

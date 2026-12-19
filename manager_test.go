@@ -53,7 +53,7 @@ func TestWithContext(t *testing.T) {
 				defer mgr.Close()
 				setupTable(t, mgr)
 
-				ctx, cancel := context.WithCancel(context.Background())
+				ctx, cancel := context.WithCancel(t.Context())
 				done := make(chan error, 1)
 				go func() {
 					_, err := mgr.Query("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c").
@@ -73,7 +73,7 @@ func TestWithContext(t *testing.T) {
 					t.Fatal("cancellation did not return; the running statement was not interrupted")
 				}
 
-				ctx2, cancel2 := context.WithTimeout(context.Background(), 3*time.Second)
+				ctx2, cancel2 := context.WithTimeout(t.Context(), 3*time.Second)
 				defer cancel2()
 				if _, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "after").WithContext(ctx2).Exec(); err != nil {
 					t.Fatalf("writer wedged after cancellation (statement not interrupted): %v", err)

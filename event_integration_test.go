@@ -117,7 +117,7 @@ func TestSubscribe(t *testing.T) {
 					}
 				}
 
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 				defer cancel()
 				if err := mgr.WaitForIdle(ctx); err != nil {
 					t.Fatalf("wait for idle failed: %v", err)
@@ -377,7 +377,7 @@ func TestSubscribe(t *testing.T) {
 				if _, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "async").Async(); err != nil {
 					t.Fatalf("async: %v", err)
 				}
-				if err := mgr.WaitForIdle(context.Background()); err != nil {
+				if err := mgr.WaitForIdle(t.Context()); err != nil {
 					t.Fatalf("wait: %v", err)
 				}
 
@@ -426,7 +426,7 @@ func TestSubscribe(t *testing.T) {
 				}, func(et EventType) bool { return et == EventJobFailed })
 
 				_, _ = mgr.Query("INSERT INTO nonexistent (x) VALUES (1)").Exec()
-				if err := mgr.WaitForIdle(context.Background()); err != nil {
+				if err := mgr.WaitForIdle(t.Context()); err != nil {
 					t.Fatalf("wait: %v", err)
 				}
 
@@ -460,7 +460,7 @@ func TestSubscribe(t *testing.T) {
 				}
 
 				_, _ = mgr.Query("CREATE TABLE test (id INT)").Exec()
-				mgr.WaitForIdle(context.Background())
+				mgr.WaitForIdle(t.Context())
 				if eventCount.Load() == 0 {
 					t.Error("expected events, got none")
 				}
@@ -468,7 +468,7 @@ func TestSubscribe(t *testing.T) {
 				mgr.Unsubscribe(id)
 				lastCount := eventCount.Load()
 				_, _ = mgr.Query("INSERT INTO test (id) VALUES (1)").Exec()
-				mgr.WaitForIdle(context.Background())
+				mgr.WaitForIdle(t.Context())
 				if eventCount.Load() != lastCount {
 					t.Errorf("received events after Unsubscribe: got %d, want %d", eventCount.Load(), lastCount)
 				}
@@ -492,7 +492,7 @@ func TestSubscribe(t *testing.T) {
 				if _, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "observer_test").Exec(); err != nil {
 					t.Fatalf("Query failed: %v", err)
 				}
-				mgr.WaitForIdle(context.Background())
+				mgr.WaitForIdle(t.Context())
 
 				mu.Lock()
 				defer mu.Unlock()
@@ -581,7 +581,7 @@ func TestSubscribe(t *testing.T) {
 				if _, err := mgr.Query(sqlText, "batch2").Batch(); err != nil {
 					t.Fatalf("batch2: %v", err)
 				}
-				mgr.WaitForIdle(context.Background())
+				mgr.WaitForIdle(t.Context())
 
 				mu.Lock()
 				defer mu.Unlock()
@@ -638,7 +638,7 @@ func TestSubscribe(t *testing.T) {
 				mgr.Subscribe(func(e Event) { count2.Add(1) })
 
 				_, _ = mgr.Query("SELECT 1").Exec()
-				mgr.WaitForIdle(context.Background())
+				mgr.WaitForIdle(t.Context())
 
 				if count1.Load() == 0 || count1.Load() != count2.Load() {
 					t.Errorf("subscriber mismatch: count1=%d, count2=%d", count1.Load(), count2.Load())

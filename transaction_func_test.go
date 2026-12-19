@@ -1,7 +1,6 @@
 package qwr
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"strings"
@@ -130,7 +129,7 @@ func TestTransactionFunc(t *testing.T) {
 				result, err := mgr.TransactionFunc(func(tx *sql.Tx) (any, error) {
 					_, err := tx.Exec("INSERT INTO users (name) VALUES (?)", "ctx")
 					return "done", err
-				}).WithContext(context.Background()).Exec()
+				}).WithContext(t.Context()).Exec()
 				if err != nil {
 					t.Fatalf("exec failed: %v", err)
 				}

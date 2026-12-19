@@ -379,7 +379,7 @@ func (m *Manager) RetryJob(jobID JobID) error {
 		// Put the entry back, so the failure can still be inspected and retried
 		// later.
 		m.retryQueue.store(jobError)
-		return fmt.Errorf("%w: %v", ErrRetrySubmissionFailed, err)
+		return fmt.Errorf("%w: %w", ErrRetrySubmissionFailed, err)
 	}
 	return nil
 }
