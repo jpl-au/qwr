@@ -11,7 +11,7 @@ import (
 )
 
 // seedForeignDB creates a database in rollback-journal mode, standing in for
-// a file another application owns. Returns its path.
+// a file another application owns.
 func seedForeignDB(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "foreign.db")
@@ -30,8 +30,7 @@ func seedForeignDB(t *testing.T) string {
 	return path
 }
 
-// journalMode reads the journal mode of the database at path without
-// modifying it.
+// journalMode reads the journal mode of the database at path without modifying it.
 func journalMode(t *testing.T, path string) string {
 	t.Helper()
 	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
@@ -47,104 +46,106 @@ func journalMode(t *testing.T, path string) string {
 	return mode
 }
 
-// TestReadOnlyProfileLeavesForeignDatabaseUntouched is the guarantee that
-// makes profile.ReadOnly worth having: opening a database qwr does not own
-// must not write to it.
-func TestReadOnlyProfileLeavesForeignDatabaseUntouched(t *testing.T) {
-	path := seedForeignDB(t)
+func TestInitialiseDatabase(t *testing.T) {
+	tests := []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{
+			name: "ReadOnly profile leaves foreign database untouched",
+			run: func(t *testing.T) {
+				path := seedForeignDB(t)
 
-	manager, err := New("file:" + path + "?mode=ro").
-		EnableWriter(false).
-		Reader(profile.ReadOnly()).
-		Open()
-	if err != nil {
-		t.Fatalf("open with ReadOnly profile: %v", err)
-	}
-	defer manager.Close()
+				manager, err := New("file:" + path + "?mode=ro").
+					EnableWriter(false).
+					Reader(profile.ReadOnly()).
+					Open()
+				if err != nil {
+					t.Fatalf("open with ReadOnly profile: %v", err)
+				}
+				defer manager.Close()
 
-	var bodies []string
-	err = manager.Query("SELECT body FROM msg ORDER BY id").ReadClose(func(rows *sql.Rows) error {
-		for rows.Next() {
-			var body string
-			if err := rows.Scan(&body); err != nil {
-				return err
-			}
-			bodies = append(bodies, body)
-		}
-		return rows.Err()
-	})
-	if err != nil {
-		t.Fatalf("query foreign database: %v", err)
-	}
-	if strings.Join(bodies, ",") != "hello,world" {
-		t.Errorf("rows = %v, want [hello world]", bodies)
+				var bodies []string
+				err = manager.Query("SELECT body FROM msg ORDER BY id").ReadClose(func(rows *sql.Rows) error {
+					for rows.Next() {
+						var body string
+						if err := rows.Scan(&body); err != nil {
+							return err
+						}
+						bodies = append(bodies, body)
+					}
+					return rows.Err()
+				})
+				if err != nil {
+					t.Fatalf("query foreign database: %v", err)
+				}
+				if strings.Join(bodies, ",") != "hello,world" {
+					t.Errorf("rows = %v, want [hello world]", bodies)
+				}
+				if mode := journalMode(t, path); mode != "delete" {
+					t.Errorf("journal_mode = %q after open, want delete", mode)
+				}
+				if _, err := os.Stat(path + "-wal"); err == nil {
+					t.Error("WAL file created alongside foreign database")
+				}
+			},
+		},
+		{
+			name: "ReadBalanced profile rewrites foreign database to WAL",
+			run: func(t *testing.T) {
+				path := seedForeignDB(t)
+
+				manager, err := New(path).
+					EnableWriter(false).
+					Reader(profile.ReadBalanced()).
+					Open()
+				if err != nil {
+					t.Fatalf("open with ReadBalanced profile: %v", err)
+				}
+				manager.Close()
+
+				if mode := journalMode(t, path); mode != "wal" {
+					t.Errorf("journal_mode = %q, want wal", mode)
+				}
+			},
+		},
+		{
+			name: "read-only file error names statement and ReadOnly profile",
+			run: func(t *testing.T) {
+				if os.Geteuid() == 0 {
+					t.Skip("running as root: file permissions do not prevent writes")
+				}
+				path := seedForeignDB(t)
+				dir := filepath.Dir(path)
+				if err := os.Chmod(path, 0400); err != nil {
+					t.Fatalf("chmod database: %v", err)
+				}
+				if err := os.Chmod(dir, 0500); err != nil {
+					t.Fatalf("chmod directory: %v", err)
+				}
+				t.Cleanup(func() {
+					if err := os.Chmod(dir, 0700); err != nil {
+						t.Errorf("restore directory permissions: %v", err)
+					}
+				})
+
+				_, err := New(path).
+					EnableWriter(false).
+					Reader(profile.ReadBalanced()).
+					Open()
+				if err == nil {
+					t.Fatal("open on a read-only file succeeded, want an error")
+				}
+				for _, want := range []string{"PRAGMA journal_mode", "profile.ReadOnly()"} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("error does not mention %q: %v", want, err)
+					}
+				}
+			},
+		},
 	}
 
-	if mode := journalMode(t, path); mode != "delete" {
-		t.Errorf("journal_mode = %q after open, want %q: qwr rewrote a database it does not own", mode, "delete")
-	}
-	if _, err := os.Stat(path + "-wal"); err == nil {
-		t.Error("WAL file created alongside a database qwr does not own")
-	}
-}
-
-// TestReadBalancedRewritesForeignDatabase pins the behaviour that makes the
-// ReadOnly profile necessary, so the trap stays visible if the default read
-// profiles ever change.
-func TestReadBalancedRewritesForeignDatabase(t *testing.T) {
-	path := seedForeignDB(t)
-
-	manager, err := New(path).
-		EnableWriter(false).
-		Reader(profile.ReadBalanced()).
-		Open()
-	if err != nil {
-		t.Fatalf("open with ReadBalanced profile: %v", err)
-	}
-	manager.Close()
-
-	if mode := journalMode(t, path); mode != "wal" {
-		t.Errorf("journal_mode = %q, want %q: the WAL read profiles are expected to rewrite the file", mode, "wal")
-	}
-}
-
-// TestInitialiseDatabaseErrorNamesTheStatement checks that a profile which
-// cannot initialise the file reports what it was doing and how to avoid it,
-// rather than a bare driver error.
-func TestInitialiseDatabaseErrorNamesTheStatement(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("running as root: file permissions do not prevent writes")
-	}
-	path := seedForeignDB(t)
-
-	// The directory must be read-only too, otherwise SQLite can still create
-	// the journal and WAL sidecar files next to the database.
-	dir := filepath.Dir(path)
-	if err := os.Chmod(path, 0400); err != nil {
-		t.Fatalf("chmod database: %v", err)
-	}
-	if err := os.Chmod(dir, 0500); err != nil {
-		t.Fatalf("chmod directory: %v", err)
-	}
-	t.Cleanup(func() {
-		// The directory must be writable again for TempDir's own cleanup.
-		if err := os.Chmod(dir, 0700); err != nil {
-			t.Errorf("restore directory permissions: %v", err)
-		}
-	})
-
-	_, err := New(path).
-		EnableWriter(false).
-		Reader(profile.ReadBalanced()).
-		Open()
-	if err == nil {
-		t.Fatal("open on a read-only file succeeded, want an error")
-	}
-
-	msg := err.Error()
-	for _, want := range []string{"PRAGMA journal_mode", "profile.ReadOnly()"} {
-		if !strings.Contains(msg, want) {
-			t.Errorf("error does not mention %q: %v", want, err)
-		}
+	for _, tt := range tests {
+		t.Run(tt.name, tt.run)
 	}
 }

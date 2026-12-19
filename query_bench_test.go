@@ -6,201 +6,178 @@
 package qwr
 
 import (
-	"context"
 	"database/sql"
 	"testing"
 )
 
-// Write benchmarks measure the cost of a single INSERT through each
-// execution path. The difference between Write (direct) and Exec
-// (queued) shows the serialiser channel overhead. Async and Batch
-// measure submission cost only - actual write happens asynchronously.
-
-func BenchmarkQueryWrite(b *testing.B) {
-	mgr := benchMgr(b, nil, nil)
-	defer mgr.Close()
-	setupBenchTable(b, mgr)
-
-	for b.Loop() {
-		mgr.Query("INSERT INTO bench (name) VALUES (?)", "alice").Write()
+func BenchmarkQuery(b *testing.B) {
+	tests := []struct {
+		name     string
+		seedRows int
+		run      func(b *testing.B, mgr *Manager)
+	}{
+		{
+			name: "write",
+			run: func(b *testing.B, mgr *Manager) {
+				for b.Loop() {
+					mgr.Query("INSERT INTO bench (name) VALUES (?)", "alice").Write()
+				}
+			},
+		},
+		{
+			name: "write prepared",
+			run: func(b *testing.B, mgr *Manager) {
+				for b.Loop() {
+					mgr.Query("INSERT INTO bench (name) VALUES (?)", "alice").Prepared().Write()
+				}
+			},
+		},
+		{
+			name: "write with context",
+			run: func(b *testing.B, mgr *Manager) {
+				ctx := b.Context()
+				for b.Loop() {
+					mgr.Query("INSERT INTO bench (name) VALUES (?)", "alice").WithContext(ctx).Write()
+				}
+			},
+		},
+		{
+			name: "exec",
+			run: func(b *testing.B, mgr *Manager) {
+				for b.Loop() {
+					mgr.Query("INSERT INTO bench (name) VALUES (?)", "alice").Exec()
+				}
+			},
+		},
+		{
+			name: "exec prepared",
+			run: func(b *testing.B, mgr *Manager) {
+				for b.Loop() {
+					mgr.Query("INSERT INTO bench (name) VALUES (?)", "alice").Prepared().Exec()
+				}
+			},
+		},
+		{
+			name: "exec with context",
+			run: func(b *testing.B, mgr *Manager) {
+				ctx := b.Context()
+				for b.Loop() {
+					mgr.Query("INSERT INTO bench (name) VALUES (?)", "alice").WithContext(ctx).Exec()
+				}
+			},
+		},
+		{
+			name: "async",
+			run: func(b *testing.B, mgr *Manager) {
+				for b.Loop() {
+					mgr.Query("INSERT INTO bench (name) VALUES (?)", "alice").Async()
+				}
+			},
+		},
+		{
+			name: "batch",
+			run: func(b *testing.B, mgr *Manager) {
+				for b.Loop() {
+					mgr.Query("INSERT INTO bench (name) VALUES (?)", "alice").Batch()
+				}
+			},
+		},
+		{
+			name:     "read",
+			seedRows: 100,
+			run: func(b *testing.B, mgr *Manager) {
+				for b.Loop() {
+					rows, err := mgr.Query("SELECT id, name FROM bench").Read()
+					if err != nil {
+						b.Fatal(err)
+					}
+					rows.Close()
+				}
+			},
+		},
+		{
+			name:     "read prepared",
+			seedRows: 100,
+			run: func(b *testing.B, mgr *Manager) {
+				for b.Loop() {
+					rows, err := mgr.Query("SELECT id, name FROM bench").Prepared().Read()
+					if err != nil {
+						b.Fatal(err)
+					}
+					rows.Close()
+				}
+			},
+		},
+		{
+			name:     "read with context",
+			seedRows: 100,
+			run: func(b *testing.B, mgr *Manager) {
+				ctx := b.Context()
+				for b.Loop() {
+					rows, err := mgr.Query("SELECT id, name FROM bench").WithContext(ctx).Read()
+					if err != nil {
+						b.Fatal(err)
+					}
+					rows.Close()
+				}
+			},
+		},
+		{
+			name:     "read close",
+			seedRows: 100,
+			run: func(b *testing.B, mgr *Manager) {
+				for b.Loop() {
+					mgr.Query("SELECT id, name FROM bench").ReadClose(func(rows *sql.Rows) error {
+						for rows.Next() {
+							var id int
+							var name string
+							rows.Scan(&id, &name)
+						}
+						return nil
+					})
+				}
+			},
+		},
+		{
+			name:     "read row",
+			seedRows: 10,
+			run: func(b *testing.B, mgr *Manager) {
+				for b.Loop() {
+					row, err := mgr.Query("SELECT name FROM bench WHERE id = ?", 1).ReadRow()
+					if err != nil {
+						b.Fatal(err)
+					}
+					var name string
+					row.Scan(&name)
+				}
+			},
+		},
+		{
+			name:     "read row prepared",
+			seedRows: 10,
+			run: func(b *testing.B, mgr *Manager) {
+				for b.Loop() {
+					row, err := mgr.Query("SELECT name FROM bench WHERE id = ?", 1).Prepared().ReadRow()
+					if err != nil {
+						b.Fatal(err)
+					}
+					var name string
+					row.Scan(&name)
+				}
+			},
+		},
 	}
-}
 
-func BenchmarkQueryWritePrepared(b *testing.B) {
-	mgr := benchMgr(b, nil, nil)
-	defer mgr.Close()
-	setupBenchTable(b, mgr)
-
-	for b.Loop() {
-		mgr.Query("INSERT INTO bench (name) VALUES (?)", "alice").Prepared().Write()
-	}
-}
-
-func BenchmarkQueryWriteWithContext(b *testing.B) {
-	mgr := benchMgr(b, nil, nil)
-	defer mgr.Close()
-	setupBenchTable(b, mgr)
-
-	ctx := context.Background()
-	for b.Loop() {
-		mgr.Query("INSERT INTO bench (name) VALUES (?)", "alice").WithContext(ctx).Write()
-	}
-}
-
-func BenchmarkQueryExec(b *testing.B) {
-	mgr := benchMgr(b, nil, nil)
-	defer mgr.Close()
-	setupBenchTable(b, mgr)
-
-	for b.Loop() {
-		mgr.Query("INSERT INTO bench (name) VALUES (?)", "alice").Exec()
-	}
-}
-
-func BenchmarkQueryExecPrepared(b *testing.B) {
-	mgr := benchMgr(b, nil, nil)
-	defer mgr.Close()
-	setupBenchTable(b, mgr)
-
-	for b.Loop() {
-		mgr.Query("INSERT INTO bench (name) VALUES (?)", "alice").Prepared().Exec()
-	}
-}
-
-func BenchmarkQueryExecWithContext(b *testing.B) {
-	mgr := benchMgr(b, nil, nil)
-	defer mgr.Close()
-	setupBenchTable(b, mgr)
-
-	ctx := context.Background()
-	for b.Loop() {
-		mgr.Query("INSERT INTO bench (name) VALUES (?)", "alice").WithContext(ctx).Exec()
-	}
-}
-
-// Async measures submission cost only - the write is dispatched to the
-// worker and completes later. Errors surface via the error queue.
-func BenchmarkQueryAsync(b *testing.B) {
-	mgr := benchMgr(b, nil, nil)
-	defer mgr.Close()
-	setupBenchTable(b, mgr)
-
-	for b.Loop() {
-		mgr.Query("INSERT INTO bench (name) VALUES (?)", "alice").Async()
-	}
-}
-
-// Batch measures the cost of appending to the batch collector. The actual
-// write is deferred until the batch flushes by size or timeout.
-func BenchmarkQueryBatch(b *testing.B) {
-	mgr := benchMgr(b, nil, nil)
-	defer mgr.Close()
-	setupBenchTable(b, mgr)
-
-	for b.Loop() {
-		mgr.Query("INSERT INTO bench (name) VALUES (?)", "alice").Batch()
-	}
-}
-
-// Read benchmarks measure query cost against a pre-seeded table.
-// The difference between plain and prepared variants shows the
-// parsing overhead that the statement cache eliminates.
-
-func BenchmarkQueryRead(b *testing.B) {
-	mgr := benchMgr(b, nil, nil)
-	defer mgr.Close()
-	setupBenchTable(b, mgr)
-	seedBenchRows(b, mgr, 100)
-
-	for b.Loop() {
-		rows, err := mgr.Query("SELECT id, name FROM bench").Read()
-		if err != nil {
-			b.Fatal(err)
-		}
-		rows.Close()
-	}
-}
-
-func BenchmarkQueryReadPrepared(b *testing.B) {
-	mgr := benchMgr(b, nil, nil)
-	defer mgr.Close()
-	setupBenchTable(b, mgr)
-	seedBenchRows(b, mgr, 100)
-
-	for b.Loop() {
-		rows, err := mgr.Query("SELECT id, name FROM bench").Prepared().Read()
-		if err != nil {
-			b.Fatal(err)
-		}
-		rows.Close()
-	}
-}
-
-func BenchmarkQueryReadWithContext(b *testing.B) {
-	mgr := benchMgr(b, nil, nil)
-	defer mgr.Close()
-	setupBenchTable(b, mgr)
-	seedBenchRows(b, mgr, 100)
-
-	ctx := context.Background()
-	for b.Loop() {
-		rows, err := mgr.Query("SELECT id, name FROM bench").WithContext(ctx).Read()
-		if err != nil {
-			b.Fatal(err)
-		}
-		rows.Close()
-	}
-}
-
-// ReadClose includes row iteration cost - measures the full read cycle
-// that most application code actually performs.
-func BenchmarkQueryReadClose(b *testing.B) {
-	mgr := benchMgr(b, nil, nil)
-	defer mgr.Close()
-	setupBenchTable(b, mgr)
-	seedBenchRows(b, mgr, 100)
-
-	for b.Loop() {
-		mgr.Query("SELECT id, name FROM bench").ReadClose(func(rows *sql.Rows) error {
-			for rows.Next() {
-				var id int
-				var name string
-				rows.Scan(&id, &name)
+	for _, tt := range tests {
+		b.Run(tt.name, func(b *testing.B) {
+			mgr := benchMgr(b, nil, nil)
+			defer mgr.Close()
+			setupBenchTable(b, mgr)
+			if tt.seedRows > 0 {
+				seedBenchRows(b, mgr, tt.seedRows)
 			}
-			return nil
+			tt.run(b, mgr)
 		})
-	}
-}
-
-func BenchmarkQueryReadRow(b *testing.B) {
-	mgr := benchMgr(b, nil, nil)
-	defer mgr.Close()
-	setupBenchTable(b, mgr)
-	seedBenchRows(b, mgr, 10)
-
-	for b.Loop() {
-		row, err := mgr.Query("SELECT name FROM bench WHERE id = ?", 1).ReadRow()
-		if err != nil {
-			b.Fatal(err)
-		}
-		var name string
-		row.Scan(&name)
-	}
-}
-
-func BenchmarkQueryReadRowPrepared(b *testing.B) {
-	mgr := benchMgr(b, nil, nil)
-	defer mgr.Close()
-	setupBenchTable(b, mgr)
-	seedBenchRows(b, mgr, 10)
-
-	for b.Loop() {
-		row, err := mgr.Query("SELECT name FROM bench WHERE id = ?", 1).Prepared().ReadRow()
-		if err != nil {
-			b.Fatal(err)
-		}
-		var name string
-		row.Scan(&name)
 	}
 }
 

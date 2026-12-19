@@ -7,7 +7,6 @@
 package qwr
 
 import (
-	"context"
 	"database/sql"
 	"testing"
 
@@ -99,7 +98,7 @@ func BenchmarkProfiles(b *testing.B) {
 			// within a single transaction, as used by task positioning
 			// and document versioning in llmd.
 			b.Run("MixedWorkload", func(b *testing.B) {
-				ctx := context.Background()
+				ctx := b.Context()
 				for b.Loop() {
 					mgr.TransactionFunc(func(tx *sql.Tx) (any, error) {
 						var maxID int

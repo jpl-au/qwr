@@ -5,9 +5,13 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/jpl-au/qwr/profile"
 )
 
 // injectFailure pushes a synthetic failed async query into the actor's failure
@@ -25,6 +29,14 @@ func injectFailure(mgr *Manager, jobID JobID, dispatch DispatchMode, err error) 
 		result:   jobResult{id: jobID, err: err},
 		dispatch: dispatch,
 	}
+}
+
+// injectCompletion pushes a synthetic completion for an arbitrary job through
+// the failure router. It mirrors injectFailure but lets a test choose the job
+// shape (ctx-tier, combined inline group, batch) rather than a bare query.
+func injectCompletion(mgr *Manager, j job, res jobResult, dispatch DispatchMode) {
+	mgr.actor.acquire()
+	mgr.actor.done <- completion{job: j, result: res, dispatch: dispatch}
 }
 
 // eventually polls cond until it returns true or a short deadline elapses,
@@ -67,7 +79,6 @@ func testDSN(t *testing.T) string {
 // memDSN returns a unique shared-cache in-memory DSN, for the few tests that
 // specifically exercise the in-memory backend: the synctest determinism suite
 // (which must avoid real disk I/O) and the memory arm of the backend matrix.
-// rand.Text() provides a secure, random string (available from Go 1.24).
 func memDSN(t *testing.T) string {
 	t.Helper()
 	return fmt.Sprintf("file:test_%s?mode=memory&cache=shared", rand.Text())
@@ -141,64 +152,410 @@ func eachBackend(t *testing.T, fn func(t *testing.T, dsn string)) {
 	}
 }
 
-// TestNewSQLNilWriterStaysDisabled verifies a nil connection passed to NewSQL
-// keeps that side disabled. Regression test: the "both flags unset -> enable
-// both" default ran after the nil-disable and resurrected the writer with no
-// database, so Open failed with a baffling driver error.
-func TestNewSQLNilWriterStaysDisabled(t *testing.T) {
-	reader, err := sql.Open("sqlite", testDSN(t))
-	if err != nil {
-		t.Fatalf("open reader: %v", err)
+func TestNew(t *testing.T) {
+	tests := []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{
+			name: "rejects multiple options",
+			run: func(t *testing.T) {
+				if _, err := New(testDSN(t), Options{}, Options{}).Open(); err == nil {
+					t.Error("New with two Options should error at Open, got nil")
+				}
+			},
+		},
 	}
 
-	mgr, err := NewSQL(reader, nil, Options{}).Open()
-	if err != nil {
-		t.Fatalf("NewSQL with nil writer: %v", err)
-	}
-	defer mgr.Close()
-
-	if _, err := mgr.Query("CREATE TABLE t (id INTEGER)").Exec(); !errors.Is(err, ErrWriterDisabled) {
-		t.Errorf("write with nil writer err = %v, want ErrWriterDisabled", err)
-	}
-
-	row, err := mgr.Query("SELECT 1").ReadRow()
-	if err != nil {
-		t.Fatalf("read with nil writer: %v", err)
-	}
-	var n int
-	if err := row.Scan(&n); err != nil || n != 1 {
-		t.Errorf("read scan = (%d, %v), want (1, nil)", n, err)
+	for _, tt := range tests {
+		t.Run(tt.name, tt.run)
 	}
 }
 
-// TestMemoryPathRejected verifies a bare :memory: main database is rejected
-// at Open, matching the attachment rule: every pooled connection would get
-// its own private database, so reads could never see writes.
-func TestMemoryPathRejected(t *testing.T) {
-	if _, err := New(":memory:").Open(); !errors.Is(err, ErrMemoryPath) {
-		t.Fatalf("New(\":memory:\").Open() err = %v, want ErrMemoryPath", err)
+func TestNewSQL(t *testing.T) {
+	tests := []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{
+			name: "nil writer keeps writer disabled",
+			run: func(t *testing.T) {
+				reader, err := sql.Open("sqlite", testDSN(t))
+				if err != nil {
+					t.Fatalf("open reader: %v", err)
+				}
+
+				mgr, err := NewSQL(reader, nil, Options{}).Open()
+				if err != nil {
+					t.Fatalf("NewSQL with nil writer: %v", err)
+				}
+				defer mgr.Close()
+
+				if _, err := mgr.Query("CREATE TABLE t (id INTEGER)").Exec(); !errors.Is(err, ErrWriterDisabled) {
+					t.Errorf("write with nil writer err = %v, want ErrWriterDisabled", err)
+				}
+
+				row, err := mgr.Query("SELECT 1").ReadRow()
+				if err != nil {
+					t.Fatalf("read with nil writer: %v", err)
+				}
+				var n int
+				if err := row.Scan(&n); err != nil || n != 1 {
+					t.Errorf("read scan = (%d, %v), want (1, nil)", n, err)
+				}
+			},
+		},
+		{
+			name: "rejects multiple options",
+			run: func(t *testing.T) {
+				reader, err := sql.Open("sqlite", testDSN(t))
+				if err != nil {
+					t.Fatalf("open reader: %v", err)
+				}
+				defer reader.Close()
+				if _, err := NewSQL(reader, nil, Options{}, Options{}).Open(); err == nil {
+					t.Error("NewSQL with two Options should error at Open, got nil")
+				}
+			},
+		},
+		{
+			name: "rejects shared connection",
+			run: func(t *testing.T) {
+				db, err := sql.Open("sqlite", testDSN(t))
+				if err != nil {
+					t.Fatalf("open: %v", err)
+				}
+				defer db.Close()
+
+				if _, err := NewSQL(db, db).Open(); !errors.Is(err, ErrSharedConnection) {
+					t.Errorf("NewSQL(db, db).Open() err = %v, want ErrSharedConnection", err)
+				}
+			},
+		},
+		{
+			name: "failed Open closes supplied connections",
+			run: func(t *testing.T) {
+				reader, err := sql.Open("sqlite", testDSN(t))
+				if err != nil {
+					t.Fatalf("open reader: %v", err)
+				}
+				writer, err := sql.Open("sqlite", testDSN(t))
+				if err != nil {
+					t.Fatalf("open writer: %v", err)
+				}
+
+				if _, err := NewSQL(reader, writer, Options{WarnQueueDepthPct: 150}).Open(); err == nil {
+					t.Fatal("expected Open to fail for an out-of-range WarnQueueDepthPct")
+				}
+
+				if pingErr := reader.Ping(); pingErr == nil {
+					t.Error("reader connection still open after a failed Open; ownership contract says qwr closes what it was given")
+				}
+				if pingErr := writer.Ping(); pingErr == nil {
+					t.Error("writer connection still open after a failed Open; ownership contract says qwr closes what it was given")
+				}
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, tt.run)
 	}
 }
 
-// TestOpenSingleUse verifies a builder is single-use: a second Open returns
-// ErrBuilderConsumed rather than leaking the first generation's goroutines.
-func TestOpenSingleUse(t *testing.T) {
-	b := New(testDSN(t))
-	mgr, err := b.Open()
-	if err != nil {
-		t.Fatalf("first Open: %v", err)
-	}
-	defer mgr.Close()
+func TestOpen(t *testing.T) {
+	tests := []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{
+			name: "rejects bare memory path",
+			run: func(t *testing.T) {
+				if _, err := New(":memory:").Open(); !errors.Is(err, ErrMemoryPath) {
+					t.Fatalf("New(\":memory:\").Open() err = %v, want ErrMemoryPath", err)
+				}
+			},
+		},
+		{
+			name: "rejects private memory URI forms",
+			run: func(t *testing.T) {
+				for _, path := range []string{"file::memory:", "file:audit_mem?mode=memory"} {
+					mgr, err := New(path).Open()
+					if err == nil {
+						mgr.Close()
+					}
+					if !errors.Is(err, ErrMemoryPath) {
+						t.Errorf("New(%q).Open() = %v, want ErrMemoryPath", path, err)
+					}
+				}
+			},
+		},
+		{
+			name: "builder is single-use",
+			run: func(t *testing.T) {
+				b := New(testDSN(t))
+				mgr, err := b.Open()
+				if err != nil {
+					t.Fatalf("first Open: %v", err)
+				}
+				defer mgr.Close()
 
-	if _, err := b.Open(); !errors.Is(err, ErrBuilderConsumed) {
-		t.Errorf("second Open err = %v, want ErrBuilderConsumed", err)
+				if _, err := b.Open(); !errors.Is(err, ErrBuilderConsumed) {
+					t.Errorf("second Open err = %v, want ErrBuilderConsumed", err)
+				}
+			},
+		},
+		{
+			name: "creates parent directory for file URI",
+			run: func(t *testing.T) {
+				t.Chdir(t.TempDir())
+
+				dir := t.TempDir()
+				path := "file:" + filepath.Join(dir, "sub", "app.db")
+				mgr, err := New(path).Open()
+
+				if _, statErr := os.Stat("file:"); statErr == nil {
+					t.Error("Open created stray directory named file:")
+				}
+				if err != nil {
+					t.Fatalf("Open: %v", err)
+				}
+				defer mgr.Close()
+
+				if _, err := mgr.Query("CREATE TABLE t (id INTEGER)").Exec(); err != nil {
+					t.Fatalf("write: %v", err)
+				}
+				if _, statErr := os.Stat(filepath.Join(dir, "sub", "app.db")); statErr != nil {
+					t.Errorf("database file not created at URI path: %v", statErr)
+				}
+			},
+		},
+		{
+			name: "escapes query metacharacter with pragma-free profile",
+			run: func(t *testing.T) {
+				dir := t.TempDir()
+				path := filepath.Join(dir, "my?db.sqlite")
+
+				mgr, err := New(path).Reader(profile.New().WithMaxOpenConns(2)).Open()
+				if err != nil {
+					t.Fatalf("open: %v", err)
+				}
+				defer mgr.Close()
+				setupTable(t, mgr)
+				if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (1, 'a')").Exec(); err != nil {
+					t.Fatalf("insert: %v", err)
+				}
+
+				row, err := mgr.Query("SELECT COUNT(*) FROM users").ReadRow()
+				if err != nil {
+					t.Fatalf("read: %v", err)
+				}
+				var got int
+				if err := row.Scan(&got); err != nil {
+					t.Fatalf("scan: %v", err)
+				}
+				if got != 1 {
+					t.Errorf("count = %d, want 1", got)
+				}
+				if _, statErr := os.Stat(filepath.Join(dir, "my")); statErr == nil {
+					t.Errorf("stray database file %q created", filepath.Join(dir, "my"))
+				}
+			},
+		},
+		{
+			name: "resolves relative path",
+			run: func(t *testing.T) {
+				dir := t.TempDir()
+				t.Chdir(dir)
+
+				if err := os.MkdirAll(".llmd", 0755); err != nil {
+					t.Fatal(err)
+				}
+
+				mgr, err := New(".llmd/test.db").Open()
+				if err != nil {
+					t.Fatalf("failed to open with relative path: %v", err)
+				}
+				defer mgr.Close()
+
+				if _, err := mgr.Query("CREATE TABLE t (id INTEGER)").Write(); err != nil {
+					t.Fatalf("failed to create table: %v", err)
+				}
+				if _, err := os.Stat(filepath.Join(dir, ".llmd", "test.db")); err != nil {
+					t.Fatalf("database file not created: %v", err)
+				}
+			},
+		},
+		{
+			name: "applies writer profile page size on fresh file",
+			run: func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "fresh.db")
+				mgr, err := New(path).Open()
+				if err != nil {
+					t.Fatalf("open: %v", err)
+				}
+
+				setupTable(t, mgr)
+				if err := mgr.Close(); err != nil {
+					t.Fatalf("close: %v", err)
+				}
+
+				db, err := sql.Open("sqlite", "file:"+path)
+				if err != nil {
+					t.Fatalf("raw open: %v", err)
+				}
+				defer db.Close()
+				db.SetMaxOpenConns(1)
+
+				var n int
+				if err := db.QueryRow("SELECT COUNT(*) FROM users").Scan(&n); err != nil {
+					t.Fatalf("read: %v", err)
+				}
+				var pageSize int
+				if err := db.QueryRow("PRAGMA page_size").Scan(&pageSize); err != nil {
+					t.Fatalf("page_size: %v", err)
+				}
+				if pageSize != 8192 {
+					t.Errorf("fresh database page_size = %d, want 8192 (WriteBalanced)", pageSize)
+				}
+			},
+		},
+		{
+			name: "forces writer max open connections to one",
+			run: func(t *testing.T) {
+				mgr, err := New(testDSN(t)).
+					Writer(profile.WriteBalanced().WithMaxOpenConns(5)).
+					Open()
+				if err != nil {
+					t.Fatalf("open: %v", err)
+				}
+				defer mgr.Close()
+
+				if got := mgr.writer.Stats().MaxOpenConnections; got != 1 {
+					t.Errorf("writer MaxOpenConnections = %d, want 1", got)
+				}
+			},
+		},
+		{
+			name: "concurrent cold start creates shared file once",
+			run: func(t *testing.T) {
+				const openers = 16
+
+				path := filepath.Join(t.TempDir(), "coldstart.db")
+				if _, err := os.Stat(path); err == nil {
+					t.Fatal("database must not exist before cold start")
+				}
+
+				var wg sync.WaitGroup
+				start := make(chan struct{})
+				errs := make([]error, openers)
+				mgrs := make([]*Manager, openers)
+
+				for i := range openers {
+					wg.Go(func() {
+						<-start
+						mgrs[i], errs[i] = New(path).
+							Reader(profile.ReadBalanced()).
+							Writer(profile.WriteBalanced()).
+							Open()
+					})
+				}
+
+				close(start)
+				wg.Wait()
+
+				var failed int
+				for i, err := range errs {
+					if err != nil {
+						failed++
+						if failed == 1 {
+							t.Errorf("opener %d failed: %v", i, err)
+						}
+						continue
+					}
+					defer mgrs[i].Close()
+				}
+				if failed > 0 {
+					t.Errorf("%d of %d openers failed on cold start", failed, openers)
+				}
+			},
+		},
+		{
+			name: "concurrent independent managers on shared file commit all writes",
+			run: func(t *testing.T) {
+				const (
+					writers      = 8
+					perWriter    = 5
+					wantRowCount = writers * perWriter
+				)
+
+				path := filepath.Join(t.TempDir(), "shared.db")
+
+				setup, err := New(path).Writer(profile.WriteBalanced()).Open()
+				if err != nil {
+					t.Fatalf("open: %v", err)
+				}
+				if _, err := setup.Query("CREATE TABLE entries (id INTEGER PRIMARY KEY, writer INTEGER)").Exec(); err != nil {
+					t.Fatalf("create table: %v", err)
+				}
+				if err := setup.Close(); err != nil {
+					t.Fatalf("close setup: %v", err)
+				}
+
+				var wg sync.WaitGroup
+				start := make(chan struct{})
+				errs := make([]error, writers)
+
+				for w := range writers {
+					wg.Go(func() {
+						mgr, err := New(path).
+							Reader(profile.ReadBalanced()).
+							Writer(profile.WriteBalanced()).
+							Open()
+						if err != nil {
+							errs[w] = err
+							return
+						}
+						defer mgr.Close()
+
+						<-start
+						for range perWriter {
+							if _, err := mgr.Query("INSERT INTO entries (writer) VALUES (?)", w).Exec(); err != nil {
+								errs[w] = err
+								return
+							}
+						}
+					})
+				}
+
+				close(start)
+				wg.Wait()
+
+				for w, err := range errs {
+					if err != nil {
+						t.Errorf("writer %d: %v", w, err)
+					}
+				}
+
+				verify, err := New(path).Reader(profile.ReadBalanced()).Open()
+				if err != nil {
+					t.Fatalf("reopen: %v", err)
+				}
+				defer verify.Close()
+
+				if got := readCount(t, verify, "SELECT count(*) FROM entries"); got != wantRowCount {
+					t.Errorf("rows = %d, want %d", got, wantRowCount)
+				}
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, tt.run)
 	}
 }
 
-// TestCopyArgsIndependence verifies statement args handed out in a JobError do
-// not alias the source query's backing array, so mutating one cannot race the
-// other (the pending retry).
-func TestCopyArgsIndependence(t *testing.T) {
+func TestCopyArgs(t *testing.T) {
 	src := []any{"a", "b"}
 	je := queryJobError(query{id: "1", SQL: "INSERT INTO t VALUES (?, ?)", Args: src}, codedError{code: 5, msg: "database is locked"}, 0)
 	got := je.Statements[0].Args
@@ -208,99 +565,5 @@ func TestCopyArgsIndependence(t *testing.T) {
 	got[0] = "mutated"
 	if src[0] != "a" {
 		t.Error("mutating the JobError args changed the source query's args (aliased backing array)")
-	}
-}
-
-// TestTooManyOptionsRejected verifies passing more than one Options is rejected
-// at Open rather than silently discarding all but the first.
-func TestTooManyOptionsRejected(t *testing.T) {
-	if _, err := New(testDSN(t), Options{}, Options{}).Open(); err == nil {
-		t.Error("New with two Options should error at Open, got nil")
-	}
-	reader, err := sql.Open("sqlite", testDSN(t))
-	if err != nil {
-		t.Fatalf("open reader: %v", err)
-	}
-	defer reader.Close()
-	if _, err := NewSQL(reader, nil, Options{}, Options{}).Open(); err == nil {
-		t.Error("NewSQL with two Options should error at Open, got nil")
-	}
-}
-
-// TestNewSQLSharedConnectionRejected verifies the same *sql.DB for both reader
-// and writer is rejected with ErrSharedConnection.
-func TestNewSQLSharedConnectionRejected(t *testing.T) {
-	db, err := sql.Open("sqlite", testDSN(t))
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	defer db.Close()
-
-	if _, err := NewSQL(db, db).Open(); !errors.Is(err, ErrSharedConnection) {
-		t.Errorf("NewSQL(db, db).Open() err = %v, want ErrSharedConnection", err)
-	}
-}
-
-// TestQueueDepthPercentagesValidated verifies out-of-range queue-depth
-// thresholds are rejected at Open instead of silently disabling backpressure
-// monitoring: a percentage above 100 can never fire, and warn above critical
-// skips the warn band entirely.
-func TestQueueDepthPercentagesValidated(t *testing.T) {
-	cases := []struct {
-		name string
-		opts Options
-	}{
-		{"warn over 100", Options{WarnQueueDepthPct: 150}},
-		{"critical over 100", Options{CriticalQueueDepthPct: 150}},
-		{"warn above critical", Options{WarnQueueDepthPct: 90, CriticalQueueDepthPct: 50}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if _, err := New(testDSN(t), tc.opts).Open(); err == nil {
-				t.Error("expected Open to reject the misconfigured thresholds, got nil")
-			}
-		})
-	}
-
-	// A valid pair still opens.
-	mgr, err := New(testDSN(t), Options{WarnQueueDepthPct: 60, CriticalQueueDepthPct: 90}).Open()
-	if err != nil {
-		t.Fatalf("valid thresholds rejected: %v", err)
-	}
-	mgr.Close()
-}
-
-// injectCompletion pushes a synthetic completion for an arbitrary job through
-// the failure router. It mirrors injectFailure but lets a test choose the job
-// shape (ctx-tier, combined inline group, batch) rather than a bare query.
-func injectCompletion(mgr *Manager, j job, res jobResult, dispatch DispatchMode) {
-	mgr.actor.acquire()
-	mgr.actor.done <- completion{job: j, result: res, dispatch: dispatch}
-}
-
-// TestFailedOpenClosesNewSQLConnections: NewSQL's doc says the manager takes
-// full ownership of the provided connections. Open's later failure paths close
-// them via cleanup, but the early validation failures return with both
-// connections still open, so the caller cannot know the state of their handles
-// after a failed Open.
-func TestFailedOpenClosesNewSQLConnections(t *testing.T) {
-	reader, err := sql.Open("sqlite", testDSN(t))
-	if err != nil {
-		t.Fatalf("open reader: %v", err)
-	}
-	writer, err := sql.Open("sqlite", testDSN(t))
-	if err != nil {
-		t.Fatalf("open writer: %v", err)
-	}
-
-	if _, err := NewSQL(reader, writer, Options{WarnQueueDepthPct: 150}).Open(); err == nil {
-		t.Fatal("expected Open to fail for an out-of-range WarnQueueDepthPct")
-	}
-
-	if pingErr := reader.Ping(); pingErr == nil {
-		t.Error("reader connection still open after a failed Open; the ownership contract says qwr closes what it was given")
-	}
-	if pingErr := writer.Ping(); pingErr == nil {
-		t.Error("writer connection still open after a failed Open; the ownership contract says qwr closes what it was given")
 	}
 }

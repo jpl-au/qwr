@@ -10,11 +10,6 @@ import (
 	"testing"
 )
 
-// A minimal database/sql driver whose connection panics on a sentinel query and
-// behaves benignly otherwise (so profile PRAGMA application during Open still
-// succeeds). This injects a panic at exactly the point we choose, the way a real
-// driver bug or an internal panic would surface during write execution.
-
 const panicSentinel = "__PANIC__"
 
 func init() {
@@ -68,56 +63,57 @@ func (emptyRows) Columns() []string         { return nil }
 func (emptyRows) Close() error              { return nil }
 func (emptyRows) Next([]driver.Value) error { return io.EOF }
 
-// TestWorkerSurvivesPanic verifies that a panic during write execution is
-// recovered: it fails just that job (with ErrJobPanicked) and the worker keeps
-// running, rather than escaping the worker goroutine and crashing the process.
-func TestWorkerSurvivesPanic(t *testing.T) {
-	writer, err := sql.Open("qwrpanic", "")
-	if err != nil {
-		t.Fatalf("open writer: %v", err)
-	}
-	mgr, err := NewSQL(nil, writer).Open()
-	if err != nil {
-		t.Fatalf("manager open: %v", err)
-	}
-	defer mgr.Close()
+func TestRunJob(t *testing.T) {
+	tests := []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{
+			name: "recovers driver panic and keeps worker alive",
+			run: func(t *testing.T) {
+				writer, err := sql.Open("qwrpanic", "")
+				if err != nil {
+					t.Fatalf("open writer: %v", err)
+				}
+				mgr, err := NewSQL(nil, writer).Open()
+				if err != nil {
+					t.Fatalf("open: %v", err)
+				}
+				defer mgr.Close()
 
-	// A write that panics inside the driver must come back as a failed job, not
-	// crash the process.
-	_, err = mgr.Query("INSERT INTO t (a) VALUES (?) /* "+panicSentinel+" */", 1).Exec()
-	if err == nil {
-		t.Fatal("expected the panicking job to return an error")
+				_, err = mgr.Query("INSERT INTO t (a) VALUES (?) /* "+panicSentinel+" */", 1).Exec()
+				if !errors.Is(err, ErrJobPanicked) {
+					t.Fatalf("got %v, want ErrJobPanicked", err)
+				}
+				if _, err := mgr.Query("INSERT INTO t (a) VALUES (?)", 2).Exec(); err != nil {
+					t.Fatalf("follow-up job after panic failed: %v", err)
+				}
+			},
+		},
+		{
+			name: "panicked batch routes member statements to dead-letter queue",
+			run: func(t *testing.T) {
+				mgr := newTestMgr(t, Options{})
+				defer mgr.Close()
+
+				q1 := query{id: nextJobID(), SQL: "INSERT INTO users (id) VALUES (1)"}
+				q2 := query{id: nextJobID(), SQL: "INSERT INTO users (id) VALUES (2)"}
+				injectCompletion(mgr,
+					bareBatch{batch: batchJob{Queries: []query{q1, q2}, id: nextJobID()}},
+					jobResult{err: ErrJobPanicked}, DispatchAsync)
+
+				if !eventually(func() bool {
+					_, f1 := mgr.ErrorByID(q1.id)
+					_, f2 := mgr.ErrorByID(q2.id)
+					return f1 && f2
+				}) {
+					t.Fatal("panicked batch members not captured in failure queue")
+				}
+			},
+		},
 	}
-	if !errors.Is(err, ErrJobPanicked) {
-		t.Fatalf("expected ErrJobPanicked, got: %v", err)
-	}
 
-	// The worker must still be alive: a subsequent benign write succeeds.
-	if _, err := mgr.Query("INSERT INTO t (a) VALUES (?)", 2).Exec(); err != nil {
-		t.Fatalf("worker did not survive the panic; follow-up job failed: %v", err)
-	}
-}
-
-// TestPanickedBatchRoutesMembersToFailureQueues: a panic recovered by runJob
-// produces a completion whose value is nil, so the batch's dispositions have
-// no *batchResult to read. AGENTS.md's backstop says async failures are
-// always captured; the members must be findable under the job IDs the caller
-// was given, as the shutdown abandonment path already guarantees.
-func TestPanickedBatchRoutesMembersToFailureQueues(t *testing.T) {
-	mgr := newTestMgr(t, Options{})
-	defer mgr.Close()
-
-	q1 := query{id: nextJobID(), SQL: "INSERT INTO users (id) VALUES (1)"}
-	q2 := query{id: nextJobID(), SQL: "INSERT INTO users (id) VALUES (2)"}
-	injectCompletion(mgr,
-		bareBatch{batch: batchJob{Queries: []query{q1, q2}, id: nextJobID()}},
-		jobResult{err: ErrJobPanicked}, DispatchAsync)
-
-	if !eventually(func() bool {
-		_, f1 := mgr.ErrorByID(q1.id)
-		_, f2 := mgr.ErrorByID(q2.id)
-		return f1 && f2
-	}) {
-		t.Fatal("panicked batch left no member statements in the failure queues; the writes vanished without a trace")
+	for _, tt := range tests {
+		t.Run(tt.name, tt.run)
 	}
 }

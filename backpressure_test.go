@@ -7,10 +7,6 @@ import (
 	"time"
 )
 
-// captureEvents subscribes to the queue backpressure events and returns the
-// captured slice plus its guarding mutex. Backpressure events are emitted
-// synchronously from the submit / dequeue path, so the slice is fully populated
-// once the operation under test returns.
 func captureQueueEvents(events *eventBus) (*[]Event, *sync.Mutex) {
 	var mu sync.Mutex
 	captured := &[]Event{}
@@ -32,110 +28,113 @@ func enqueueN(t *testing.T, a *actor, n int) {
 	}
 }
 
-// TestQueueDepthBackpressureEvents verifies the state-edge crossings: a warn
-// event when the depth first reaches the warn threshold, a critical event at the
-// critical threshold, and a drained event when the depth falls back below the
-// warn line. The actor's loop is not started, so the queue fills
-// deterministically and stays filled until the test drains it by hand.
-func TestQueueDepthBackpressureEvents(t *testing.T) {
-	events := newEventBus(nil)
-	defer events.close()
-
-	// queueDepth 10 -> warnAt 7, criticalAt 9.
-	a := newActor(nil, 10, events, nil, Options{
-		QueueSubmitTimeout:    time.Second,
-		WarnQueueDepthPct:     70,
-		CriticalQueueDepthPct: 90,
-	})
-
-	captured, mu := captureQueueEvents(events)
-
-	// Fill to capacity. Warn fires at depth 7, critical at depth 9.
-	enqueueN(t, a, 10)
-
-	assertTypes := func(want []EventType) {
-		t.Helper()
-		mu.Lock()
-		defer mu.Unlock()
-		if len(*captured) != len(want) {
-			t.Fatalf("got %d events %v, want %d %v", len(*captured), typesOf(*captured), len(want), want)
-		}
-		for i, w := range want {
-			if (*captured)[i].Type != w {
-				t.Errorf("event %d = %v, want %v", i, (*captured)[i].Type, w)
-			}
-		}
-	}
-
-	assertTypes([]EventType{EventQueueDepthWarn, EventQueueDepthCritical})
-
-	// The warn event reported its depth and the capacity.
-	mu.Lock()
-	warn := (*captured)[0]
-	mu.Unlock()
-	if warn.Depth != 7 {
-		t.Errorf("warn Depth = %d, want 7", warn.Depth)
-	}
-	if warn.Capacity != 10 {
-		t.Errorf("warn Capacity = %d, want 10", warn.Capacity)
-	}
-
-	// Drain four items (depth 10 -> 6), crossing back below warnAt: one drained.
-	for range 4 {
-		<-a.queue
-		a.checkDepth()
-	}
-	assertTypes([]EventType{EventQueueDepthWarn, EventQueueDepthCritical, EventQueueDrained})
-}
-
-// TestQueueFullEvent verifies that a submission rejected because the queue is at
-// capacity emits EventQueueFull and returns ErrQueueTimeout.
-func TestQueueFullEvent(t *testing.T) {
-	events := newEventBus(nil)
-	defer events.close()
-
-	// Zero-capacity queue, no running loop: every submit times out at once.
-	a := newActor(nil, 0, events, nil, Options{QueueSubmitTimeout: 10 * time.Millisecond})
-	captured, mu := captureQueueEvents(events)
-
-	err := a.enqueue(nil, workItem{job: bareQuery{query: query{SQL: "x"}}, dispatch: DispatchAsync})
-	if err != ErrQueueTimeout {
-		t.Fatalf("enqueue err = %v, want ErrQueueTimeout", err)
-	}
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(*captured) != 1 || (*captured)[0].Type != EventQueueFull {
-		t.Fatalf("got %v, want a single EventQueueFull", typesOf(*captured))
-	}
-}
-
-// TestBackpressureDisabled verifies that a negative threshold percentage
-// disables the corresponding event.
-func TestBackpressureDisabled(t *testing.T) {
-	events := newEventBus(nil)
-	defer events.close()
-
-	a := newActor(nil, 10, events, nil, Options{
-		QueueSubmitTimeout:    time.Second,
-		WarnQueueDepthPct:     -1,
-		CriticalQueueDepthPct: -1,
-	})
-	captured, mu := captureQueueEvents(events)
-
-	enqueueN(t, a, 10)
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(*captured) != 0 {
-		t.Errorf("got %v, want no backpressure events when disabled", typesOf(*captured))
-	}
-}
-
 func typesOf(events []Event) []EventType {
 	ts := make([]EventType, len(events))
 	for i, e := range events {
 		ts[i] = e.Type
 	}
 	return ts
+}
+
+func TestCheckDepth(t *testing.T) {
+	tests := []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{
+			name: "emits warn, critical and drained transitions",
+			run: func(t *testing.T) {
+				events := newEventBus(nil)
+				defer events.close()
+
+				a := newActor(nil, 10, events, nil, Options{
+					QueueSubmitTimeout:    time.Second,
+					WarnQueueDepthPct:     70,
+					CriticalQueueDepthPct: 90,
+				})
+
+				captured, mu := captureQueueEvents(events)
+				enqueueN(t, a, 10)
+
+				assertTypes := func(want []EventType) {
+					t.Helper()
+					mu.Lock()
+					defer mu.Unlock()
+					if len(*captured) != len(want) {
+						t.Fatalf("got %d events %v, want %d %v", len(*captured), typesOf(*captured), len(want), want)
+					}
+					for i, w := range want {
+						if (*captured)[i].Type != w {
+							t.Errorf("event %d = %v, want %v", i, (*captured)[i].Type, w)
+						}
+					}
+				}
+
+				assertTypes([]EventType{EventQueueDepthWarn, EventQueueDepthCritical})
+
+				mu.Lock()
+				warn := (*captured)[0]
+				mu.Unlock()
+				if warn.Depth != 7 {
+					t.Errorf("warn Depth = %d, want 7", warn.Depth)
+				}
+				if warn.Capacity != 10 {
+					t.Errorf("warn Capacity = %d, want 10", warn.Capacity)
+				}
+
+				for range 4 {
+					<-a.queue
+					a.checkDepth()
+				}
+				assertTypes([]EventType{EventQueueDepthWarn, EventQueueDepthCritical, EventQueueDrained})
+			},
+		},
+		{
+			name: "emits EventQueueFull on timeout",
+			run: func(t *testing.T) {
+				events := newEventBus(nil)
+				defer events.close()
+
+				a := newActor(nil, 0, events, nil, Options{QueueSubmitTimeout: 10 * time.Millisecond})
+				captured, mu := captureQueueEvents(events)
+
+				err := a.enqueue(nil, workItem{job: bareQuery{query: query{SQL: "x"}}, dispatch: DispatchAsync})
+				if err != ErrQueueTimeout {
+					t.Fatalf("enqueue err = %v, want ErrQueueTimeout", err)
+				}
+
+				mu.Lock()
+				defer mu.Unlock()
+				if len(*captured) != 1 || (*captured)[0].Type != EventQueueFull {
+					t.Fatalf("got %v, want a single EventQueueFull", typesOf(*captured))
+				}
+			},
+		},
+		{
+			name: "negative thresholds disable backpressure events",
+			run: func(t *testing.T) {
+				events := newEventBus(nil)
+				defer events.close()
+
+				a := newActor(nil, 10, events, nil, Options{
+					QueueSubmitTimeout:    time.Second,
+					WarnQueueDepthPct:     -1,
+					CriticalQueueDepthPct: -1,
+				})
+				captured, mu := captureQueueEvents(events)
+
+				enqueueN(t, a, 10)
+
+				mu.Lock()
+				defer mu.Unlock()
+				if len(*captured) != 0 {
+					t.Errorf("got %v, want no backpressure events when disabled", typesOf(*captured))
+				}
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, tt.run)
+	}
 }

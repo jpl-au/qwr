@@ -10,164 +10,184 @@ import (
 	"testing"
 )
 
-func TestErrorQueuePersistence(t *testing.T) {
-	t.Run("retry queue flushes on close", func(t *testing.T) {
-		eachBackend(t, func(t *testing.T, dsn string) {
-			queueDB := filepath.Join(t.TempDir(), "retry.db")
+func TestErrorQueue(t *testing.T) {
+	tests := []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{
+			name: "retry queue flushes on close",
+			run: func(t *testing.T) {
+				eachBackend(t, func(t *testing.T, dsn string) {
+					queueDB := filepath.Join(t.TempDir(), "retry.db")
 
-			mgr, err := New(dsn).
-				RetryQueue(RetryQueueConfig{MaxSize: 100, DBPath: queueDB}).
-				Open()
-			if err != nil {
-				t.Fatalf("open: %v", err)
-			}
+					mgr, err := New(dsn).
+						RetryQueue(RetryQueueConfig{MaxSize: 100, DBPath: queueDB}).
+						Open()
+					if err != nil {
+						t.Fatalf("open: %v", err)
+					}
 
-			busy := codedError{code: 5, msg: "database is locked"}
-			injectFailure(mgr, "1", DispatchAsync, busy)
-			injectFailure(mgr, "2", DispatchAsync, busy)
+					busy := codedError{code: 5, msg: "database is locked"}
+					injectFailure(mgr, "1", DispatchAsync, busy)
+					injectFailure(mgr, "2", DispatchAsync, busy)
 
-			if err := mgr.Close(); err != nil {
-				t.Fatalf("close: %v", err)
-			}
+					if err := mgr.Close(); err != nil {
+						t.Fatalf("close: %v", err)
+					}
 
-			if got := countErrorLog(t, queueDB); got != 2 {
-				t.Errorf("retry DB has %d rows after close, want 2", got)
-			}
-		})
-	})
+					if got := countErrorLog(t, queueDB); got != 2 {
+						t.Errorf("retry DB has %d rows after close, want 2", got)
+					}
+				})
+			},
+		},
+		{
+			name: "overflow persists evicted entries",
+			run: func(t *testing.T) {
+				eachBackend(t, func(t *testing.T, dsn string) {
+					queueDB := filepath.Join(t.TempDir(), "errors.db")
 
-	t.Run("overflow persists evicted entries", func(t *testing.T) {
-		eachBackend(t, func(t *testing.T, dsn string) {
-			queueDB := filepath.Join(t.TempDir(), "errors.db")
+					mgr, err := New(dsn).
+						ErrorQueue(QueueConfig{MaxSize: 2, DBPath: queueDB}).
+						Open()
+					if err != nil {
+						t.Fatalf("open: %v", err)
+					}
+					defer mgr.Close()
 
-			mgr, err := New(dsn).
-				ErrorQueue(QueueConfig{MaxSize: 2, DBPath: queueDB}).
-				Open()
-			if err != nil {
-				t.Fatalf("open: %v", err)
-			}
-			defer mgr.Close()
+					constraint := codedError{code: 19, msg: "constraint failed"}
+					for i := 1; i <= 5; i++ {
+						injectFailure(mgr, JobID(fmt.Sprintf("%d", i)), DispatchAsync, constraint)
+					}
 
-			constraint := codedError{code: 19, msg: "constraint failed"}
-			for i := 1; i <= 5; i++ {
-				injectFailure(mgr, JobID(fmt.Sprintf("%d", i)), DispatchAsync, constraint)
-			}
+					if !eventually(func() bool { return countErrorLog(t, queueDB) == 3 }) {
+						t.Errorf("error DB has %d rows after overflow, want 3", countErrorLog(t, queueDB))
+					}
+				})
+			},
+		},
+		{
+			name: "audit log applies profile and sqlite timestamps",
+			run: func(t *testing.T) {
+				queueDB := filepath.Join(t.TempDir(), "nested", "errors.db")
 
-			if !eventually(func() bool { return countErrorLog(t, queueDB) == 3 }) {
-				t.Errorf("error DB has %d rows after overflow, want 3", countErrorLog(t, queueDB))
-			}
-		})
-	})
+				mgr, err := New(testDSN(t)).
+					ErrorQueue(QueueConfig{MaxSize: 10, DBPath: queueDB}).
+					Open()
+				if err != nil {
+					t.Fatalf("open: %v", err)
+				}
+				injectFailure(mgr, "1", DispatchAsync, codedError{code: 19, msg: "constraint failed"})
+				if err := mgr.Close(); err != nil {
+					t.Fatalf("close: %v", err)
+				}
 
-	t.Run("audit log applies profile and sqlite timestamps", func(t *testing.T) {
-		queueDB := filepath.Join(t.TempDir(), "nested", "errors.db")
+				db, err := sql.Open("sqlite", queueDB)
+				if err != nil {
+					t.Fatalf("open queue db: %v", err)
+				}
+				defer db.Close()
 
-		mgr, err := New(testDSN(t)).
-			ErrorQueue(QueueConfig{MaxSize: 10, DBPath: queueDB}).
-			Open()
-		if err != nil {
-			t.Fatalf("open: %v", err)
-		}
-		injectFailure(mgr, "1", DispatchAsync, codedError{code: 19, msg: "constraint failed"})
-		if err := mgr.Close(); err != nil {
-			t.Fatalf("close: %v", err)
-		}
+				var pageSize int
+				if err := db.QueryRow("PRAGMA page_size").Scan(&pageSize); err != nil {
+					t.Fatalf("page_size: %v", err)
+				}
+				if pageSize != 8192 {
+					t.Errorf("page_size = %d, want 8192", pageSize)
+				}
 
-		db, err := sql.Open("sqlite", queueDB)
-		if err != nil {
-			t.Fatalf("open queue db: %v", err)
-		}
-		defer db.Close()
+				var readable int
+				if err := db.QueryRow("SELECT COUNT(*) FROM error_log WHERE datetime(first_error_at) IS NOT NULL AND datetime(last_error_at) IS NOT NULL").Scan(&readable); err != nil {
+					t.Fatalf("count readable timestamps: %v", err)
+				}
+				if readable != 1 {
+					t.Errorf("rows with datetime()-readable timestamps = %d, want 1", readable)
+				}
+			},
+		},
+		{
+			name: "unwritable path degrades to in-memory",
+			run: func(t *testing.T) {
+				roDir := filepath.Join(t.TempDir(), "ro")
+				if err := os.Mkdir(roDir, 0o500); err != nil {
+					t.Fatalf("mkdir: %v", err)
+				}
+				badPath := filepath.Join(roDir, "errors.db")
 
-		var pageSize int
-		if err := db.QueryRow("PRAGMA page_size").Scan(&pageSize); err != nil {
-			t.Fatalf("page_size: %v", err)
-		}
-		if pageSize != 8192 {
-			t.Errorf("page_size = %d, want 8192", pageSize)
-		}
+				mgr, err := New(testDSN(t)).
+					ErrorQueue(QueueConfig{MaxSize: 10, DBPath: badPath}).
+					Open()
+				if err != nil {
+					t.Fatalf("manager should open despite unwritable queue DB: %v", err)
+				}
 
-		var readable int
-		if err := db.QueryRow("SELECT COUNT(*) FROM error_log WHERE datetime(first_error_at) IS NOT NULL AND datetime(last_error_at) IS NOT NULL").Scan(&readable); err != nil {
-			t.Fatalf("count readable timestamps: %v", err)
-		}
-		if readable != 1 {
-			t.Errorf("rows with datetime()-readable timestamps = %d, want 1", readable)
-		}
-	})
+				injectFailure(mgr, "1", DispatchAsync, codedError{code: 19, msg: "constraint"})
 
-	t.Run("unwritable path degrades to in-memory", func(t *testing.T) {
-		roDir := filepath.Join(t.TempDir(), "ro")
-		if err := os.Mkdir(roDir, 0o500); err != nil {
-			t.Fatalf("mkdir: %v", err)
-		}
-		badPath := filepath.Join(roDir, "errors.db")
+				if !eventually(func() bool { _, found := mgr.ErrorByID("1"); return found }) {
+					t.Error("failure not captured in memory when queue DB is unwritable")
+				}
+				if err := mgr.Close(); err != nil {
+					t.Errorf("close returned error: %v", err)
+				}
+			},
+		},
+		{
+			name: "RemoveError deletes stored entry",
+			run: func(t *testing.T) {
+				mgr := newTestMgr(t, Options{})
+				defer mgr.Close()
 
-		mgr, err := New(testDSN(t)).
-			ErrorQueue(QueueConfig{MaxSize: 10, DBPath: badPath}).
-			Open()
-		if err != nil {
-			t.Fatalf("manager should open despite unwritable queue DB: %v", err)
-		}
+				id := nextJobID()
+				mgr.errorQueue.store(JobError{JobID: id, Err: errors.New("boom")})
+				if _, found := mgr.ErrorByID(id); !found {
+					t.Fatal("precondition: error not stored")
+				}
+				if !mgr.RemoveError(id) {
+					t.Error("RemoveError returned false for existing entry")
+				}
+				if _, found := mgr.ErrorByID(id); found {
+					t.Error("error still present after RemoveError")
+				}
+				if mgr.RemoveError(id) {
+					t.Error("RemoveError returned true for absent entry")
+				}
+			},
+		},
+		{
+			name: "refresh emits EventErrorStored",
+			run: func(t *testing.T) {
+				events := newEventBus(nil)
+				defer events.close()
 
-		injectFailure(mgr, "1", DispatchAsync, codedError{code: 19, msg: "constraint"})
+				var mu sync.Mutex
+				stored := 0
+				events.subscribe(func(e Event) {
+					if e.Type == EventErrorStored {
+						mu.Lock()
+						stored++
+						mu.Unlock()
+					}
+				})
 
-		if !eventually(func() bool { _, found := mgr.ErrorByID("1"); return found }) {
-			t.Error("failure not captured in memory when queue DB is unwritable")
-		}
-		if err := mgr.Close(); err != nil {
-			t.Errorf("close returned error: %v", err)
-		}
-	})
-}
+				eq := newErrorQueue(events, nil, "retry", 10, "")
+				je := queryJobError(query{SQL: "INSERT INTO t (v) VALUES (1)", id: nextJobID()}, errors.New("database is locked"), 0)
+				eq.store(je)
+				je.Attempt++
+				eq.store(je)
 
-func TestErrorQueueOperations(t *testing.T) {
-	t.Run("remove error", func(t *testing.T) {
-		mgr := newTestMgr(t, Options{})
-		defer mgr.Close()
-
-		id := nextJobID()
-		mgr.errorQueue.store(JobError{JobID: id, Err: errors.New("boom")})
-		if _, found := mgr.ErrorByID(id); !found {
-			t.Fatal("precondition: error not stored")
-		}
-		if !mgr.RemoveError(id) {
-			t.Error("RemoveError returned false for existing entry")
-		}
-		if _, found := mgr.ErrorByID(id); found {
-			t.Error("error still present after RemoveError")
-		}
-		if mgr.RemoveError(id) {
-			t.Error("RemoveError returned true for absent entry")
-		}
-	})
-
-	t.Run("refresh emits EventErrorStored", func(t *testing.T) {
-		events := newEventBus(nil)
-		defer events.close()
-
-		var mu sync.Mutex
-		stored := 0
-		events.subscribe(func(e Event) {
-			if e.Type == EventErrorStored {
 				mu.Lock()
-				stored++
-				mu.Unlock()
-			}
-		})
+				defer mu.Unlock()
+				if stored != 2 {
+					t.Errorf("EventErrorStored emitted %d times, want 2", stored)
+				}
+			},
+		},
+	}
 
-		eq := newErrorQueue(events, nil, "retry", 10, "")
-		je := queryJobError(query{SQL: "INSERT INTO t (v) VALUES (1)", id: nextJobID()}, errors.New("database is locked"), 0)
-		eq.store(je)
-		je.Attempt++
-		eq.store(je)
-
-		mu.Lock()
-		defer mu.Unlock()
-		if stored != 2 {
-			t.Errorf("EventErrorStored emitted %d times, want 2", stored)
-		}
-	})
+	for _, tt := range tests {
+		t.Run(tt.name, tt.run)
+	}
 }
 
 func countErrorLog(t *testing.T, path string) int {

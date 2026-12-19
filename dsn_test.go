@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -38,256 +39,316 @@ func builtDSN(t *testing.T, mb *Builder, p *profile.Profile) string {
 	return buildDSN(mb.path, p, params)
 }
 
-// TestDSNDefaults checks that every parameter qwr sets by default reaches the
-// connection string, for a plain path and for a file: URI that already has a
-// query string of its own.
-func TestDSNDefaults(t *testing.T) {
-	for _, path := range []string{"/tmp/app.db", "file:/tmp/app.db?cache=shared"} {
-		q := dsnQuery(t, builtDSN(t, New(path), profile.WriteBalanced()))
-		checks := []struct {
-			key  string
-			want string
-		}{
-			{"_time_format", "sqlite"},
-			{"_dqs", "false"},
-			{"_error_rc", "true"},
-			{"_txlock", "immediate"},
-		}
-		for _, c := range checks {
-			if got := q.Get(c.key); got != c.want {
-				t.Errorf("path %q: DSN %s = %q, want %q", path, c.key, got, c.want)
-			}
-		}
-		if len(q["_pragma"]) == 0 {
-			t.Errorf("path %q: DSN carries no _pragma entries; the profile's pragmas were dropped", path)
-		}
-	}
-}
-
-// TestDSNBuilderMethods checks that each DSN parameter method lands on the
-// built connection string, that a repeated key keeps the last call, and that a
-// Param key is escaped rather than able to inject further parameters.
-func TestDSNBuilderMethods(t *testing.T) {
-	mb := New("/tmp/app.db").
-		TxLock(TxLockExclusive).
-		Immutable(true).
-		VFS("myvfs").
-		Param("mode", "ro").
-		Param("_timezone", "UTC").
-		Param("mode", "rw"). // last call for a key wins
-		Param("a&b", "v")
-
-	q := dsnQuery(t, builtDSN(t, mb, nil))
-	checks := []struct {
-		key  string
-		want string
-	}{
-		{"_txlock", "exclusive"},
-		{"immutable", "1"},
-		{"vfs", "myvfs"},
-		{"mode", "rw"},
-		{"_timezone", "UTC"},
-		{"a&b", "v"},
-	}
-	for _, c := range checks {
-		if got := q.Get(c.key); got != c.want {
-			t.Errorf("DSN %s = %q, want %q", c.key, got, c.want)
-		}
-	}
-	if len(q["mode"]) != 1 {
-		t.Errorf("DSN mode appears %d times, want 1: a repeated Param must replace, not append", len(q["mode"]))
-	}
-	if q.Has("b") {
-		t.Error(`DSN carries a "b" parameter: an unescaped Param key injected a new parameter`)
-	}
-	if got := q.Get("_txlock"); got != "exclusive" {
-		t.Errorf("DSN _txlock = %q, want %q: TxLock must override the default", got, "exclusive")
-	}
-	if len(q["_txlock"]) != 1 {
-		t.Errorf("DSN _txlock appears %d times, want 1: the qwr default was not dropped", len(q["_txlock"]))
-	}
-
-	// Immutable(false) is explicit rather than absent, so it still reaches the
-	// DSN and still conflicts with a path that sets immutable itself.
-	if got := dsnQuery(t, builtDSN(t, New("/tmp/app.db").Immutable(false), nil)).Get("immutable"); got != "0" {
-		t.Errorf("DSN immutable = %q, want %q for Immutable(false)", got, "0")
-	}
-}
-
-// TestDSNPathOverridesDefault: a parameter the path's own query string carries
-// wins over qwr's default, and qwr drops its own value rather than emitting
-// the key twice. This is what makes the defaults configurable.
-func TestDSNPathOverridesDefault(t *testing.T) {
-	q := dsnQuery(t, builtDSN(t, New("file:/tmp/app.db?_txlock=deferred&_dqs=true"), nil))
-
-	if got := q["_txlock"]; len(got) != 1 || got[0] != "deferred" {
-		t.Errorf("DSN _txlock = %v, want [deferred]: the path's value must win and qwr's default must be dropped", got)
-	}
-	if got := q["_dqs"]; len(got) != 1 || got[0] != "true" {
-		t.Errorf("DSN _dqs = %v, want [true]: the path's value must win and qwr's default must be dropped", got)
-	}
-	if got := q.Get("_time_format"); got != "sqlite" {
-		t.Errorf("DSN _time_format = %q, want %q: a default the path does not set must survive", got, "sqlite")
-	}
-}
-
-// TestDSNParamConflictRejected: setting the same key on the builder and in the
-// path's query string is refused, rather than resolved silently in favour of
-// one of them.
-func TestDSNParamConflictRejected(t *testing.T) {
-	mgr, err := New("file:/tmp/app.db?mode=ro").Param("mode", "rw").Open()
-	if err == nil {
-		mgr.Close()
-	}
-	if !errors.Is(err, ErrDSNParamConflict) {
-		t.Errorf("Open() err = %v, want ErrDSNParamConflict", err)
-	}
-	if err != nil && !strings.Contains(err.Error(), `"mode"`) {
-		t.Errorf("Open() err = %v, want the conflicting key named", err)
-	}
-
-	// A default carried by the path is not a conflict: nothing was set
-	// explicitly, so the path simply wins.
-	if _, err := resolveDSNParams("file:/tmp/app.db?_txlock=deferred", nil); err != nil {
-		t.Errorf("resolveDSNParams with a path-supplied default err = %v, want nil", err)
-	}
-}
-
-// TestParamEmptyKeyRejected checks that Param defers an empty key to Open
-// rather than silently producing a nameless DSN parameter.
-func TestParamEmptyKeyRejected(t *testing.T) {
-	mgr, err := New(testDSN(t)).Param("", "value").Open()
-	if err == nil {
-		mgr.Close()
-	}
-	if !errors.Is(err, ErrDSNParamKeyEmpty) {
-		t.Errorf("Open() err = %v, want ErrDSNParamKeyEmpty", err)
-	}
-}
-
-// TestDSNParamsRejectedWithNewSQL: NewSQL connections arrive already open, so
-// there is no connection string for the DSN parameter methods to apply to.
-// Open must refuse rather than accept them and do nothing.
-func TestDSNParamsRejectedWithNewSQL(t *testing.T) {
+func TestResolveDSNParams(t *testing.T) {
 	tests := []struct {
-		name  string
-		apply func(*Builder) *Builder
+		name string
+		run  func(t *testing.T)
 	}{
-		{"TxLock", func(mb *Builder) *Builder { return mb.TxLock(TxLockExclusive) }},
-		{"Immutable", func(mb *Builder) *Builder { return mb.Immutable(true) }},
-		{"VFS", func(mb *Builder) *Builder { return mb.VFS("myvfs") }},
-		{"Param", func(mb *Builder) *Builder { return mb.Param("mode", "ro") }},
-		{"Param with an empty key", func(mb *Builder) *Builder { return mb.Param("", "ro") }},
+		{
+			name: "applies defaults to plain path and file URI",
+			run: func(t *testing.T) {
+				for _, path := range []string{"/tmp/app.db", "file:/tmp/app.db?cache=shared"} {
+					q := dsnQuery(t, builtDSN(t, New(path), profile.WriteBalanced()))
+					checks := []struct {
+						key  string
+						want string
+					}{
+						{"_time_format", "sqlite"},
+						{"_dqs", "false"},
+						{"_error_rc", "true"},
+						{"_txlock", "immediate"},
+					}
+					for _, c := range checks {
+						if got := q.Get(c.key); got != c.want {
+							t.Errorf("path %q: DSN %s = %q, want %q", path, c.key, got, c.want)
+						}
+					}
+					if len(q["_pragma"]) == 0 {
+						t.Errorf("path %q: DSN carries no _pragma entries; profile pragmas were dropped", path)
+					}
+				}
+			},
+		},
+		{
+			name: "applies builder methods and replaces repeated keys",
+			run: func(t *testing.T) {
+				mb := New("/tmp/app.db").
+					TxLock(TxLockExclusive).
+					Immutable(true).
+					VFS("myvfs").
+					Param("mode", "ro").
+					Param("_timezone", "UTC").
+					Param("mode", "rw").
+					Param("a&b", "v")
+
+				q := dsnQuery(t, builtDSN(t, mb, nil))
+				checks := []struct {
+					key  string
+					want string
+				}{
+					{"_txlock", "exclusive"},
+					{"immutable", "1"},
+					{"vfs", "myvfs"},
+					{"mode", "rw"},
+					{"_timezone", "UTC"},
+					{"a&b", "v"},
+				}
+				for _, c := range checks {
+					if got := q.Get(c.key); got != c.want {
+						t.Errorf("DSN %s = %q, want %q", c.key, got, c.want)
+					}
+				}
+				if len(q["mode"]) != 1 {
+					t.Errorf("DSN mode appears %d times, want 1", len(q["mode"]))
+				}
+				if q.Has("b") {
+					t.Error(`DSN carries a "b" parameter: unescaped Param key injected a new parameter`)
+				}
+				if len(q["_txlock"]) != 1 {
+					t.Errorf("DSN _txlock appears %d times, want 1", len(q["_txlock"]))
+				}
+				if got := dsnQuery(t, builtDSN(t, New("/tmp/app.db").Immutable(false), nil)).Get("immutable"); got != "0" {
+					t.Errorf("DSN immutable = %q, want %q for Immutable(false)", got, "0")
+				}
+			},
+		},
+		{
+			name: "path query string overrides defaults",
+			run: func(t *testing.T) {
+				q := dsnQuery(t, builtDSN(t, New("file:/tmp/app.db?_txlock=deferred&_dqs=true"), nil))
+
+				if got := q["_txlock"]; len(got) != 1 || got[0] != "deferred" {
+					t.Errorf("DSN _txlock = %v, want [deferred]", got)
+				}
+				if got := q["_dqs"]; len(got) != 1 || got[0] != "true" {
+					t.Errorf("DSN _dqs = %v, want [true]", got)
+				}
+				if got := q.Get("_time_format"); got != "sqlite" {
+					t.Errorf("DSN _time_format = %q, want %q", got, "sqlite")
+				}
+			},
+		},
+		{
+			name: "conflicts when key set in both path and builder",
+			run: func(t *testing.T) {
+				mgr, err := New("file:/tmp/app.db?mode=ro").Param("mode", "rw").Open()
+				if err == nil {
+					mgr.Close()
+				}
+				if !errors.Is(err, ErrDSNParamConflict) {
+					t.Errorf("Open() err = %v, want ErrDSNParamConflict", err)
+				}
+				if err != nil && !strings.Contains(err.Error(), `"mode"`) {
+					t.Errorf("Open() err = %v, want the conflicting key named", err)
+				}
+
+				if _, err := resolveDSNParams("file:/tmp/app.db?_txlock=deferred", nil); err != nil {
+					t.Errorf("resolveDSNParams with a path-supplied default err = %v, want nil", err)
+				}
+			},
+		},
+		{
+			name: "rejects empty Param key",
+			run: func(t *testing.T) {
+				mgr, err := New(testDSN(t)).Param("", "value").Open()
+				if err == nil {
+					mgr.Close()
+				}
+				if !errors.Is(err, ErrDSNParamKeyEmpty) {
+					t.Errorf("Open() err = %v, want ErrDSNParamKeyEmpty", err)
+				}
+			},
+		},
+		{
+			name: "rejects DSN params on NewSQL",
+			run: func(t *testing.T) {
+				cases := []struct {
+					name  string
+					apply func(*Builder) *Builder
+				}{
+					{"TxLock", func(mb *Builder) *Builder { return mb.TxLock(TxLockExclusive) }},
+					{"Immutable", func(mb *Builder) *Builder { return mb.Immutable(true) }},
+					{"VFS", func(mb *Builder) *Builder { return mb.VFS("myvfs") }},
+					{"Param", func(mb *Builder) *Builder { return mb.Param("mode", "ro") }},
+					{"Param with empty key", func(mb *Builder) *Builder { return mb.Param("", "ro") }},
+				}
+				for _, tc := range cases {
+					t.Run(tc.name, func(t *testing.T) {
+						db, err := sql.Open("sqlite", testDSN(t))
+						if err != nil {
+							t.Fatalf("open reader: %v", err)
+						}
+						mgr, err := tc.apply(NewSQL(db, nil)).Open()
+						if err == nil {
+							mgr.Close()
+						}
+						if !errors.Is(err, ErrDSNParamsNotSupported) {
+							t.Errorf("NewSQL(...).%s(...).Open() err = %v, want ErrDSNParamsNotSupported", tc.name, err)
+						}
+					})
+				}
+			},
+		},
+		{
+			name: "rejects private memory mode via Param",
+			run: func(t *testing.T) {
+				mgr, err := New("file:audit_mem").Param("mode", "memory").Open()
+				if err == nil {
+					mgr.Close()
+				}
+				if !errors.Is(err, ErrMemoryPath) {
+					t.Errorf("Open() err = %v, want ErrMemoryPath", err)
+				}
+			},
+		},
+		{
+			name: "applies mode=ro via Param",
+			run: func(t *testing.T) {
+				path := seedForeignDB(t)
+
+				mgr, err := New(path).
+					Param("mode", "ro").
+					EnableWriter(false).
+					Reader(profile.New()).
+					Open()
+				if err != nil {
+					t.Fatalf("open with Param(\"mode\", \"ro\"): %v", err)
+				}
+				defer mgr.Close()
+
+				if count := readCount(t, mgr, "SELECT COUNT(*) FROM msg"); count != 2 {
+					t.Errorf("read %d rows, want 2", count)
+				}
+
+				reader, _ := mgr.readerPool()
+				if _, err := reader.Exec("INSERT INTO msg(body) VALUES ('x')"); err == nil {
+					t.Error("write through a mode=ro connection succeeded")
+				}
+				if _, err := os.Stat(path + "-wal"); err == nil {
+					t.Error("WAL file created alongside a read-only database")
+				}
+			},
+		},
+		{
+			name: "clears VFS when set to empty string",
+			run: func(t *testing.T) {
+				manager, err := New(testDSN(t)).VFS("myvfs").VFS("").Open()
+				if err != nil {
+					t.Fatalf("open after clearing the VFS: %v", err)
+				}
+				defer manager.Close()
+			},
+		},
+		{
+			name: "resets TxLock to default when set to empty string",
+			run: func(t *testing.T) {
+				builder := New(testDSN(t)).TxLock(TxLockDeferred).TxLock("")
+				got, err := resolveDSNParams(builder.path, builder.dsnParams)
+				if err != nil {
+					t.Fatalf("resolve: %v", err)
+				}
+				value, ok := paramValue(got, "_txlock")
+				if !ok || value != string(TxLockImmediate) {
+					t.Errorf("_txlock = %q (set=%v), want %q", value, ok, TxLockImmediate)
+				}
+			},
+		},
+		{
+			name: "rejects path fragment",
+			run: func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "frag.db")
+
+				_, err := New("file:"+path+"#tag").
+					Param("mode", "ro").
+					EnableWriter(false).
+					Reader(profile.ReadOnly()).
+					Open()
+				if !errors.Is(err, ErrDSNPathFragment) {
+					t.Fatalf("error = %v, want ErrDSNPathFragment", err)
+				}
+			},
+		},
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			db, err := sql.Open("sqlite", testDSN(t))
-			if err != nil {
-				t.Fatalf("open reader: %v", err)
-			}
-			mgr, err := tc.apply(NewSQL(db, nil)).Open()
-			if err == nil {
-				mgr.Close()
-			}
-			if !errors.Is(err, ErrDSNParamsNotSupported) {
-				t.Errorf("NewSQL(...).%s(...).Open() err = %v, want ErrDSNParamsNotSupported", tc.name, err)
-			}
-		})
+
+	for _, tt := range tests {
+		t.Run(tt.name, tt.run)
 	}
 }
 
-// TestParamMemoryModeRejected: Param can name the memory mode without it ever
-// appearing in the path, so the private-in-memory guard must read the resolved
-// parameters and not just the path.
-func TestParamMemoryModeRejected(t *testing.T) {
-	mgr, err := New("file:audit_mem").Param("mode", "memory").Open()
-	if err == nil {
-		mgr.Close()
-	}
-	if !errors.Is(err, ErrMemoryPath) {
-		t.Errorf("Open() err = %v, want ErrMemoryPath (every pooled connection would get its own private in-memory database)", err)
-	}
-}
+func TestBuildDSN(t *testing.T) {
+	tests := []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{
+			name: "applies params during database initialisation",
+			run: func(t *testing.T) {
+				path := seedForeignDB(t)
 
-// TestParamReadOnlyMode: mode=ro is reachable from a plain path via Param,
-// without hand-writing a file: URI, and it really reaches the connection.
-func TestParamReadOnlyMode(t *testing.T) {
-	path := seedForeignDB(t)
+				mgr, err := New(path).Param("mode", "ro").Open()
+				if err == nil {
+					mgr.Close()
+					t.Fatal("Open with a write profile on a mode=ro database succeeded, want an error")
+				}
+				if !strings.Contains(err.Error(), "PRAGMA journal_mode") {
+					t.Errorf("Open() err = %v, want it to name the statement that failed", err)
+				}
+				if mode := journalMode(t, path); mode != "delete" {
+					t.Errorf("journal_mode = %q, want %q", mode, "delete")
+				}
+			},
+		},
+		{
+			name: "escapes smuggled pragma in plain path",
+			run: func(t *testing.T) {
+				malicious := filepath.Join(t.TempDir(), "data.db") + "?_pragma=user_version(999)"
 
-	mgr, err := New(path).
-		Param("mode", "ro").
-		EnableWriter(false).
-		Reader(profile.New()). // no query_only: only mode=ro can stop a write
-		Open()
-	if err != nil {
-		t.Fatalf("open with Param(\"mode\", \"ro\"): %v", err)
-	}
-	defer mgr.Close()
+				mgr, err := New(malicious).Open()
+				if err != nil {
+					t.Fatalf("open: %v", err)
+				}
+				defer mgr.Close()
 
-	count := readCount(t, mgr, "SELECT COUNT(*) FROM msg")
-	if count != 2 {
-		t.Errorf("read %d rows, want 2", count)
-	}
+				if v := readCount(t, mgr, "PRAGMA user_version"); v == 999 {
+					t.Errorf("smuggled _pragma=user_version(999) was honoured; DSN injection not prevented")
+				}
+			},
+		},
+		{
+			name: "read transaction ignores immediate txlock",
+			run: func(t *testing.T) {
+				mgr, err := New(testDSN(t)).Reader(profile.ReadOnly()).Open()
+				if err != nil {
+					t.Fatalf("open: %v", err)
+				}
+				defer mgr.Close()
+				setupTable(t, mgr)
+				if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (1, 'a')").Exec(); err != nil {
+					t.Fatalf("insert: %v", err)
+				}
 
-	reader, _ := mgr.readerPool()
-	if _, err := reader.Exec("INSERT INTO msg(body) VALUES ('x')"); err == nil {
-		t.Error("write through a mode=ro connection succeeded: Param did not reach the connection string")
-	}
-	if _, err := os.Stat(path + "-wal"); err == nil {
-		t.Error("WAL file created alongside a read-only database")
-	}
-}
+				var count int
+				err = mgr.ReadTransaction(func(tx *sql.Tx) error {
+					return tx.QueryRow("SELECT COUNT(*) FROM users").Scan(&count)
+				}).Run()
+				if err != nil {
+					t.Fatalf("read transaction failed under _txlock=immediate: %v", err)
+				}
+				if count != 1 {
+					t.Errorf("read transaction saw %d rows, want 1", count)
+				}
 
-// TestInitialiseDatabaseUsesResolvedParams: the initialisation step must open
-// with the same parameters as the pools. With mode=ro it cannot write the
-// write profile's journal mode, and that must fail loudly at Open rather than
-// silently converting a file the pools then open read-only.
-func TestInitialiseDatabaseUsesResolvedParams(t *testing.T) {
-	path := seedForeignDB(t)
-
-	mgr, err := New(path).Param("mode", "ro").Open()
-	if err == nil {
-		mgr.Close()
-		t.Fatal("Open with a write profile on a mode=ro database succeeded, want an error: the initialisation step ignored mode=ro")
-	}
-	if !strings.Contains(err.Error(), "PRAGMA journal_mode") {
-		t.Errorf("Open() err = %v, want it to name the statement that failed", err)
-	}
-	if mode := journalMode(t, path); mode != "delete" {
-		t.Errorf("journal_mode = %q, want %q: the initialisation step wrote to a mode=ro database", mode, "delete")
-	}
-}
-
-// TestReadTransactionUnaffectedByTxLock: _txlock=immediate applies only to
-// transactions that are not read-only, so a read transaction still begins
-// plainly. The write-transaction attempt on the same pool is the control: it
-// fails precisely because immediate takes the write lock at BEGIN.
-func TestReadTransactionUnaffectedByTxLock(t *testing.T) {
-	mgr, err := New(testDSN(t)).Reader(profile.ReadOnly()).Open()
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	defer mgr.Close()
-	setupTable(t, mgr)
-	if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (1, 'a')").Exec(); err != nil {
-		t.Fatalf("insert: %v", err)
+				reader, _ := mgr.readerPool()
+				tx, err := reader.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: false})
+				if err == nil {
+					tx.Rollback()
+					t.Error("a write transaction on the query_only reader succeeded")
+				}
+			},
+		},
 	}
 
-	var count int
-	err = mgr.ReadTransaction(func(tx *sql.Tx) error {
-		return tx.QueryRow("SELECT COUNT(*) FROM users").Scan(&count)
-	}).Run()
-	if err != nil {
-		t.Fatalf("read transaction failed under _txlock=immediate: %v", err)
-	}
-	if count != 1 {
-		t.Errorf("read transaction saw %d rows, want 1", count)
-	}
-
-	reader, _ := mgr.readerPool()
-	tx, err := reader.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: false})
-	if err == nil {
-		tx.Rollback()
-		t.Error("a write transaction on the query_only reader succeeded: _txlock=immediate is not in force, so the read-transaction result above proves nothing")
+	for _, tt := range tests {
+		t.Run(tt.name, tt.run)
 	}
 }

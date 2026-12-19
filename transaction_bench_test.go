@@ -10,7 +10,6 @@
 package qwr
 
 import (
-	"context"
 	"database/sql"
 	"path/filepath"
 	"testing"
@@ -18,92 +17,109 @@ import (
 	"github.com/jpl-au/qwr/profile"
 )
 
-// Declarative transaction benchmarks - pre-built statement list.
+func BenchmarkTransaction(b *testing.B) {
+	tests := []struct {
+		name string
+		run  func(b *testing.B, mgr *Manager)
+	}{
+		{
+			name: "exec",
+			run: func(b *testing.B, mgr *Manager) {
+				for b.Loop() {
+					mgr.Transaction().
+						Add("INSERT INTO bench (name) VALUES (?)", "alice").
+						Add("INSERT INTO bench (name) VALUES (?)", "bob").
+						Exec()
+				}
+			},
+		},
+		{
+			name: "write",
+			run: func(b *testing.B, mgr *Manager) {
+				for b.Loop() {
+					mgr.Transaction().
+						Add("INSERT INTO bench (name) VALUES (?)", "alice").
+						Add("INSERT INTO bench (name) VALUES (?)", "bob").
+						Write()
+				}
+			},
+		},
+		{
+			name: "exec with context",
+			run: func(b *testing.B, mgr *Manager) {
+				ctx := b.Context()
+				for b.Loop() {
+					mgr.Transaction().
+						WithContext(ctx).
+						Add("INSERT INTO bench (name) VALUES (?)", "alice").
+						Add("INSERT INTO bench (name) VALUES (?)", "bob").
+						Exec()
+				}
+			},
+		},
+	}
 
-func BenchmarkTransactionExec(b *testing.B) {
-	mgr := benchMgr(b, nil, nil)
-	defer mgr.Close()
-	setupBenchTable(b, mgr)
-
-	for b.Loop() {
-		mgr.Transaction().
-			Add("INSERT INTO bench (name) VALUES (?)", "alice").
-			Add("INSERT INTO bench (name) VALUES (?)", "bob").
-			Exec()
+	for _, tt := range tests {
+		b.Run(tt.name, func(b *testing.B) {
+			mgr := benchMgr(b, nil, nil)
+			defer mgr.Close()
+			setupBenchTable(b, mgr)
+			tt.run(b, mgr)
+		})
 	}
 }
 
-func BenchmarkTransactionWrite(b *testing.B) {
-	mgr := benchMgr(b, nil, nil)
-	defer mgr.Close()
-	setupBenchTable(b, mgr)
-
-	for b.Loop() {
-		mgr.Transaction().
-			Add("INSERT INTO bench (name) VALUES (?)", "alice").
-			Add("INSERT INTO bench (name) VALUES (?)", "bob").
-			Write()
+func BenchmarkTransactionFunc(b *testing.B) {
+	tests := []struct {
+		name string
+		run  func(b *testing.B, mgr *Manager)
+	}{
+		{
+			name: "exec",
+			run: func(b *testing.B, mgr *Manager) {
+				for b.Loop() {
+					mgr.TransactionFunc(func(tx *sql.Tx) (any, error) {
+						tx.Exec("INSERT INTO bench (name) VALUES (?)", "alice")
+						tx.Exec("INSERT INTO bench (name) VALUES (?)", "bob")
+						return nil, nil
+					}).Exec()
+				}
+			},
+		},
+		{
+			name: "write",
+			run: func(b *testing.B, mgr *Manager) {
+				for b.Loop() {
+					mgr.TransactionFunc(func(tx *sql.Tx) (any, error) {
+						tx.Exec("INSERT INTO bench (name) VALUES (?)", "alice")
+						tx.Exec("INSERT INTO bench (name) VALUES (?)", "bob")
+						return nil, nil
+					}).Write()
+				}
+			},
+		},
+		{
+			name: "exec with context",
+			run: func(b *testing.B, mgr *Manager) {
+				ctx := b.Context()
+				for b.Loop() {
+					mgr.TransactionFunc(func(tx *sql.Tx) (any, error) {
+						tx.Exec("INSERT INTO bench (name) VALUES (?)", "alice")
+						tx.Exec("INSERT INTO bench (name) VALUES (?)", "bob")
+						return nil, nil
+					}).WithContext(ctx).Exec()
+				}
+			},
+		},
 	}
-}
 
-func BenchmarkTransactionExecWithContext(b *testing.B) {
-	mgr := benchMgr(b, nil, nil)
-	defer mgr.Close()
-	setupBenchTable(b, mgr)
-
-	ctx := context.Background()
-	for b.Loop() {
-		mgr.Transaction().
-			WithContext(ctx).
-			Add("INSERT INTO bench (name) VALUES (?)", "alice").
-			Add("INSERT INTO bench (name) VALUES (?)", "bob").
-			Exec()
-	}
-}
-
-// Callback transaction benchmarks - caller receives *sql.Tx for
-// interleaved reads and writes within qwr's serialised writer.
-
-func BenchmarkTransactionFuncExec(b *testing.B) {
-	mgr := benchMgr(b, nil, nil)
-	defer mgr.Close()
-	setupBenchTable(b, mgr)
-
-	for b.Loop() {
-		mgr.TransactionFunc(func(tx *sql.Tx) (any, error) {
-			tx.Exec("INSERT INTO bench (name) VALUES (?)", "alice")
-			tx.Exec("INSERT INTO bench (name) VALUES (?)", "bob")
-			return nil, nil
-		}).Exec()
-	}
-}
-
-func BenchmarkTransactionFuncWrite(b *testing.B) {
-	mgr := benchMgr(b, nil, nil)
-	defer mgr.Close()
-	setupBenchTable(b, mgr)
-
-	for b.Loop() {
-		mgr.TransactionFunc(func(tx *sql.Tx) (any, error) {
-			tx.Exec("INSERT INTO bench (name) VALUES (?)", "alice")
-			tx.Exec("INSERT INTO bench (name) VALUES (?)", "bob")
-			return nil, nil
-		}).Write()
-	}
-}
-
-func BenchmarkTransactionFuncExecWithContext(b *testing.B) {
-	mgr := benchMgr(b, nil, nil)
-	defer mgr.Close()
-	setupBenchTable(b, mgr)
-
-	ctx := context.Background()
-	for b.Loop() {
-		mgr.TransactionFunc(func(tx *sql.Tx) (any, error) {
-			tx.Exec("INSERT INTO bench (name) VALUES (?)", "alice")
-			tx.Exec("INSERT INTO bench (name) VALUES (?)", "bob")
-			return nil, nil
-		}).WithContext(ctx).Exec()
+	for _, tt := range tests {
+		b.Run(tt.name, func(b *testing.B) {
+			mgr := benchMgr(b, nil, nil)
+			defer mgr.Close()
+			setupBenchTable(b, mgr)
+			tt.run(b, mgr)
+		})
 	}
 }
 
