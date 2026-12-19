@@ -344,3 +344,56 @@ func TestDirectWriteContextTimeoutAndDispatch(t *testing.T) {
 		}
 	})
 }
+
+func TestQueryVerbPreconditions(t *testing.T) {
+	t.Run("validation wins over writer disabled", func(t *testing.T) {
+		mgr, err := New(testDSN(t), Options{EnableReader: true, EnableWriter: false}).Open()
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		defer mgr.Close()
+
+		if _, err := mgr.Query("").Exec(); !errors.Is(err, ErrInvalidQuery) {
+			t.Errorf("Exec = %v, want ErrInvalidQuery", err)
+		}
+		if _, err := mgr.Query("").Async(); !errors.Is(err, ErrInvalidQuery) {
+			t.Errorf("Async = %v, want ErrInvalidQuery", err)
+		}
+		if _, err := mgr.Query("").Submit().Wait(); !errors.Is(err, ErrInvalidQuery) {
+			t.Errorf("Submit = %v, want ErrInvalidQuery", err)
+		}
+		if _, err := mgr.Query("").Batch(); !errors.Is(err, ErrInvalidQuery) {
+			t.Errorf("Batch = %v, want ErrInvalidQuery", err)
+		}
+	})
+
+	t.Run("writer disabled across verbs", func(t *testing.T) {
+		mgr, err := New(testDSN(t), Options{EnableReader: true, EnableWriter: false}).Open()
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		defer mgr.Close()
+
+		if _, err := mgr.Query("INSERT INTO t VALUES (1)").Write(); !errors.Is(err, ErrWriterDisabled) {
+			t.Errorf("Write = %v, want ErrWriterDisabled", err)
+		}
+		if _, err := mgr.Query("INSERT INTO t VALUES (1)").Exec(); !errors.Is(err, ErrWriterDisabled) {
+			t.Errorf("Exec = %v, want ErrWriterDisabled", err)
+		}
+		if _, err := mgr.Query("INSERT INTO t VALUES (1)").Async(); !errors.Is(err, ErrWriterDisabled) {
+			t.Errorf("Async = %v, want ErrWriterDisabled", err)
+		}
+		if _, err := mgr.Query("INSERT INTO t VALUES (1)").Batch(); !errors.Is(err, ErrWriterDisabled) {
+			t.Errorf("Batch = %v, want ErrWriterDisabled", err)
+		}
+		if _, err := mgr.Query("INSERT INTO t VALUES (1)").Submit().Wait(); !errors.Is(err, ErrWriterDisabled) {
+			t.Errorf("Submit = %v, want ErrWriterDisabled", err)
+		}
+		if _, err := mgr.Transaction().Add("INSERT INTO t VALUES (1)").Exec(); !errors.Is(err, ErrWriterDisabled) {
+			t.Errorf("Transaction.Exec = %v, want ErrWriterDisabled", err)
+		}
+		if _, err := mgr.Transaction().Add("INSERT INTO t VALUES (1)").Write(); !errors.Is(err, ErrWriterDisabled) {
+			t.Errorf("Transaction.Write = %v, want ErrWriterDisabled", err)
+		}
+	})
+}

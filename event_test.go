@@ -1,13 +1,13 @@
-// event_test.go tests EventBus mechanics: subscribe/unsubscribe, filtering,
-// timestamp handling, concurrent emit, panic recovery, close semantics, and
-// re-entrant subscribe/unsubscribe from within handlers.
+// event_test.go tests eventBus mechanics: subscribe/unsubscribe, filtering,
+// timestamp handling, concurrent emit, panic recovery, slow-handler logging,
+// event type names, close semantics, and re-entrant handlers.
 //
-// For per-subsystem event emission (does each operation emit the right events),
-// see event_integration_test.go. For observer usage patterns, see
-// observer_test.go and metrics_test.go.
+// For per-subsystem event emission, see event_integration_test.go.
 package qwr
 
 import (
+	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -295,6 +295,116 @@ func TestEventBusConcurrentEmitAndClose(t *testing.T) {
 	eb.emit(Event{Type: EventJobQueued})
 	if count.Load() != before {
 		t.Error("Emit delivered an event after Close")
+	}
+}
+
+func TestEventTypeNames(t *testing.T) {
+	for i, name := range eventTypeNames {
+		if name == "" {
+			t.Errorf("EventType(%d).String() = %q", i, EventType(i).String())
+		}
+	}
+}
+
+func TestEventHandlerLogging(t *testing.T) {
+	t.Run("slow handler warning", func(t *testing.T) {
+		original := slog.Default()
+		t.Cleanup(func() { slog.SetDefault(original) })
+
+		var buf strings.Builder
+		slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+
+		eb := newEventBus(nil)
+		defer eb.close()
+
+		eb.subscribe(func(e Event) {
+			time.Sleep(150 * time.Millisecond)
+		})
+		eb.emit(Event{Type: EventJobCompleted})
+
+		output := buf.String()
+		if !strings.Contains(output, "slow event handler detected") {
+			t.Errorf("expected watchdog warning log, got: %q", output)
+		}
+		if !strings.Contains(output, "EventJobCompleted") {
+			t.Errorf("expected event type in log, got: %q", output)
+		}
+	})
+
+	t.Run("panicking handler error", func(t *testing.T) {
+		original := slog.Default()
+		t.Cleanup(func() { slog.SetDefault(original) })
+
+		var buf strings.Builder
+		slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+
+		eb := newEventBus(nil)
+		defer eb.close()
+
+		eb.subscribe(func(e Event) {
+			panic("boom")
+		})
+		eb.emit(Event{Type: EventJobCompleted})
+
+		output := buf.String()
+		if !strings.Contains(output, "event handler panicked") {
+			t.Errorf("expected panic error log, got: %q", output)
+		}
+		if !strings.Contains(output, "boom") {
+			t.Errorf("expected panic message in log, got: %q", output)
+		}
+	})
+}
+
+func TestEventHandlerSubmitDuringStop(t *testing.T) {
+	events := newEventBus(nil)
+	defer events.close()
+
+	a := newActor(nil, 4, events, nil, Options{
+		QueueSubmitTimeout:    100 * time.Millisecond,
+		WarnQueueDepthPct:     25,
+		CriticalQueueDepthPct: 75,
+	})
+
+	stopStarted := make(chan struct{})
+	stopDone := make(chan struct{})
+	submitDone := make(chan struct{})
+
+	var once sync.Once
+	events.subscribe(func(e Event) {
+		if e.Type != EventQueueDepthWarn {
+			return
+		}
+		once.Do(func() {
+			go func() {
+				close(stopStarted)
+				a.drainAndStop(nil, true)
+				close(stopDone)
+			}()
+			<-stopStarted
+			time.Sleep(100 * time.Millisecond)
+
+			item := workItem{job: bareQuery{query: query{SQL: "x", id: nextJobID()}}, dispatch: DispatchAsync}
+			if err := a.enqueue(nil, item); err != nil {
+				t.Logf("handler submit refused: %v", err)
+			}
+		})
+	})
+
+	go func() {
+		item := workItem{job: bareQuery{query: query{SQL: "w", id: nextJobID()}}, dispatch: DispatchAsync}
+		if err := a.enqueue(nil, item); err != nil {
+			t.Errorf("first enqueue: %v", err)
+		}
+		close(submitDone)
+	}()
+
+	for name, ch := range map[string]chan struct{}{"submit": submitDone, "stop": stopDone} {
+		select {
+		case <-ch:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s deadlocked against the stop lock", name)
+		}
 	}
 }
 

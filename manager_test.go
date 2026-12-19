@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jpl-au/qwr/checkpoint"
+	"github.com/jpl-au/qwr/profile"
 )
 
 // TestContextCancellation verifies context cancellation works.
@@ -375,6 +376,85 @@ func TestManagerContextCancelSignalsUncancellableWork(t *testing.T) {
 			if e.Type == EventUncancellableWork {
 				t.Fatal("EventUncancellableWork emitted with no work queued or executing")
 			}
+		}
+	})
+}
+
+func TestManagerMetadataAndSettings(t *testing.T) {
+	t.Run("database name", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "mydb.sqlite")
+		mgr, err := New(path).Open()
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		defer mgr.Close()
+		if got := mgr.Database(); got != "mydb.sqlite" {
+			t.Errorf("Database() = %q, want mydb.sqlite", got)
+		}
+	})
+
+	t.Run("writer max open conns forced to 1", func(t *testing.T) {
+		mgr, err := New(testDSN(t)).
+			Writer(profile.WriteBalanced().WithMaxOpenConns(5)).
+			Open()
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		defer mgr.Close()
+
+		if got := mgr.writer.Stats().MaxOpenConnections; got != 1 {
+			t.Errorf("writer MaxOpenConnections = %d, want 1", got)
+		}
+	})
+
+	t.Run("profiles and inspection", func(t *testing.T) {
+		mgr, err := New(testDSN(t)).
+			Reader(profile.ReadBalanced()).
+			Writer(profile.WriteBalanced()).
+			Open()
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		defer mgr.Close()
+
+		if mgr.ReaderProfile() == nil {
+			t.Error("ReaderProfile() returned nil")
+		}
+		if mgr.WriterProfile() == nil {
+			t.Error("WriterProfile() returned nil")
+		}
+		if errs := mgr.Errors(); len(errs) != 0 {
+			t.Errorf("Errors() = %d entries, want 0", len(errs))
+		}
+		if _, found := mgr.ErrorByID("999"); found {
+			t.Error("ErrorByID should not find absent ID")
+		}
+		status, err := mgr.JobStatus("999")
+		if err != nil {
+			t.Errorf("JobStatus: %v", err)
+		}
+		if status != JobStatusUnknown {
+			t.Errorf("JobStatus = %q, want %q", status, JobStatusUnknown)
+		}
+	})
+
+	t.Run("secure delete toggle", func(t *testing.T) {
+		mgr := newTestMgr(t, Options{})
+		defer mgr.Close()
+		if err := mgr.SetSecureDelete(true); err != nil {
+			t.Errorf("SetSecureDelete(true): %v", err)
+		}
+		if err := mgr.SetSecureDelete(false); err != nil {
+			t.Errorf("SetSecureDelete(false): %v", err)
+		}
+
+		ro, err := New(testDSN(t), Options{EnableReader: true, EnableWriter: false}).Open()
+		if err != nil {
+			t.Fatalf("open reader-only: %v", err)
+		}
+		defer ro.Close()
+		if err := ro.SetSecureDelete(true); !errors.Is(err, ErrWriterDisabled) {
+			t.Errorf("SetSecureDelete on reader-only = %v, want ErrWriterDisabled", err)
 		}
 	})
 }

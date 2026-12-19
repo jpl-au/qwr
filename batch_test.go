@@ -2,6 +2,7 @@ package qwr
 
 import (
 	"context"
+	"database/sql/driver"
 	"errors"
 	"sync"
 	"testing"
@@ -332,6 +333,142 @@ func TestBatchRejectsPerQueryContext(t *testing.T) {
 		}
 		if !eventually(func() bool { return readCount(t, mgr, "SELECT COUNT(*) FROM users WHERE id = 2") == 1 }) {
 			t.Fatal("batched query under manager-wide UseContexts did not execute")
+		}
+	})
+}
+
+// panicArg is a bind argument whose conversion panics inside database/sql.
+type panicArg struct{}
+
+func (panicArg) Value() (driver.Value, error) { panic("injected batch panic") }
+
+// TestBatchPanicIsolation verifies that statements committed before a panic in
+// a batch are not re-applied or reported as failed.
+func TestBatchPanicIsolation(t *testing.T) {
+	mgr := newTestMgr(t, Options{BatchSize: 4, BatchTimeout: 50 * time.Millisecond})
+	defer mgr.Close()
+
+	if _, err := mgr.Query("CREATE TABLE t (v TEXT)").Exec(); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	batch := []struct {
+		sql  string
+		args []any
+	}{
+		{"INSERT INTO t (v) VALUES (?)", []any{"v1"}},
+		{"INSERT INTO t (v) VALUES (?)", []any{"v2"}},
+		{"INSERT INTO t (v) VALUES (?) /* panics */", []any{panicArg{}}},
+		{"INSERT INTO t (v) VALUES (?) /* never runs */", []any{"v3"}},
+	}
+	for i, q := range batch {
+		if _, err := mgr.Query(q.sql, q.args...).Batch(); err != nil {
+			t.Fatalf("Batch %d: %v", i, err)
+		}
+	}
+
+	if !eventually(func() bool { return len(mgr.Errors()) >= 2 }) {
+		t.Fatalf("failure queue has %d entries, want 2", len(mgr.Errors()))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := mgr.WaitForIdle(ctx); err != nil {
+		t.Fatalf("WaitForIdle: %v", err)
+	}
+
+	if got := len(mgr.Errors()); got != 2 {
+		t.Errorf("failure queue has %d entries, want 2: %+v", got, mgr.Errors())
+	}
+	for _, v := range []string{"v1", "v2"} {
+		if got := readCount(t, mgr, "SELECT COUNT(*) FROM t WHERE v = '"+v+"'"); got != 1 {
+			t.Errorf("%s appears %d times, want 1", v, got)
+		}
+	}
+	if got := readCount(t, mgr, "SELECT COUNT(*) FROM t WHERE v = 'v3'"); got != 0 {
+		t.Errorf("v3 was written %d times, want 0", got)
+	}
+}
+
+// TestBatchInlineFallback verifies inline INSERT defaults, terminal-failure
+// per-row fallback, and retriable group retention.
+func TestBatchInlineFallback(t *testing.T) {
+	t.Run("defaults on", func(t *testing.T) {
+		mgr := newTestMgr(t, Options{})
+		defer mgr.Close()
+		if mgr.options.Inline != InlineOn {
+			t.Errorf("Inline = %v, want InlineOn", mgr.options.Inline)
+		}
+	})
+
+	t.Run("terminal failure fans out per row", func(t *testing.T) {
+		mgr := newTestMgr(t, Options{Inline: InlineOn, BatchSize: 3})
+		getEvents := collectEvents(mgr)
+		defer mgr.Close()
+		setupTable(t, mgr)
+
+		if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", 2, "seed").Exec(); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+
+		const sql = "INSERT INTO users (id, name) VALUES (?, ?)"
+		for _, id := range []int{1, 2, 3} {
+			if _, err := mgr.Query(sql, id, "x").Batch(); err != nil {
+				t.Fatalf("batch %d: %v", id, err)
+			}
+		}
+
+		if !eventually(func() bool {
+			row, err := mgr.Query("SELECT COUNT(*) FROM users WHERE id IN (1, 3)").ReadRow()
+			if err != nil {
+				return false
+			}
+			var n int
+			if err := row.Scan(&n); err != nil {
+				return false
+			}
+			return n == 2 && mgr.errorQueue.count() == 1
+		}) {
+			t.Fatalf("fallback did not commit rows 1,3 and dead-letter id=2 (DLQ count=%d)", mgr.errorQueue.count())
+		}
+
+		if !hasEventType(getEvents(), EventBatchInlineFallback) {
+			t.Error("expected EventBatchInlineFallback")
+		}
+
+		all := mgr.errorQueue.all()
+		if len(all) != 1 {
+			t.Fatalf("dead-letter count = %d, want 1", len(all))
+		}
+		if je := all[0]; len(je.Statements) != 1 || je.Statements[0].Args[0] != 2 {
+			t.Errorf("dead-letter entry = %v, want id=2 row", je.Statements)
+		}
+	})
+
+	t.Run("retriable failure kept whole", func(t *testing.T) {
+		mgr := newTestMgr(t, Options{})
+		defer mgr.Close()
+		getEvents := collectEvents(mgr)
+		setupTable(t, mgr)
+
+		row1 := query{id: nextJobID(), SQL: "INSERT INTO users (id, name) VALUES (?, ?)", Args: []any{5, "a"}}
+		row2 := query{id: nextJobID(), SQL: "INSERT INTO users (id, name) VALUES (?, ?)", Args: []any{6, "b"}}
+		combined := query{
+			id:      nextJobID(),
+			SQL:     "INSERT INTO users (id, name) VALUES (?, ?), (?, ?)",
+			Args:    []any{5, "a", 6, "b"},
+			inlined: []query{row1, row2},
+		}
+		injectCompletion(mgr, bareQuery{query: combined},
+			jobResult{id: combined.id, err: codedError{code: 5, msg: "database is locked"}}, DispatchAsync)
+
+		if !eventually(func() bool { _, found := mgr.RetryByID(combined.id); return found }) {
+			t.Error("retriable combined group not captured in retry backlog")
+		}
+		for _, e := range getEvents() {
+			if e.Type == EventBatchInlineFallback {
+				t.Error("unexpected EventBatchInlineFallback for retriable failure")
+				break
+			}
 		}
 	})
 }

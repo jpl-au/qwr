@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -328,4 +329,325 @@ func TestBatchHandlerReentrancy(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("handler never completed; emitting under the batcher mutex deadlocked")
 	}
+}
+
+func TestObserverReaderEvents(t *testing.T) {
+	t.Run("success", func(t *testing.T) {
+		mgr := newTestMgr(t, Options{EnableReader: true, EnableWriter: true})
+		defer mgr.Close()
+		setupTable(t, mgr)
+
+		var readCount atomic.Int64
+		mgr.SubscribeFiltered(func(e Event) {
+			readCount.Add(1)
+		}, ReadEvents())
+
+		rows, err := mgr.Query("SELECT * FROM users").Read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows.Close()
+
+		_, _ = mgr.Query("SELECT COUNT(*) FROM users").ReadRow()
+
+		if readCount.Load() != 2 {
+			t.Errorf("read events = %d, want 2", readCount.Load())
+		}
+	})
+
+	t.Run("failure", func(t *testing.T) {
+		mgr := newTestMgr(t, Options{EnableReader: true})
+		defer mgr.Close()
+
+		var failCount atomic.Int64
+		mgr.SubscribeFiltered(func(e Event) {
+			if e.Type == EventReaderQueryFailed {
+				failCount.Add(1)
+			}
+		}, ErrorEvents())
+
+		_, _ = mgr.Query("SELECT * FROM nonexistent").Read()
+
+		if failCount.Load() != 1 {
+			t.Errorf("reader failure events = %d, want 1", failCount.Load())
+		}
+	})
+}
+
+func TestEventJobFields(t *testing.T) {
+	t.Run("queued fields", func(t *testing.T) {
+		mgr := newTestMgr(t, Options{})
+		defer mgr.Close()
+		setupTable(t, mgr)
+
+		capacity := cap(mgr.actor.queue)
+		var mu sync.Mutex
+		var queued []Event
+		mgr.SubscribeFiltered(func(e Event) {
+			mu.Lock()
+			queued = append(queued, e)
+			mu.Unlock()
+		}, func(et EventType) bool { return et == EventJobQueued })
+
+		if _, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "sync").Exec(); err != nil {
+			t.Fatalf("exec: %v", err)
+		}
+		if _, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "async").Async(); err != nil {
+			t.Fatalf("async: %v", err)
+		}
+		if err := mgr.WaitForIdle(context.Background()); err != nil {
+			t.Fatalf("wait: %v", err)
+		}
+
+		mu.Lock()
+		defer mu.Unlock()
+		if len(queued) != 2 {
+			t.Fatalf("got %d EventJobQueued, want 2", len(queued))
+		}
+
+		var sawSync, sawAsync bool
+		for _, e := range queued {
+			switch e.Dispatch {
+			case DispatchSync:
+				sawSync = true
+			case DispatchAsync:
+				sawAsync = true
+			default:
+				t.Errorf("unexpected Dispatch %v", e.Dispatch)
+			}
+			if e.InFlightAtSubmit < 1 {
+				t.Errorf("InFlightAtSubmit = %d, want >= 1", e.InFlightAtSubmit)
+			}
+			if e.QueueDepthAtSubmit < 0 || e.QueueDepthAtSubmit > capacity {
+				t.Errorf("QueueDepthAtSubmit = %d, out of range [0, %d]", e.QueueDepthAtSubmit, capacity)
+			}
+		}
+		if !sawSync || !sawAsync {
+			t.Errorf("sawSync=%v sawAsync=%v, want both true", sawSync, sawAsync)
+		}
+	})
+
+	t.Run("failed strategy and category", func(t *testing.T) {
+		mgr := newTestMgr(t, Options{})
+		defer mgr.Close()
+		setupTable(t, mgr)
+
+		var mu sync.Mutex
+		var failed *Event
+		mgr.SubscribeFiltered(func(e Event) {
+			mu.Lock()
+			ev := e
+			failed = &ev
+			mu.Unlock()
+		}, func(et EventType) bool { return et == EventJobFailed })
+
+		_, _ = mgr.Query("INSERT INTO nonexistent (x) VALUES (1)").Exec()
+		if err := mgr.WaitForIdle(context.Background()); err != nil {
+			t.Fatalf("wait: %v", err)
+		}
+
+		mu.Lock()
+		defer mu.Unlock()
+		if failed == nil || failed.Err == nil {
+			t.Fatal("expected EventJobFailed with non-nil Err")
+		}
+		want := ClassifyError(failed.Err, "job")
+		if failed.RetryStrategy != want.Strategy {
+			t.Errorf("RetryStrategy = %v, want %v", failed.RetryStrategy, want.Strategy)
+		}
+		if failed.ErrCategory != want.Category {
+			t.Errorf("ErrCategory = %v, want %v", failed.ErrCategory, want.Category)
+		}
+		if failed.RetryStrategy != RetryStrategyNone {
+			t.Errorf("RetryStrategy = %v, want RetryStrategyNone", failed.RetryStrategy)
+		}
+	})
+}
+
+func TestObserverPattern(t *testing.T) {
+	t.Run("subscribe and unsubscribe", func(t *testing.T) {
+		mgr := newTestMgr(t, Options{})
+		defer mgr.Close()
+
+		var eventCount atomic.Int64
+		id := mgr.Subscribe(func(e Event) { eventCount.Add(1) })
+		if id == 0 {
+			t.Fatal("expected non-zero subscription ID")
+		}
+
+		_, _ = mgr.Query("CREATE TABLE test (id INT)").Exec()
+		mgr.WaitForIdle(context.Background())
+		if eventCount.Load() == 0 {
+			t.Error("expected events, got none")
+		}
+
+		mgr.Unsubscribe(id)
+		lastCount := eventCount.Load()
+		_, _ = mgr.Query("INSERT INTO test (id) VALUES (1)").Exec()
+		mgr.WaitForIdle(context.Background())
+		if eventCount.Load() != lastCount {
+			t.Errorf("received events after Unsubscribe: got %d, want %d", eventCount.Load(), lastCount)
+		}
+	})
+
+	t.Run("filtered subscription", func(t *testing.T) {
+		mgr := newTestMgr(t, Options{})
+		defer mgr.Close()
+		setupTable(t, mgr)
+
+		var jobEvents []Event
+		var mu sync.Mutex
+		mgr.SubscribeFiltered(func(e Event) {
+			mu.Lock()
+			jobEvents = append(jobEvents, e)
+			mu.Unlock()
+		}, JobEvents())
+
+		if _, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "observer_test").Exec(); err != nil {
+			t.Fatalf("Query failed: %v", err)
+		}
+		mgr.WaitForIdle(context.Background())
+
+		mu.Lock()
+		defer mu.Unlock()
+		if len(jobEvents) == 0 {
+			t.Fatal("no job events received")
+		}
+		for _, e := range jobEvents {
+			switch e.Type {
+			case EventJobQueued, EventJobStarted, EventJobCompleted, EventJobFailed:
+			default:
+				t.Errorf("unexpected event type: %v", e.Type)
+			}
+		}
+	})
+
+	t.Run("event data extraction", func(t *testing.T) {
+		mgr := newTestMgr(t, Options{})
+		defer mgr.Close()
+		setupTable(t, mgr)
+
+		var captured Event
+		done := make(chan struct{})
+		mgr.SubscribeFiltered(func(e Event) {
+			if e.Type == EventJobCompleted {
+				captured = e
+				close(done)
+			}
+		}, JobEvents())
+
+		const sqlText = "INSERT INTO users (name) VALUES (?)"
+		_, _ = mgr.Query(sqlText, "data_extraction").Exec()
+
+		select {
+		case <-done:
+		case <-time.After(500 * time.Millisecond):
+			t.Fatal("timed out waiting for EventJobCompleted")
+		}
+
+		if captured.SQL != sqlText {
+			t.Errorf("SQL = %q, want %q", captured.SQL, sqlText)
+		}
+		if captured.ExecTime <= 0 {
+			t.Errorf("ExecTime = %v, want positive", captured.ExecTime)
+		}
+		if captured.JobID == "" {
+			t.Error("expected non-empty JobID")
+		}
+	})
+
+	t.Run("batching events", func(t *testing.T) {
+		mgr := newTestMgr(t, Options{
+			BatchSize:    2,
+			BatchTimeout: 100 * time.Millisecond,
+			Inline:       InlineOn,
+		})
+		defer mgr.Close()
+		setupTable(t, mgr)
+
+		var batchFlushed, batchOptimised bool
+		var mu sync.Mutex
+		mgr.SubscribeFiltered(func(e Event) {
+			mu.Lock()
+			defer mu.Unlock()
+			if e.Type == EventBatchFlushed {
+				batchFlushed = true
+				if e.BatchSize != 2 {
+					t.Errorf("BatchSize = %d, want 2", e.BatchSize)
+				}
+				if e.BatchReason != "size_limit" {
+					t.Errorf("BatchReason = %q, want size_limit", e.BatchReason)
+				}
+			}
+			if e.Type == EventBatchInlineOptimised {
+				batchOptimised = true
+			}
+		}, BatchEvents())
+
+		const sqlText = "INSERT INTO users (name) VALUES (?)"
+		if _, err := mgr.Query(sqlText, "batch1").Batch(); err != nil {
+			t.Fatalf("batch1: %v", err)
+		}
+		if _, err := mgr.Query(sqlText, "batch2").Batch(); err != nil {
+			t.Fatalf("batch2: %v", err)
+		}
+		mgr.WaitForIdle(context.Background())
+
+		mu.Lock()
+		defer mu.Unlock()
+		if !batchFlushed {
+			t.Error("EventBatchFlushed not received")
+		}
+		if !batchOptimised {
+			t.Error("EventBatchInlineOptimised not received")
+		}
+	})
+
+	t.Run("lifecycle events", func(t *testing.T) {
+		var opened, closing, closed bool
+		var mu sync.Mutex
+
+		handler := func(e Event) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch e.Type {
+			case EventManagerOpened:
+				opened = true
+			case EventShutdownStarted:
+				closing = true
+			case EventShutdownComplete:
+				closed = true
+			}
+		}
+
+		mgr, err := New("file::memory:?cache=shared", Options{}).
+			Subscribe(handler).
+			Open()
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		mgr.Close()
+
+		mu.Lock()
+		defer mu.Unlock()
+		if !opened || !closing || !closed {
+			t.Errorf("opened=%v closing=%v closed=%v, want all true", opened, closing, closed)
+		}
+	})
+
+	t.Run("multiple subscribers", func(t *testing.T) {
+		mgr := newTestMgr(t, Options{})
+		defer mgr.Close()
+
+		var count1, count2 atomic.Int64
+		mgr.Subscribe(func(e Event) { count1.Add(1) })
+		mgr.Subscribe(func(e Event) { count2.Add(1) })
+
+		_, _ = mgr.Query("SELECT 1").Exec()
+		mgr.WaitForIdle(context.Background())
+
+		if count1.Load() == 0 || count1.Load() != count2.Load() {
+			t.Errorf("subscriber mismatch: count1=%d, count2=%d", count1.Load(), count2.Load())
+		}
+	})
 }

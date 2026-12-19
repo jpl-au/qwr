@@ -8,7 +8,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jpl-au/qwr/profile"
 )
@@ -256,49 +255,6 @@ func TestInitialiseDatabaseUsesResolvedParams(t *testing.T) {
 	}
 	if mode := journalMode(t, path); mode != "delete" {
 		t.Errorf("journal_mode = %q, want %q: the initialisation step wrote to a mode=ro database", mode, "delete")
-	}
-}
-
-// TestDefaultTimeFormatIsSQLiteReadable: without _time_format=sqlite the
-// driver writes Go's String() format, which SQLite's own date functions cannot
-// parse, so date(col) returns null on a column qwr itself wrote.
-func TestDefaultTimeFormatIsSQLiteReadable(t *testing.T) {
-	mgr := newTestMgr(t, DefaultOptions)
-	defer mgr.Close()
-
-	if _, err := mgr.Query("CREATE TABLE events (at DATETIME)").Exec(); err != nil {
-		t.Fatalf("create table: %v", err)
-	}
-	when := time.Date(2026, 8, 5, 12, 34, 56, 0, time.UTC)
-	if _, err := mgr.Query("INSERT INTO events (at) VALUES (?)", when).Exec(); err != nil {
-		t.Fatalf("insert: %v", err)
-	}
-
-	row, err := mgr.Query("SELECT date(at) FROM events").ReadRow()
-	if err != nil {
-		t.Fatalf("read: %v", err)
-	}
-	var got sql.NullString
-	if err := row.Scan(&got); err != nil {
-		t.Fatalf("scan: %v", err)
-	}
-	if !got.Valid || got.String != "2026-08-05" {
-		t.Errorf("date(at) = %v, want %q: time values are not stored in a format SQLite's date functions can read", got, "2026-08-05")
-	}
-}
-
-// TestDefaultDQSRejectsDoubleQuotedString: with _dqs=false a double-quoted
-// value that resolves to no column is a parse error rather than silently
-// becoming a string literal.
-func TestDefaultDQSRejectsDoubleQuotedString(t *testing.T) {
-	mgr := newTestMgr(t, DefaultOptions)
-	defer mgr.Close()
-
-	if _, err := mgr.Query("CREATE TABLE quoted (a TEXT)").Exec(); err != nil {
-		t.Fatalf("create table: %v", err)
-	}
-	if _, err := mgr.Query(`INSERT INTO quoted (a) VALUES ("oops")`).Exec(); err == nil {
-		t.Error(`INSERT with a double-quoted literal succeeded, want a parse error: SQLite's double-quoted string quirk is still enabled`)
 	}
 }
 

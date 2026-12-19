@@ -722,3 +722,31 @@ func TestRetryQueueDisabledSkipsScheduler(t *testing.T) {
 		t.Error("expected nil scheduler when retryQueue is disabled")
 	}
 }
+
+func TestSchedulerStaleClaim(t *testing.T) {
+	events := newEventBus(nil)
+	defer events.close()
+
+	backlog := newErrorQueue(events, nil, "retry", 10, "")
+	a := newActor(nil, 4, events, nil, Options{})
+	s := newScheduler(a, events, backlog, nil, RetryQueueConfig{AutoRetry: true, MaxRetries: 3, BaseDelay: time.Second}, Options{})
+
+	q := query{SQL: "INSERT INTO t (v) VALUES (?)", Args: []any{"r1"}, id: nextJobID()}
+	jobErr := queryJobError(q, errors.New("database is locked"), 0)
+	stale := &retryEntry{job: bareQuery{query: q}, jobErr: jobErr, nextRetryAt: time.Now()}
+
+	backlog.store(jobErr)
+	backlog.remove(jobErr.JobID)
+	restored := jobErr
+	restored.Attempt++
+	backlog.store(restored)
+
+	s.resubmit(stale)
+
+	if got := len(a.queue); got != 0 {
+		t.Errorf("stale heap entry submitted job (queue len %d)", got)
+	}
+	if entries := backlog.all(); len(entries) != 1 || entries[0].Attempt != restored.Attempt {
+		t.Errorf("backlog = %+v, want attempt %d entry intact", entries, restored.Attempt)
+	}
+}

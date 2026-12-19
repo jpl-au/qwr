@@ -44,3 +44,29 @@ func TestTransaction(t *testing.T) {
 		}
 	})
 }
+
+func TestTransactionPartialFailureResults(t *testing.T) {
+	mgr := newTestMgr(t, DefaultOptions)
+	defer mgr.Close()
+	setupTable(t, mgr)
+
+	res, err := mgr.Transaction().
+		Add("INSERT INTO users (id, name) VALUES (1, 'a')").
+		Add("INSERT INTO nope (id) VALUES (1)").
+		Add("INSERT INTO users (id, name) VALUES (2, 'b')").
+		Write()
+	if err == nil {
+		t.Fatal("expected failing transaction to return an error")
+	}
+	if got := len(res.Results); got != 2 {
+		t.Fatalf("Results len = %d, want 2", got)
+	}
+	for i, qr := range res.Results {
+		if qr == nil {
+			t.Fatalf("Results[%d] is nil", i)
+		}
+	}
+	if res.Results[1].Error() == nil {
+		t.Error("failed statement entry carries nil error")
+	}
+}

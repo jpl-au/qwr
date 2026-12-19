@@ -2,10 +2,22 @@ package qwr
 
 import (
 	"context"
+	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
+
+// codedError exposes a SQLite result code so ClassifyError classifies it
+// deterministically. Code 5 is SQLITE_BUSY; code 19 is SQLITE_CONSTRAINT.
+type codedError struct {
+	code int
+	msg  string
+}
+
+func (e codedError) Error() string { return e.msg }
+func (e codedError) Code() int     { return e.code }
 
 // This file pins Manager.route: for each job shape and each kind of failure,
 // which queue the failure lands in, under which job ID, and carrying which
@@ -367,4 +379,259 @@ func recordedIDs(m *Manager) string {
 		out.WriteString(string(je.JobID))
 	}
 	return out.String() + "]"
+}
+
+func TestDispatchBoundary(t *testing.T) {
+	t.Run("sync ignored async captured", func(t *testing.T) {
+		eachBackend(t, func(t *testing.T, dsn string) {
+			mgr, err := New(dsn).
+				RetryQueue(RetryQueueConfig{MaxSize: 100, AutoRetry: true, MaxRetries: 3, BaseDelay: time.Hour}).
+				Open()
+			if err != nil {
+				t.Fatalf("open: %v", err)
+			}
+			defer mgr.Close()
+
+			busy := codedError{code: 5, msg: "database is locked"}
+			injectFailure(mgr, "1", DispatchSync, busy)
+			injectFailure(mgr, "2", DispatchAsync, busy)
+
+			if !eventually(func() bool { _, found := mgr.RetryByID("2"); return found }) {
+				t.Error("async retriable failure not captured in retry queue")
+			}
+			if _, found := mgr.RetryByID("1"); found {
+				t.Error("sync failure entered retry queue")
+			}
+			if _, found := mgr.ErrorByID("1"); found {
+				t.Error("sync failure entered dead-letter queue")
+			}
+		})
+	})
+
+	t.Run("terminal routed to dead-letter", func(t *testing.T) {
+		eachBackend(t, func(t *testing.T, dsn string) {
+			mgr, err := New(dsn).
+				RetryQueue(RetryQueueConfig{MaxSize: 100}).
+				ErrorQueue(QueueConfig{MaxSize: 100}).
+				Open()
+			if err != nil {
+				t.Fatalf("open: %v", err)
+			}
+			defer mgr.Close()
+
+			constraint := codedError{code: 19, msg: "UNIQUE constraint failed"}
+			injectFailure(mgr, "7", DispatchAsync, constraint)
+
+			if !eventually(func() bool { _, found := mgr.ErrorByID("7"); return found }) {
+				t.Error("terminal failure not captured in dead-letter queue")
+			}
+			if _, found := mgr.RetryByID("7"); found {
+				t.Error("terminal failure entered retry queue")
+			}
+		})
+	})
+}
+
+func TestDeadLetterCapture(t *testing.T) {
+	t.Run("query statement", func(t *testing.T) {
+		mgr := newTestMgr(t, Options{})
+		defer mgr.Close()
+		setupTable(t, mgr)
+
+		if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", 1, "alice").Exec(); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+		id, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", 1, "bob").Async()
+		if err != nil {
+			t.Fatalf("async: %v", err)
+		}
+
+		var je JobError
+		if !eventually(func() bool {
+			var ok bool
+			je, ok = mgr.ErrorByID(id)
+			return ok
+		}) {
+			t.Fatal("constraint failure not captured in dead-letter queue")
+		}
+
+		if je.JobID != id {
+			t.Errorf("JobID = %s, want %s", je.JobID, id)
+		}
+		if je.JobType != JobTypeQuery {
+			t.Errorf("JobType = %v, want JobTypeQuery", je.JobType)
+		}
+		if len(je.Statements) != 1 {
+			t.Fatalf("Statements len = %d, want 1", len(je.Statements))
+		}
+		if want := "INSERT INTO users (id, name) VALUES (?, ?)"; je.Statements[0].SQL != want {
+			t.Errorf("Statements[0].SQL = %q, want %q", je.Statements[0].SQL, want)
+		}
+		if args := je.Statements[0].Args; len(args) != 2 || args[0] != 1 || args[1] != "bob" {
+			t.Errorf("Statements[0].Args = %v, want [1 bob]", je.Statements[0].Args)
+		}
+		if je.Category != ErrorCategoryConstraint {
+			t.Errorf("Category = %v, want ErrorCategoryConstraint", je.Category)
+		}
+		if je.Attempt != 0 {
+			t.Errorf("Attempt = %d, want 0", je.Attempt)
+		}
+		if je.Retriable() {
+			t.Error("constraint failure should not be retriable")
+		}
+	})
+
+	t.Run("transaction group", func(t *testing.T) {
+		mgr := newTestMgr(t, Options{})
+		defer mgr.Close()
+		setupTable(t, mgr)
+
+		if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", 1, "alice").Exec(); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+
+		tx := mgr.Transaction().
+			Add("INSERT INTO users (id, name) VALUES (?, ?)", 2, "bob").
+			Add("INSERT INTO users (id, name) VALUES (?, ?)", 1, "carol")
+		id := tx.ID()
+		tx.Submit()
+
+		var je JobError
+		if !eventually(func() bool {
+			var ok bool
+			je, ok = mgr.ErrorByID(id)
+			return ok
+		}) {
+			t.Fatal("failed transaction not captured in dead-letter queue")
+		}
+
+		if je.JobType != JobTypeTransaction {
+			t.Errorf("JobType = %v, want JobTypeTransaction", je.JobType)
+		}
+		if len(je.Statements) != 2 {
+			t.Fatalf("Statements len = %d, want 2", len(je.Statements))
+		}
+		if je.Statements[1].Args[0] != 1 {
+			t.Errorf("second statement args = %v, want conflicting row", je.Statements[1].Args)
+		}
+	})
+
+	t.Run("operation failure", func(t *testing.T) {
+		mgr := newTestMgr(t, Options{})
+		defer mgr.Close()
+
+		op := &opJob{jobID: "4242", events: mgr.events}
+		mgr.route(completion{
+			job:      op,
+			result:   jobResult{id: "4242", err: errors.New("vacuum failed")},
+			dispatch: DispatchAsync,
+		})
+
+		je, found := mgr.ErrorByID("4242")
+		if !found {
+			t.Fatal("operation failure not captured in dead-letter queue")
+		}
+		if je.JobType != JobTypeOperation {
+			t.Errorf("JobType = %v, want JobTypeOperation", je.JobType)
+		}
+		if len(je.Statements) != 0 {
+			t.Errorf("operation entry should have no statements, got %d", len(je.Statements))
+		}
+	})
+
+	t.Run("abandoned operation", func(t *testing.T) {
+		events := newEventBus(nil)
+		defer events.close()
+
+		m := &Manager{
+			events:     events,
+			actor:      newActor(nil, 1, events, nil, Options{}),
+			errorQueue: newErrorQueue(events, nil, "dead_letter", 10, ""),
+		}
+		m.actor.acquire()
+
+		j := &opJob{jobID: nextJobID(), events: events}
+		m.routeAbandoned([]workItem{{job: j, dispatch: DispatchAsync}})
+
+		entries := m.errorQueue.all()
+		if len(entries) != 1 {
+			t.Fatalf("DLQ has %d entries, want 1", len(entries))
+		}
+		if entries[0].JobType != JobTypeOperation || !errors.Is(entries[0].Err, ErrManagerClosed) {
+			t.Errorf("entry = {type %v, err %v}, want JobTypeOperation + ErrManagerClosed", entries[0].JobType, entries[0].Err)
+		}
+	})
+}
+
+func TestRouteFullQueue(t *testing.T) {
+	t.Run("fan-out inlined non-blocking", func(t *testing.T) {
+		events := newEventBus(nil)
+		defer events.close()
+
+		opts := Options{QueueSubmitTimeout: time.Second}
+		m := &Manager{
+			actor:      newActor(nil, 0, events, nil, opts),
+			events:     events,
+			errorQueue: newErrorQueue(events, nil, "dead_letter", 100, ""),
+			options:    opts,
+		}
+
+		combined := query{
+			SQL: "INSERT INTO t (v) VALUES (?), (?)",
+			inlined: []query{
+				{SQL: "INSERT INTO t (v) VALUES (?)", Args: []any{"r1"}, id: nextJobID()},
+				{SQL: "INSERT INTO t (v) VALUES (?)", Args: []any{"r2"}, id: nextJobID()},
+			},
+			id: nextJobID(),
+		}
+
+		start := time.Now()
+		m.fanOutInlined(queryDisposition(combined, errors.New("terminal failure"), 0, nil))
+		if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+			t.Errorf("fanOutInlined blocked for %v on a full queue", elapsed)
+		}
+		if got := len(m.errorQueue.all()); got != 2 {
+			t.Errorf("DLQ has %d entries, want 2", got)
+		}
+	})
+
+	t.Run("scheduler resubmit non-blocking", func(t *testing.T) {
+		events := newEventBus(nil)
+		defer events.close()
+
+		backlog := newErrorQueue(events, nil, "retry", 100, "")
+		dlq := newErrorQueue(events, nil, "dead_letter", 100, "")
+		opts := Options{QueueSubmitTimeout: 5 * time.Second}
+		config := RetryQueueConfig{AutoRetry: true, MaxRetries: 3, BaseDelay: 10 * time.Millisecond}
+
+		s := newScheduler(newActor(nil, 0, events, nil, opts), events, backlog, dlq, config, opts)
+		s.start()
+		defer s.stop()
+
+		var mu sync.Mutex
+		var sawSubmitFailed bool
+		events.subscribe(func(e Event) {
+			if e.Type == EventRetrySubmitFailed {
+				mu.Lock()
+				sawSubmitFailed = true
+				mu.Unlock()
+			}
+		})
+
+		q := query{SQL: "INSERT INTO t (v) VALUES (?)", Args: []any{"r1"}, id: nextJobID()}
+		jobErr := queryJobError(q, errors.New("database is locked"), 0)
+		backlog.store(jobErr)
+		s.schedule(&retryEntry{
+			job:         bareQuery{query: q},
+			jobErr:      jobErr,
+			nextRetryAt: time.Now(),
+		})
+
+		if !eventually(func() bool { mu.Lock(); defer mu.Unlock(); return sawSubmitFailed }) {
+			t.Fatal("expected EventRetrySubmitFailed immediately on saturated queue")
+		}
+		if !eventually(func() bool { return len(backlog.all()) == 1 }) {
+			t.Fatal("backlog entry not restored after failed placement")
+		}
+	})
 }
