@@ -26,10 +26,10 @@ type Manager struct {
 	writer         *sql.DB
 	actor          *actor
 	batcher        *batchCollector
-	retryQueue     *ErrorQueue      // async failures that can be retried (the retry backlog)
-	errorQueue     *ErrorQueue      // async failures that will not be retried (the dead-letter queue)
+	retryQueue     *errorQueue      // async failures that can be retried (the retry backlog)
+	errorQueue     *errorQueue      // async failures that will not be retried (the dead-letter queue)
 	retryConfig    RetryQueueConfig // controls automatic retry of the retry backlog
-	events         *EventBus
+	events         *eventBus
 	options        Options
 	ctx            context.Context // the context given to WithContext; nil when none was given
 	internalCtx    context.Context // the batcher's own context; never the caller's, and never nil
@@ -74,19 +74,19 @@ func (m *Manager) Database() string {
 // Subscribe registers a handler that receives every event. It returns a
 // subscription ID that Unsubscribe accepts.
 func (m *Manager) Subscribe(handler EventHandler) uint64 {
-	return m.events.Subscribe(handler)
+	return m.events.subscribe(handler)
 }
 
 // SubscribeFiltered registers a handler that receives only the events for
 // which filter returns true. It returns a subscription ID that Unsubscribe
 // accepts.
 func (m *Manager) SubscribeFiltered(handler EventHandler, filter EventFilter) uint64 {
-	return m.events.SubscribeFiltered(handler, filter)
+	return m.events.subscribeFiltered(handler, filter)
 }
 
 // Unsubscribe removes the handler registered under id.
 func (m *Manager) Unsubscribe(id uint64) {
-	m.events.Unsubscribe(id)
+	m.events.unsubscribe(id)
 }
 
 // Query starts building a query from the SQL text and its arguments. Finish it
@@ -246,7 +246,7 @@ func (m *Manager) Errors() []JobError {
 	if m.errorQueue == nil {
 		return nil
 	}
-	return m.errorQueue.GetAll()
+	return m.errorQueue.all()
 }
 
 // Retryable returns every entry in the retry backlog: async failures that can
@@ -256,7 +256,7 @@ func (m *Manager) Retryable() []JobError {
 	if m.retryQueue == nil {
 		return nil
 	}
-	return m.retryQueue.GetAll()
+	return m.retryQueue.all()
 }
 
 // RetryByID returns the retry backlog entry for jobID, and whether one exists.
@@ -264,7 +264,7 @@ func (m *Manager) RetryByID(jobID JobID) (JobError, bool) {
 	if m.retryQueue == nil {
 		return JobError{}, false
 	}
-	return m.retryQueue.Get(jobID)
+	return m.retryQueue.get(jobID)
 }
 
 // ErrorByID returns the dead-letter queue entry for jobID, and whether one
@@ -273,7 +273,7 @@ func (m *Manager) ErrorByID(jobID JobID) (JobError, bool) {
 	if m.errorQueue == nil {
 		return JobError{}, false
 	}
-	return m.errorQueue.Get(jobID)
+	return m.errorQueue.get(jobID)
 }
 
 // RemoveError removes the dead-letter queue entry for jobID. It reports
@@ -282,20 +282,20 @@ func (m *Manager) RemoveError(jobID JobID) bool {
 	if m.errorQueue == nil {
 		return false
 	}
-	return m.errorQueue.Remove(jobID)
+	return m.errorQueue.remove(jobID)
 }
 
 // ClearErrors removes every entry from the dead-letter queue.
 func (m *Manager) ClearErrors() {
 	if m.errorQueue != nil {
-		m.errorQueue.Clear()
+		m.errorQueue.clear()
 	}
 }
 
 // ClearRetryable removes every entry from the retry backlog.
 func (m *Manager) ClearRetryable() {
 	if m.retryQueue != nil {
-		m.retryQueue.Clear()
+		m.retryQueue.clear()
 	}
 }
 
@@ -321,7 +321,7 @@ func (m *Manager) RetryJob(jobID JobID) error {
 		return ErrErrorQueueDisabled
 	}
 
-	jobError, found := m.retryQueue.Get(jobID)
+	jobError, found := m.retryQueue.get(jobID)
 	if !found {
 		return ErrJobNotFound
 	}
@@ -329,7 +329,7 @@ func (m *Manager) RetryJob(jobID JobID) error {
 	// Claim the entry by removing it before submitting. If another caller
 	// removed it first, that caller owns the resubmission and this one reports
 	// the job as not found.
-	if !m.retryQueue.Remove(jobID) {
+	if !m.retryQueue.remove(jobID) {
 		return ErrJobNotFound
 	}
 
@@ -342,11 +342,11 @@ func (m *Manager) RetryJob(jobID JobID) error {
 	// before it ran.
 	var j job
 	if jobError.JobType == JobTypeTransaction {
-		queries := make([]Query, len(jobError.Statements))
+		queries := make([]query, len(jobError.Statements))
 		for i, s := range jobError.Statements {
 			// Copy the arguments. The caller may still hold this JobError, and
 			// it must not share memory with the job now on the queue.
-			queries[i] = Query{SQL: s.SQL, Args: copyArgs(s.Args)}
+			queries[i] = query{SQL: s.SQL, Args: copyArgs(s.Args)}
 		}
 		tx := &Transaction{
 			queries: queries,
@@ -366,9 +366,9 @@ func (m *Manager) RetryJob(jobID JobID) error {
 			if timeout <= 0 {
 				timeout = m.options.JobTimeout
 			}
-			j = ctxQuery{Query: q, ctx: context.Background(), timeout: timeout}
+			j = ctxQuery{query: q, ctx: context.Background(), timeout: timeout}
 		} else {
-			j = bareQuery{Query: q}
+			j = bareQuery{query: q}
 		}
 	}
 
@@ -378,31 +378,44 @@ func (m *Manager) RetryJob(jobID JobID) error {
 	if _, err := m.actor.submit(ctx, j, DispatchAsync); err != nil {
 		// Put the entry back, so the failure can still be inspected and retried
 		// later.
-		m.retryQueue.Store(jobError)
+		m.retryQueue.store(jobError)
 		return fmt.Errorf("%w: %v", ErrRetrySubmissionFailed, err)
 	}
 	return nil
 }
 
-// JobStatus reports where an async job's failure is recorded: "retrying" when
-// it is in the retry backlog, "failed" when it is in the dead-letter queue,
-// and "unknown" when it is in neither. It returns ErrErrorQueueDisabled when
-// both queues are disabled.
-func (m *Manager) JobStatus(jobID JobID) (string, error) {
+// JobStatus identifies where an async job's failure is recorded.
+type JobStatus string
+
+const (
+	// JobStatusRetrying means the job is in the retry backlog awaiting retry.
+	JobStatusRetrying JobStatus = "retrying"
+	// JobStatusFailed means the job is in the dead-letter queue.
+	JobStatusFailed JobStatus = "failed"
+	// JobStatusUnknown means the job is not recorded in either failure queue
+	// (it succeeded, is still in flight, or its queue is disabled).
+	JobStatusUnknown JobStatus = "unknown"
+)
+
+// JobStatus reports where an async job's failure is recorded:
+// JobStatusRetrying when it is in the retry backlog, JobStatusFailed when it
+// is in the dead-letter queue, and JobStatusUnknown when it is in neither. It
+// returns ErrErrorQueueDisabled when both queues are disabled.
+func (m *Manager) JobStatus(jobID JobID) (JobStatus, error) {
 	if m.retryQueue == nil && m.errorQueue == nil {
 		return "", ErrErrorQueueDisabled
 	}
 
 	if m.retryQueue != nil {
-		if _, found := m.retryQueue.Get(jobID); found {
-			return "retrying", nil
+		if _, found := m.retryQueue.get(jobID); found {
+			return JobStatusRetrying, nil
 		}
 	}
 	if m.errorQueue != nil {
-		if _, found := m.errorQueue.Get(jobID); found {
-			return "failed", nil
+		if _, found := m.errorQueue.get(jobID); found {
+			return JobStatusFailed, nil
 		}
 	}
 
-	return "unknown", nil
+	return JobStatusUnknown, nil
 }

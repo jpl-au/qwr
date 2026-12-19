@@ -72,10 +72,10 @@ func TestAbortRoutesQueuedToDLQ(t *testing.T) {
 		t.Fatalf("Abort: %v", err)
 	}
 
-	if got := mgr.errorQueue.Count(); got != n {
+	if got := mgr.errorQueue.count(); got != n {
 		t.Errorf("dead-letter count = %d, want %d", got, n)
 	}
-	for _, je := range mgr.errorQueue.GetAll() {
+	for _, je := range mgr.errorQueue.all() {
 		if !errors.Is(je.Err, ErrManagerClosed) {
 			t.Errorf("dead-letter entry err = %v, want ErrManagerClosed", je.Err)
 		}
@@ -121,7 +121,7 @@ func TestCloseContextDeadlineRoutesToDLQ(t *testing.T) {
 		t.Fatalf("CloseContext: %v", err)
 	}
 
-	if got := mgr.errorQueue.Count(); got != n {
+	if got := mgr.errorQueue.count(); got != n {
 		t.Errorf("dead-letter count = %d, want %d", got, n)
 	}
 
@@ -155,7 +155,7 @@ func TestCloseDrainsCleanly(t *testing.T) {
 	}
 
 	// A clean drain runs every queued job, so nothing lands in the DLQ.
-	if got := mgr.errorQueue.Count(); got != 0 {
+	if got := mgr.errorQueue.count(); got != 0 {
 		t.Errorf("dead-letter count = %d, want 0 after a clean drain", got)
 	}
 }
@@ -431,7 +431,7 @@ func TestAbandonedSyncExecNotDeadLettered(t *testing.T) {
 	if _, found := mgr.ErrorByID(asyncID); !found {
 		t.Error("abandoned async job missing from the dead-letter queue")
 	}
-	if got := mgr.errorQueue.Count(); got != 1 {
+	if got := mgr.errorQueue.count(); got != 1 {
 		t.Errorf("dead-letter count = %d, want 1 (async only; the sync Exec must not be recorded)", got)
 	}
 }
@@ -464,7 +464,7 @@ func TestCloseDeadlineExpiryRoutesToDLQ(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if got := mgr.errorQueue.Count(); got != n {
+	if got := mgr.errorQueue.count(); got != n {
 		t.Errorf("dead-letter count = %d, want %d after CloseDeadline expiry", got, n)
 	}
 }

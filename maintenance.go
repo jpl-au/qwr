@@ -7,7 +7,7 @@ import (
 	"github.com/jpl-au/qwr/checkpoint"
 )
 
-// maintenanceOp is the fluent builder for a one-shot writer maintenance
+// MaintenanceOp is the fluent builder for a one-shot writer maintenance
 // operation: Vacuum, IncrementalVacuum, or Checkpoint. The terminal verbs run
 // it through the actor so it is ordered against other queued writes. Supply a
 // per-call context with WithContext to make a long-running operation
@@ -16,7 +16,7 @@ import (
 //	err     := db.Vacuum().Exec()                  // queued, blocks
 //	id, err := db.Vacuum().Async()                 // queued, fire-and-forget
 //	err     := db.Checkpoint(mode).WithContext(ctx).Exec()
-type maintenanceOp struct {
+type MaintenanceOp struct {
 	manager   *Manager
 	sql       string
 	started   *Event
@@ -29,8 +29,8 @@ type maintenanceOp struct {
 
 // Vacuum builds a VACUUM of the main database, or of an attached database when
 // a schema name is given.
-func (m *Manager) Vacuum(schema ...string) *maintenanceOp {
-	op := &maintenanceOp{
+func (m *Manager) Vacuum(schema ...string) *MaintenanceOp {
+	op := &MaintenanceOp{
 		manager:   m,
 		started:   &Event{Type: EventVacuumStarted},
 		completed: &Event{Type: EventVacuumCompleted},
@@ -50,8 +50,8 @@ func (m *Manager) Vacuum(schema ...string) *maintenanceOp {
 // IncrementalVacuum builds an incremental vacuum that releases up to pages
 // freelist pages from the main database, or from an attached database when a
 // schema name is given.
-func (m *Manager) IncrementalVacuum(pages int, schema ...string) *maintenanceOp {
-	op := &maintenanceOp{
+func (m *Manager) IncrementalVacuum(pages int, schema ...string) *MaintenanceOp {
+	op := &MaintenanceOp{
 		manager:   m,
 		started:   &Event{Type: EventVacuumStarted},
 		completed: &Event{Type: EventVacuumCompleted},
@@ -76,8 +76,8 @@ func (m *Manager) IncrementalVacuum(pages int, schema ...string) *maintenanceOp 
 // Checkpoint builds a WAL checkpoint of the main database in the given mode, or
 // of an attached database when a schema name is given. checkpoint.None is a
 // no-op terminal verb.
-func (m *Manager) Checkpoint(mode checkpoint.Mode, schema ...string) *maintenanceOp {
-	op := &maintenanceOp{
+func (m *Manager) Checkpoint(mode checkpoint.Mode, schema ...string) *MaintenanceOp {
+	op := &MaintenanceOp{
 		manager:   m,
 		started:   &Event{Type: EventCheckpointStarted, CheckpointMode: string(mode)},
 		completed: &Event{Type: EventCheckpointCompleted, CheckpointMode: string(mode)},
@@ -109,13 +109,13 @@ func (m *Manager) Checkpoint(mode checkpoint.Mode, schema ...string) *maintenanc
 // WithContext supplies a per-call context. A long-running maintenance operation
 // is cancelled when the context is cancelled; the operations are all safe to
 // interrupt mid-flight.
-func (op *maintenanceOp) WithContext(ctx context.Context) *maintenanceOp {
+func (op *MaintenanceOp) WithContext(ctx context.Context) *MaintenanceOp {
 	op.ctx = ctx
 	return op
 }
 
 // Exec queues the operation and blocks until it completes.
-func (op *maintenanceOp) Exec() error {
+func (op *MaintenanceOp) Exec() error {
 	if err := op.precheck(); err != nil {
 		return err
 	}
@@ -133,7 +133,7 @@ func (op *maintenanceOp) Exec() error {
 // Async queues the operation and returns its job ID without waiting. Failure
 // surfaces through the operation's event family (EventVacuumFailed /
 // EventCheckpointFailed).
-func (op *maintenanceOp) Async() (JobID, error) {
+func (op *MaintenanceOp) Async() (JobID, error) {
 	if err := op.precheck(); err != nil {
 		return "", err
 	}
@@ -145,7 +145,7 @@ func (op *maintenanceOp) Async() (JobID, error) {
 }
 
 // Submit queues the operation and returns a handle to observe its outcome.
-func (op *maintenanceOp) Submit() *AsyncResult[*OpResult] {
+func (op *MaintenanceOp) Submit() *AsyncResult[*OpResult] {
 	if err := op.precheck(); err != nil {
 		return newAsyncResult[*OpResult](resolvedResult(jobResult{err: err}))
 	}
@@ -160,7 +160,7 @@ func (op *maintenanceOp) Submit() *AsyncResult[*OpResult] {
 }
 
 // precheck validates build-time state and the manager's readiness.
-func (op *maintenanceOp) precheck() error {
+func (op *MaintenanceOp) precheck() error {
 	if op.buildErr != nil {
 		return op.buildErr
 	}
@@ -171,13 +171,13 @@ func (op *maintenanceOp) precheck() error {
 // operation cancellable but imposes no deadline of its own: a VACUUM or
 // checkpoint is a one-shot whose duration depends on the database, so bounding
 // it by a query timeout the caller never chose would abort useful work.
-func (op *maintenanceOp) effectiveCtx() context.Context {
+func (op *MaintenanceOp) effectiveCtx() context.Context {
 	return op.manager.resolveCtx(op.ctx)
 }
 
 // job builds the actor job. A non-nil ctx runs the statement with ExecContext
 // so the operation is cancellable; otherwise it runs bare.
-func (op *maintenanceOp) job(ctx context.Context) *opJob {
+func (op *MaintenanceOp) job(ctx context.Context) *opJob {
 	sql := op.sql
 	return &opJob{
 		jobID:     nextJobID(),

@@ -10,7 +10,7 @@ import (
 
 // Transaction represents multiple SQL statements to execute in a transaction
 type Transaction struct {
-	queries []Query
+	queries []query
 	id      JobID
 	retries int // prior auto-retry attempts, tracked for grouped DLQ routing
 	ctx     context.Context
@@ -25,7 +25,7 @@ func (m *Manager) Transaction(capacity ...int) *Transaction {
 	}
 
 	return &Transaction{
-		queries: make([]Query, 0, size),
+		queries: make([]query, 0, size),
 		id:      nextJobID(),
 		ctx:     nil,
 		manager: m,
@@ -40,25 +40,25 @@ func (t *Transaction) WithContext(ctx context.Context) *Transaction {
 
 // Add adds a query to the transaction
 func (t *Transaction) Add(sql string, args ...any) *Transaction {
-	query := Query{
+	q := query{
 		SQL:      sql,
-		Args:     append(make([]any, 0, len(args)), args...),
+		Args:     copyArgs(args),
 		id:       nextJobID(),
 		prepared: false,
 	}
-	t.queries = append(t.queries, query)
+	t.queries = append(t.queries, q)
 	return t
 }
 
 // AddPrepared adds a prepared query to the transaction
 func (t *Transaction) AddPrepared(sql string, args ...any) *Transaction {
-	query := Query{
+	q := query{
 		SQL:      sql,
-		Args:     append(make([]any, 0, len(args)), args...),
+		Args:     copyArgs(args),
 		id:       nextJobID(),
 		prepared: true,
 	}
-	t.queries = append(t.queries, query)
+	t.queries = append(t.queries, q)
 	return t
 }
 
@@ -74,16 +74,18 @@ func (t *Transaction) Write() (*TransactionResult, error) {
 	execTime := time.Since(start)
 
 	if result.err != nil {
-		t.manager.events.Emit(Event{
+		t.manager.events.emit(Event{
 			Type:     EventDirectWriteFailed,
 			JobID:    t.id,
+			Dispatch: DispatchDirect,
 			ExecTime: execTime,
 			Err:      result.err,
 		})
 	} else {
-		t.manager.events.Emit(Event{
+		t.manager.events.emit(Event{
 			Type:     EventDirectWriteCompleted,
 			JobID:    t.id,
+			Dispatch: DispatchDirect,
 			ExecTime: execTime,
 		})
 	}
@@ -127,7 +129,7 @@ func (t *Transaction) Exec() (*TransactionResult, error) {
 // error.
 func (t *Transaction) Submit() *AsyncResult[*TransactionResult] {
 	if err := t.manager.checkWriter(); err != nil {
-		return newAsyncResult[*TransactionResult](resolvedResult(jobResult{err: err}))
+		return newAsyncResult[*TransactionResult](resolvedResult(jobResult{id: t.id, err: err}))
 	}
 
 	ctx := t.effectiveCtx()
@@ -230,11 +232,12 @@ func (t *Transaction) execute(ctx context.Context, db *sql.DB) *TransactionResul
 	// Results grows by append, so it holds exactly one entry per statement
 	// that ran and never a nil hole: an early failure leaves the failed
 	// statement's entry last, and callers can range over Results safely.
-	for _, query := range t.queries {
+	for _, q := range t.queries {
 		qStart := time.Now()
-		qr := &QueryResult{id: query.ID()}
+		qr := &QueryResult{id: q.ID()}
 
-		sqlResult, err := t.execQuery(ctx, tx, query, preparedStmts)
+		sqlResult, err := t.execQuery(ctx, tx, q, preparedStmts)
+		qr.duration = time.Since(qStart)
 		if err != nil {
 			rollbackTx(tx, t.manager.options.Logger)
 			qr.err = err
@@ -245,7 +248,6 @@ func (t *Transaction) execute(ctx context.Context, db *sql.DB) *TransactionResul
 		}
 
 		qr.SQLResult = sqlResult
-		qr.duration = time.Since(qStart)
 		result.Results = append(result.Results, qr)
 	}
 
@@ -286,21 +288,21 @@ func (t *Transaction) fetchPreparedStmts(db *sql.DB) map[string]*stmtLease {
 
 // execQuery runs a single query within a transaction, using context-aware
 // methods when ctx is non-nil.
-func (t *Transaction) execQuery(ctx context.Context, tx *sql.Tx, query Query, stmts map[string]*stmtLease) (sql.Result, error) {
-	if query.prepared {
-		if lease, exists := stmts[query.SQL]; exists {
+func (t *Transaction) execQuery(ctx context.Context, tx *sql.Tx, q query, stmts map[string]*stmtLease) (sql.Result, error) {
+	if q.prepared {
+		if lease, exists := stmts[q.SQL]; exists {
 			if ctx != nil {
 				txStmt := tx.StmtContext(ctx, lease.Stmt())
 				defer txStmt.Close()
-				return txStmt.ExecContext(ctx, query.Args...)
+				return txStmt.ExecContext(ctx, q.Args...)
 			}
 			txStmt := tx.Stmt(lease.Stmt())
 			defer txStmt.Close()
-			return txStmt.Exec(query.Args...)
+			return txStmt.Exec(q.Args...)
 		}
 	}
 	if ctx != nil {
-		return tx.ExecContext(ctx, query.SQL, query.Args...)
+		return tx.ExecContext(ctx, q.SQL, q.Args...)
 	}
-	return tx.Exec(query.SQL, query.Args...)
+	return tx.Exec(q.SQL, q.Args...)
 }

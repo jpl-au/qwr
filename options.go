@@ -76,8 +76,8 @@ type Options struct {
 	// cache. Eviction is LRU. Raise this for applications with many
 	// distinct queries; lower it to reduce memory under constrained
 	// environments. Each cached statement holds a database-side resource.
-	// Set to 0 (or negative) to disable the cache entirely: .Prepared()
-	// queries then execute directly, without caching.
+	// Set negative to disable the cache entirely: .Prepared() queries then
+	// execute directly, without caching.
 	// Default: 1000.
 	StmtCacheMaxSize int
 
@@ -197,6 +197,10 @@ func (o *Options) SetDefaults() {
 		o.BatchTimeout = 1 * time.Second
 	}
 
+	if o.StmtCacheMaxSize == 0 {
+		o.StmtCacheMaxSize = 1000
+	}
+
 	if o.JobTimeout <= 0 {
 		o.JobTimeout = 30 * time.Second
 	}
@@ -206,11 +210,9 @@ func (o *Options) SetDefaults() {
 	if o.QueueSubmitTimeout <= 0 {
 		o.QueueSubmitTimeout = 10 * time.Second
 	}
-	// MaxSubmitStallDuration defaults to 5m; a negative value is treated as
-	// "disabled" (zero), so only normalise the negative case.
-	if o.MaxSubmitStallDuration < 0 {
-		o.MaxSubmitStallDuration = 0
-	} else if o.MaxSubmitStallDuration == 0 {
+	// MaxSubmitStallDuration defaults to 5m; a negative value means "disabled"
+	// and is preserved across repeated Validate calls, matching CloseDeadline.
+	if o.MaxSubmitStallDuration == 0 {
 		o.MaxSubmitStallDuration = 5 * time.Minute
 	}
 	// CloseDeadline defaults to 30s; a negative value means "wait indefinitely"

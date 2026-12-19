@@ -8,15 +8,15 @@ import (
 
 // testBatchCollector creates a minimal batchCollector for combineInsertGroup tests.
 func testBatchCollector() *batchCollector {
-	return &batchCollector{events: NewEventBus(nil)}
+	return &batchCollector{events: newEventBus(nil)}
 }
 
 func TestCombineInsertGroup(t *testing.T) {
 	bc := testBatchCollector()
-	defer bc.events.Close()
+	defer bc.events.close()
 
 	t.Run("basic combine", func(t *testing.T) {
-		queries := []Query{
+		queries := []query{
 			{SQL: "INSERT INTO t (a, b) VALUES (?, ?)", Args: []any{1, 2}},
 			{SQL: "INSERT INTO t (a, b) VALUES (?, ?)", Args: []any{3, 4}},
 			{SQL: "INSERT INTO t (a, b) VALUES (?, ?)", Args: []any{5, 6}},
@@ -34,7 +34,7 @@ func TestCombineInsertGroup(t *testing.T) {
 	})
 
 	t.Run("rejects non-INSERT", func(t *testing.T) {
-		queries := []Query{
+		queries := []query{
 			{SQL: "UPDATE t SET a = ? WHERE b = ?", Args: []any{1, 2}},
 			{SQL: "UPDATE t SET a = ? WHERE b = ?", Args: []any{3, 4}},
 		}
@@ -45,7 +45,7 @@ func TestCombineInsertGroup(t *testing.T) {
 	})
 
 	t.Run("rejects INSERT SELECT", func(t *testing.T) {
-		queries := []Query{
+		queries := []query{
 			{SQL: "INSERT INTO t (a) SELECT b FROM s WHERE c = ?", Args: []any{1}},
 			{SQL: "INSERT INTO t (a) SELECT b FROM s WHERE c = ?", Args: []any{2}},
 		}
@@ -56,7 +56,7 @@ func TestCombineInsertGroup(t *testing.T) {
 	})
 
 	t.Run("rejects single query", func(t *testing.T) {
-		queries := []Query{
+		queries := []query{
 			{SQL: "INSERT INTO t (a) VALUES (?)", Args: []any{1}},
 		}
 		_, _, ok := bc.combineInsertGroup(queries)
@@ -71,7 +71,7 @@ func TestCombineInsertGroup(t *testing.T) {
 		// The placeholder pattern extraction captures everything after VALUES(,
 		// including the closing paren. Whether or not the group combines, the
 		// result must not corrupt the string literal or invent placeholders.
-		queries := []Query{
+		queries := []query{
 			{SQL: "INSERT INTO t (name) VALUES ('hello (world)')", Args: []any{}},
 			{SQL: "INSERT INTO t (name) VALUES ('hello (world)')", Args: []any{}},
 		}
@@ -89,7 +89,7 @@ func TestCombineInsertGroup(t *testing.T) {
 	t.Run("string literal with question mark", func(t *testing.T) {
 		// A literal '?' in the VALUES pattern would be counted as a placeholder,
 		// causing a mismatch with the actual arg count.
-		queries := []Query{
+		queries := []query{
 			{SQL: "INSERT INTO t (name) VALUES ('what?')", Args: []any{}},
 			{SQL: "INSERT INTO t (name) VALUES ('what?')", Args: []any{}},
 		}
@@ -103,7 +103,7 @@ func TestCombineInsertGroup(t *testing.T) {
 	t.Run("column name containing VALUES keyword", func(t *testing.T) {
 		// LastIndex("VALUES") finds the last occurrence, which is the real
 		// VALUES clause, not the one in the table/column name.
-		queries := []Query{
+		queries := []query{
 			{SQL: "INSERT INTO my_values_table (count) VALUES (?)", Args: []any{1}},
 			{SQL: "INSERT INTO my_values_table (count) VALUES (?)", Args: []any{2}},
 		}
@@ -124,7 +124,7 @@ func TestCombineInsertGroup(t *testing.T) {
 		// extraction takes the first tuple (?, ?) (2 placeholders), but the
 		// statement carries 4 args, so the count invariant rejects it: the
 		// caller has chosen to batch themselves.
-		queries := []Query{
+		queries := []query{
 			{SQL: "INSERT INTO t (a, b) VALUES (?, ?), (?, ?)", Args: []any{1, 2, 3, 4}},
 			{SQL: "INSERT INTO t (a, b) VALUES (?, ?), (?, ?)", Args: []any{5, 6, 7, 8}},
 		}
@@ -135,7 +135,7 @@ func TestCombineInsertGroup(t *testing.T) {
 	})
 
 	t.Run("no VALUES keyword", func(t *testing.T) {
-		queries := []Query{
+		queries := []query{
 			{SQL: "INSERT INTO t DEFAULT VALUES", Args: []any{}},
 			{SQL: "INSERT INTO t DEFAULT VALUES", Args: []any{}},
 		}
@@ -147,7 +147,7 @@ func TestCombineInsertGroup(t *testing.T) {
 	})
 
 	t.Run("mixed case SQL", func(t *testing.T) {
-		queries := []Query{
+		queries := []query{
 			{SQL: "insert into t (a) values (?)", Args: []any{1}},
 			{SQL: "insert into t (a) values (?)", Args: []any{2}},
 		}
@@ -166,7 +166,7 @@ func TestCombineInsertGroup(t *testing.T) {
 
 	t.Run("zero placeholders", func(t *testing.T) {
 		// INSERT with literal values and no placeholders.
-		queries := []Query{
+		queries := []query{
 			{SQL: "INSERT INTO t (a) VALUES (42)", Args: []any{}},
 			{SQL: "INSERT INTO t (a) VALUES (42)", Args: []any{}},
 		}
@@ -183,7 +183,7 @@ func TestCombineInsertGroup(t *testing.T) {
 		// String literal containing nested parens plus one real placeholder per
 		// tuple: 1 '?' matches 1 arg, so the group combines and the literal must
 		// survive intact in both tuples.
-		queries := []Query{
+		queries := []query{
 			{SQL: "INSERT INTO t (a, b) VALUES (?, 'x(y)z')", Args: []any{1}},
 			{SQL: "INSERT INTO t (a, b) VALUES (?, 'x(y)z')", Args: []any{2}},
 		}
@@ -205,7 +205,7 @@ func TestCombineInsertGroup(t *testing.T) {
 		// when a string literal contains the word "values" followed by a
 		// parenthesis: findWord must not mistake the literal for a real VALUES
 		// clause (it skips single-quoted literals, like matchParen).
-		queries := []Query{
+		queries := []query{
 			{SQL: "INSERT INTO t (a) SELECT x FROM s WHERE label = 'has values (1)'", Args: nil},
 			{SQL: "INSERT INTO t (a) SELECT x FROM s WHERE label = 'has values (1)'", Args: nil},
 		}
@@ -214,7 +214,7 @@ func TestCombineInsertGroup(t *testing.T) {
 		}
 
 		// A plain INSERT ... SELECT (no literal) is likewise rejected.
-		plain := []Query{
+		plain := []query{
 			{SQL: "INSERT INTO t (a) SELECT x FROM s", Args: nil},
 			{SQL: "INSERT INTO t (a) SELECT x FROM s", Args: nil},
 		}
@@ -241,7 +241,7 @@ func TestCombineInsertGroup(t *testing.T) {
 		// No placeholder in the action clause: the tuple has 2 placeholders and
 		// 2 args, so the group combines and the ON CONFLICT clause is carried
 		// through verbatim after the final tuple.
-		queries := []Query{
+		queries := []query{
 			{SQL: "INSERT INTO t (a, b) VALUES (?, ?) ON CONFLICT (a) DO NOTHING", Args: []any{1, 2}},
 			{SQL: "INSERT INTO t (a, b) VALUES (?, ?) ON CONFLICT (a) DO NOTHING", Args: []any{3, 4}},
 		}
@@ -263,7 +263,7 @@ func TestCombineInsertGroup(t *testing.T) {
 	t.Run("ON CONFLICT with placeholder in action clause rejected", func(t *testing.T) {
 		// The action clause's placeholder applies to the whole statement, not per
 		// row, so the tuple (2 placeholders) and arg count (3) mismatch: reject.
-		queries := []Query{
+		queries := []query{
 			{SQL: "INSERT INTO t (a, b) VALUES (?, ?) ON CONFLICT (a) DO UPDATE SET b = ?", Args: []any{1, 2, 9}},
 			{SQL: "INSERT INTO t (a, b) VALUES (?, ?) ON CONFLICT (a) DO UPDATE SET b = ?", Args: []any{3, 4, 9}},
 		}
@@ -274,7 +274,7 @@ func TestCombineInsertGroup(t *testing.T) {
 	})
 
 	t.Run("RETURNING suffix preserved", func(t *testing.T) {
-		queries := []Query{
+		queries := []query{
 			{SQL: "INSERT INTO t (a) VALUES (?) RETURNING id", Args: []any{1}},
 			{SQL: "INSERT INTO t (a) VALUES (?) RETURNING id", Args: []any{2}},
 		}
@@ -293,7 +293,7 @@ func TestCombineInsertGroup(t *testing.T) {
 	t.Run("column name containing SELECT combines", func(t *testing.T) {
 		// The dropped SELECT substring check used to false-reject identifiers
 		// containing the letters SELECT (is_selected, selectors).
-		queries := []Query{
+		queries := []query{
 			{SQL: "INSERT INTO t (is_selected, selectors) VALUES (?, ?)", Args: []any{1, 2}},
 			{SQL: "INSERT INTO t (is_selected, selectors) VALUES (?, ?)", Args: []any{3, 4}},
 		}
@@ -312,9 +312,9 @@ func TestCombineInsertGroup(t *testing.T) {
 
 func TestChunkByParamBudget(t *testing.T) {
 	t.Run("zero placeholders is one chunk", func(t *testing.T) {
-		group := make([]Query, 5)
+		group := make([]query, 5)
 		for i := range group {
-			group[i] = Query{SQL: "INSERT INTO t (a) VALUES (42)"}
+			group[i] = query{SQL: "INSERT INTO t (a) VALUES (42)"}
 		}
 		chunks := chunkByParamBudget(group)
 		if len(chunks) != 1 || len(chunks[0]) != 5 {
@@ -325,9 +325,9 @@ func TestChunkByParamBudget(t *testing.T) {
 	t.Run("splits at the parameter budget", func(t *testing.T) {
 		// Two placeholders per tuple caps a chunk at maxBoundParameters/2 tuples.
 		perChunk := maxBoundParameters / 2
-		group := make([]Query, perChunk+1)
+		group := make([]query, perChunk+1)
 		for i := range group {
-			group[i] = Query{SQL: "INSERT INTO t (a, b) VALUES (?, ?)", Args: []any{i, i}}
+			group[i] = query{SQL: "INSERT INTO t (a, b) VALUES (?, ?)", Args: []any{i, i}}
 		}
 		chunks := chunkByParamBudget(group)
 		if len(chunks) != 2 {
@@ -340,12 +340,12 @@ func TestChunkByParamBudget(t *testing.T) {
 
 	t.Run("combined chunk stays within the budget", func(t *testing.T) {
 		bc := testBatchCollector()
-		defer bc.events.Close()
+		defer bc.events.close()
 
 		perChunk := maxBoundParameters / 2
-		group := make([]Query, perChunk+10)
+		group := make([]query, perChunk+10)
 		for i := range group {
-			group[i] = Query{SQL: "INSERT INTO t (a, b) VALUES (?, ?)", Args: []any{i, i}}
+			group[i] = query{SQL: "INSERT INTO t (a, b) VALUES (?, ?)", Args: []any{i, i}}
 		}
 		for _, chunk := range chunkByParamBudget(group) {
 			sql, args, ok := bc.combineInsertGroup(chunk)
@@ -372,7 +372,7 @@ func TestInlineCombineRejectsCommentedValues(t *testing.T) {
 		"INSERT INTO archive -- VALUES (1)\nSELECT id, name FROM users",
 	}
 	for _, s := range stmts {
-		if _, _, ok := (&batchCollector{}).combineInsertGroup([]Query{{SQL: s}, {SQL: s}}); ok {
+		if _, _, ok := (&batchCollector{}).combineInsertGroup([]query{{SQL: s}, {SQL: s}}); ok {
 			t.Errorf("combineInsertGroup combined an INSERT ... SELECT because VALUES appears inside a comment:\n%s", s)
 		}
 	}
@@ -415,9 +415,9 @@ func TestInlineCombineCommentedValuesEndToEnd(t *testing.T) {
 // "wrong argument count" error each member would raise on its own.
 func TestCombineInsertGroupRefusesMismatchedArgCounts(t *testing.T) {
 	bc := testBatchCollector()
-	defer bc.events.Close()
+	defer bc.events.close()
 
-	queries := []Query{
+	queries := []query{
 		{SQL: "INSERT INTO t (a, b) VALUES (?, ?)", Args: []any{"a1", "b1"}},
 		{SQL: "INSERT INTO t (a, b) VALUES (?, ?)", Args: []any{"a2"}},
 		{SQL: "INSERT INTO t (a, b) VALUES (?, ?)", Args: []any{"a3", "b3", "extra"}},

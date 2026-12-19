@@ -152,8 +152,8 @@ func TestClassifyError_InternalErrors(t *testing.T) {
 
 func TestClassifyError_Nil(t *testing.T) {
 	result := ClassifyError(nil, "test")
-	if result.Category != ErrorCategoryInternal {
-		t.Errorf("nil: got category %s, want internal", result.Category)
+	if result.Category != ErrorCategoryNone {
+		t.Errorf("nil: got category %s, want none", result.Category)
 	}
 }
 
@@ -225,5 +225,41 @@ func TestBackupErrorsPreserveDriverCode(t *testing.T) {
 	var coded interface{ Code() int }
 	if !errors.As(err, &coded) {
 		t.Errorf("errors.As cannot reach the driver's error code through %v: the backup wrapping flattened the error chain", err)
+	}
+}
+
+func TestEnumStringsAndFilters(t *testing.T) {
+	if got := EventType(-1).String(); got != "EventType(-1)" {
+		t.Errorf("EventType(-1).String() = %q, want EventType(-1)", got)
+	}
+
+	if got := ErrorCategoryNone.String(); got != "none" {
+		t.Errorf("ErrorCategoryNone.String() = %q, want none", got)
+	}
+	var zero Event
+	if zero.ErrCategory != ErrorCategoryNone {
+		t.Errorf("zero Event.ErrCategory = %v, want ErrorCategoryNone", zero.ErrCategory)
+	}
+
+	filter := ErrorEvents()
+	if !filter(EventErrorPersistFailed) {
+		t.Error("ErrorEvents() should match EventErrorPersistFailed")
+	}
+	if filter(EventErrorPersisted) {
+		t.Error("ErrorEvents() should not match EventErrorPersisted")
+	}
+
+	wantJobTypes := map[JobType]string{
+		JobTypeQuery:           "query",
+		JobTypeTransaction:     "transaction",
+		JobTypeBatch:           "batch",
+		JobTypeTransactionFunc: "transaction_func",
+		JobTypeOperation:       "operation",
+		JobType(99):            "unknown",
+	}
+	for jt, want := range wantJobTypes {
+		if got := jt.String(); got != want {
+			t.Errorf("JobType(%d).String() = %q, want %q", jt, got, want)
+		}
 	}
 }

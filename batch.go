@@ -9,28 +9,28 @@ import (
 
 // batchCollector manages automatic batching of queries for asynchronous execution.
 type batchCollector struct {
-	queries []Query         // Current batch of queries awaiting execution
+	queries []query         // Current batch of queries awaiting execution
 	timer   *time.Timer     // Timer for timeout-based batch flushing
 	mutex   sync.Mutex      // Protects batch state during concurrent access
 	actor   *actor          // Actor for async job execution
-	events  *EventBus       // Event bus for notifications
-	options Options         // Configuration options for batch behavior
+	events  *eventBus       // Event bus for notifications
+	options Options         // Configuration options for batch behaviour
 	ctx     context.Context // Bounds the flush submit step only; execution is bare (never nil)
 
 	// dropToDLQ routes a flush's queries to the dead-letter queue when the
 	// submit step cannot place them on a saturated queue, so they are never
 	// silently lost. Set by the manager at construction.
-	dropToDLQ func(queries []Query, err error)
+	dropToDLQ func(queries []query, err error)
 }
 
 // newBatchCollector creates a new batch collector with pre-allocated capacity and context.
-func newBatchCollector(ctx context.Context, a *actor, events *EventBus, options Options) *batchCollector {
+func newBatchCollector(ctx context.Context, a *actor, events *eventBus, options Options) *batchCollector {
 	if ctx == nil {
 		panic("batchCollector requires a non-nil context")
 	}
 
 	return &batchCollector{
-		queries: make([]Query, 0, options.BatchSize),
+		queries: make([]query, 0, options.BatchSize),
 		actor:   a,
 		events:  events,
 		options: options,
@@ -41,7 +41,7 @@ func newBatchCollector(ctx context.Context, a *actor, events *EventBus, options 
 // Add adds a query to the current batch for eventual execution.
 // Returns ErrQueueTimeout if a size-triggered flush cannot submit to the actor
 // queue within QueueSubmitTimeout, or ErrWorkerNotRunning after shutdown.
-func (bc *batchCollector) Add(q Query) error {
+func (bc *batchCollector) Add(q query) error {
 	bc.mutex.Lock()
 
 	// Start timer if this is the first item
@@ -61,7 +61,7 @@ func (bc *batchCollector) Add(q Query) error {
 	}
 	bc.mutex.Unlock()
 
-	bc.events.Emit(Event{Type: EventBatchQueryAdded, BatchSize: added})
+	bc.events.emit(Event{Type: EventBatchQueryAdded, BatchSize: added})
 
 	if flush {
 		return bc.dispatchBatch(bj, "size_limit")
@@ -114,7 +114,7 @@ func (bc *batchCollector) takeBatch() (batchJob, bool) {
 	}
 
 	bj := batchJob{
-		Queries:   make([]Query, len(bc.queries)),
+		Queries:   make([]query, len(bc.queries)),
 		id:        nextJobID(),
 		stmtCache: bc.actor.writeCache,
 		logger:    bc.actor.logger,
@@ -139,7 +139,7 @@ func (bc *batchCollector) takeBatch() (batchJob, bool) {
 func (bc *batchCollector) dispatchBatch(bj batchJob, reason string) error {
 	defer bc.actor.release()
 
-	bc.events.Emit(Event{
+	bc.events.emit(Event{
 		Type:        EventBatchFlushed,
 		BatchID:     bj.id,
 		BatchSize:   len(bj.Queries),
@@ -149,7 +149,7 @@ func (bc *batchCollector) dispatchBatch(bj batchJob, reason string) error {
 	// Process batch (inline inserts if enabled)
 	if bc.options.Inline == InlineOn && len(bj.Queries) > 1 {
 		if combined, ok := bc.inlineInserts(bj.Queries); ok {
-			bc.events.Emit(Event{
+			bc.events.emit(Event{
 				Type:          EventBatchInlineOptimised,
 				BatchID:       bj.id,
 				OriginalCount: len(bj.Queries),
@@ -169,24 +169,24 @@ func (bc *batchCollector) dispatchBatch(bj batchJob, reason string) error {
 // ErrWorkerNotRunning or the submit-step error if submission fails.
 func (bc *batchCollector) submitBatch(bj batchJob) error {
 	if !bc.actor.running() {
-		bc.events.Emit(Event{Type: EventBatchSubmitFailed, BatchID: bj.id, BatchReason: "worker_not_running"})
+		bc.events.emit(Event{Type: EventBatchSubmitFailed, BatchID: bj.id, BatchReason: "worker_not_running"})
 		bc.routeDropped(bj.Queries, ErrWorkerNotRunning)
 		return ErrWorkerNotRunning
 	}
 
 	if _, err := bc.actor.submit(bc.ctx, bareBatch{batch: bj}, DispatchAsync); err != nil {
-		bc.events.Emit(Event{Type: EventBatchSubmitFailed, BatchID: bj.id, BatchReason: "queue_full"})
+		bc.events.emit(Event{Type: EventBatchSubmitFailed, BatchID: bj.id, BatchReason: "queue_full"})
 		bc.routeDropped(bj.Queries, err)
 		return err
 	}
 
-	bc.events.Emit(Event{Type: EventBatchSubmitted, BatchID: bj.id, BatchSize: len(bj.Queries)})
+	bc.events.emit(Event{Type: EventBatchSubmitted, BatchID: bj.id, BatchSize: len(bj.Queries)})
 	return nil
 }
 
 // routeDropped sends a failed flush's queries to the dead-letter queue when a
 // route is configured.
-func (bc *batchCollector) routeDropped(queries []Query, err error) {
+func (bc *batchCollector) routeDropped(queries []query, err error) {
 	if bc.dropToDLQ != nil {
 		bc.dropToDLQ(queries, err)
 	}
@@ -216,7 +216,7 @@ func (bc *batchCollector) Close() error {
 
 // Discard drops the pending buffer in one shot and returns the dropped queries.
 // It stops the flush timer; a later Add starts a fresh batch and timer.
-func (bc *batchCollector) Discard() []Query {
+func (bc *batchCollector) Discard() []query {
 	bc.mutex.Lock()
 	defer bc.mutex.Unlock()
 
@@ -224,7 +224,7 @@ func (bc *batchCollector) Discard() []Query {
 		return nil
 	}
 
-	dropped := make([]Query, len(bc.queries))
+	dropped := make([]query, len(bc.queries))
 	copy(dropped, bc.queries)
 	bc.queries = bc.queries[:0]
 
@@ -246,13 +246,13 @@ const maxBoundParameters = 32766
 // SQL into single multi-row INSERTs. Each SQL group is split into chunks small
 // enough to stay within SQLite's bound-parameter limit before combining, so a
 // large group becomes several multi-row INSERTs rather than one oversized one.
-func (bc *batchCollector) inlineInserts(items []Query) ([]Query, bool) {
+func (bc *batchCollector) inlineInserts(items []query) ([]query, bool) {
 	if len(items) < 2 {
 		return items, false
 	}
 
 	// Group queries by SQL to combine similar INSERTs
-	queryGroups := make(map[string][]Query)
+	queryGroups := make(map[string][]query)
 	var sqlKeys []string
 
 	for _, q := range items {
@@ -262,7 +262,7 @@ func (bc *batchCollector) inlineInserts(items []Query) ([]Query, bool) {
 		queryGroups[q.SQL] = append(queryGroups[q.SQL], q)
 	}
 
-	combined := make([]Query, 0, len(sqlKeys))
+	combined := make([]query, 0, len(sqlKeys))
 	anyCombined := false
 
 	// Process each SQL group, chunked to the parameter budget
@@ -285,11 +285,11 @@ func (bc *batchCollector) inlineInserts(items []Query) ([]Query, bool) {
 				continue
 			}
 			if combinedSQL, combinedArgs, ok := bc.combineInsertGroup(chunk); ok {
-				combined = append(combined, Query{
+				combined = append(combined, query{
 					SQL:     combinedSQL,
 					Args:    combinedArgs,
 					id:      nextJobID(),
-					inlined: append([]Query(nil), chunk...), // originals, for terminal-failure fallback
+					inlined: append([]query(nil), chunk...), // originals, for terminal-failure fallback
 				})
 				anyCombined = true
 			} else {
@@ -305,9 +305,9 @@ func (bc *batchCollector) inlineInserts(items []Query) ([]Query, bool) {
 // built from, or q alone when it was never combined. A combined group's ID is
 // synthetic and no caller has ever seen it, so anything naming the statements a
 // caller submitted goes through here.
-func expandInlined(q Query) []Query {
+func expandInlined(q query) []query {
 	if len(q.inlined) == 0 {
-		return []Query{q}
+		return []query{q}
 	}
 	return q.inlined
 }
@@ -315,7 +315,7 @@ func expandInlined(q Query) []Query {
 // argCountsUniform reports whether every query in the group binds the same
 // number of arguments as the first. Inline combining flattens args in
 // submission order, so a group is only combinable when its members agree.
-func argCountsUniform(group []Query) bool {
+func argCountsUniform(group []query) bool {
 	for _, q := range group[1:] {
 		if len(q.Args) != len(group[0].Args) {
 			return false
@@ -329,18 +329,18 @@ func argCountsUniform(group []Query) bool {
 // statement binds len(chunk) * placeholdersPerTuple parameters; the per-tuple
 // count is taken from len(Args) (captured when the query was added, never by
 // parsing the SQL), so the whole budget calculation stays off the hot path.
-func chunkByParamBudget(group []Query) [][]Query {
+func chunkByParamBudget(group []query) [][]query {
 	perTuple := len(group[0].Args)
 	if perTuple == 0 {
-		return [][]Query{group}
+		return [][]query{group}
 	}
 
 	maxPerChunk := max(maxBoundParameters/perTuple, 1)
 	if len(group) <= maxPerChunk {
-		return [][]Query{group}
+		return [][]query{group}
 	}
 
-	chunks := make([][]Query, 0, (len(group)+maxPerChunk-1)/maxPerChunk)
+	chunks := make([][]query, 0, (len(group)+maxPerChunk-1)/maxPerChunk)
 	for i := 0; i < len(group); i += maxPerChunk {
 		end := min(i+maxPerChunk, len(group))
 		chunks = append(chunks, group[i:end])
@@ -357,7 +357,7 @@ func chunkByParamBudget(group []Query) [][]Query {
 // placeholder-count invariant rejects shapes that cannot be safely combined: a
 // caller-side multi-tuple VALUES, or an UPSERT with a placeholder in its action
 // clause both fail the count and route per-statement instead.
-func (bc *batchCollector) combineInsertGroup(queries []Query) (string, []any, bool) {
+func (bc *batchCollector) combineInsertGroup(queries []query) (string, []any, bool) {
 	if len(queries) < 2 {
 		return "", nil, false
 	}

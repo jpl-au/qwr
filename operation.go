@@ -37,7 +37,7 @@ type operation interface {
 type opJob struct {
 	jobID     JobID
 	exec      func(e execEnv) error
-	events    *EventBus
+	events    *eventBus
 	started   *Event
 	completed *Event
 	failed    *Event
@@ -55,7 +55,7 @@ func (o *opJob) run(e execEnv) jobResult {
 	start := time.Now()
 
 	if o.started != nil {
-		o.events.Emit(*o.started)
+		o.events.emit(*o.started)
 	}
 
 	err := o.exec(e)
@@ -64,10 +64,10 @@ func (o *opJob) run(e execEnv) jobResult {
 		if o.failed != nil {
 			ev := *o.failed
 			ev.Err = err
-			o.events.Emit(ev)
+			o.events.emit(ev)
 		}
 	} else if o.completed != nil {
-		o.events.Emit(*o.completed)
+		o.events.emit(*o.completed)
 	}
 
 	return jobResult{

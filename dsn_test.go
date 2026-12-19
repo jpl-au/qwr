@@ -30,7 +30,7 @@ func dsnQuery(t *testing.T, dsn string) url.Values {
 
 // builtDSN resolves the builder's DSN parameters and builds the connection
 // string the pools would open with, without touching the filesystem.
-func builtDSN(t *testing.T, mb *qwrBuilder, p *profile.Profile) string {
+func builtDSN(t *testing.T, mb *Builder, p *profile.Profile) string {
 	t.Helper()
 	params, err := resolveDSNParams(mb.path, mb.dsnParams)
 	if err != nil {
@@ -172,13 +172,13 @@ func TestParamEmptyKeyRejected(t *testing.T) {
 func TestDSNParamsRejectedWithNewSQL(t *testing.T) {
 	tests := []struct {
 		name  string
-		apply func(*qwrBuilder) *qwrBuilder
+		apply func(*Builder) *Builder
 	}{
-		{"TxLock", func(mb *qwrBuilder) *qwrBuilder { return mb.TxLock(TxLockExclusive) }},
-		{"Immutable", func(mb *qwrBuilder) *qwrBuilder { return mb.Immutable(true) }},
-		{"VFS", func(mb *qwrBuilder) *qwrBuilder { return mb.VFS("myvfs") }},
-		{"Param", func(mb *qwrBuilder) *qwrBuilder { return mb.Param("mode", "ro") }},
-		{"Param with an empty key", func(mb *qwrBuilder) *qwrBuilder { return mb.Param("", "ro") }},
+		{"TxLock", func(mb *Builder) *Builder { return mb.TxLock(TxLockExclusive) }},
+		{"Immutable", func(mb *Builder) *Builder { return mb.Immutable(true) }},
+		{"VFS", func(mb *Builder) *Builder { return mb.VFS("myvfs") }},
+		{"Param", func(mb *Builder) *Builder { return mb.Param("mode", "ro") }},
+		{"Param with an empty key", func(mb *Builder) *Builder { return mb.Param("", "ro") }},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

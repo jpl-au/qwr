@@ -36,8 +36,8 @@ func routingCases() []routingCase {
 		{
 			name: "query/terminal_dead_letters_under_its_own_id",
 			setup: func(t *testing.T, m *Manager) (job, jobResult, DispatchMode) {
-				q := Query{id: "q-terminal", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{1}}
-				return bareQuery{Query: q}, jobResult{id: q.id, err: terminal}, DispatchAsync
+				q := query{id: "q-terminal", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{1}}
+				return bareQuery{query: q}, jobResult{id: q.id, err: terminal}, DispatchAsync
 			},
 			check: func(t *testing.T, m *Manager, j job) {
 				je := mustDeadLetter(t, m, "q-terminal")
@@ -53,8 +53,8 @@ func routingCases() []routingCase {
 		{
 			name: "query/retriable_reaches_the_backlog_not_the_dead_letter_queue",
 			setup: func(t *testing.T, m *Manager) (job, jobResult, DispatchMode) {
-				q := Query{id: "q-retriable", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{2}}
-				return bareQuery{Query: q}, jobResult{id: q.id, err: retriable}, DispatchAsync
+				q := query{id: "q-retriable", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{2}}
+				return bareQuery{query: q}, jobResult{id: q.id, err: retriable}, DispatchAsync
 			},
 			check: func(t *testing.T, m *Manager, j job) {
 				if _, found := m.RetryByID("q-retriable"); !found {
@@ -68,8 +68,8 @@ func routingCases() []routingCase {
 		{
 			name: "query/context_tier_is_recorded_for_replay",
 			setup: func(t *testing.T, m *Manager) (job, jobResult, DispatchMode) {
-				q := Query{id: "q-ctx", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{3}}
-				j := ctxQuery{Query: q, ctx: context.Background(), timeout: 7 * time.Second}
+				q := query{id: "q-ctx", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{3}}
+				j := ctxQuery{query: q, ctx: context.Background(), timeout: 7 * time.Second}
 				return j, jobResult{id: q.id, err: terminal}, DispatchAsync
 			},
 			check: func(t *testing.T, m *Manager, j job) {
@@ -88,7 +88,7 @@ func routingCases() []routingCase {
 				tx := &Transaction{
 					id:      "tx-1",
 					manager: m,
-					queries: []Query{
+					queries: []query{
 						{SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{10}},
 						{SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{11}},
 					},
@@ -130,9 +130,9 @@ func routingCases() []routingCase {
 		{
 			name: "batch/routes_only_the_failed_member",
 			setup: func(t *testing.T, m *Manager) (job, jobResult, DispatchMode) {
-				good := Query{id: "b-good", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{20}}
-				bad := Query{id: "b-bad", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{21}}
-				bj := batchJob{id: "batch-1", Queries: []Query{good, bad}}
+				good := query{id: "b-good", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{20}}
+				bad := query{id: "b-bad", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{21}}
+				bj := batchJob{id: "batch-1", Queries: []query{good, bad}}
 				res := &batchResult{
 					id: bj.id,
 					Results: []*QueryResult{
@@ -156,9 +156,9 @@ func routingCases() []routingCase {
 		{
 			name: "batch/panicked_member_with_no_result_is_recorded",
 			setup: func(t *testing.T, m *Manager) (job, jobResult, DispatchMode) {
-				ran := Query{id: "p-ran", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{30}}
-				never := Query{id: "p-never", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{31}}
-				bj := batchJob{id: "batch-panic", Queries: []Query{ran, never}}
+				ran := query{id: "p-ran", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{30}}
+				never := query{id: "p-never", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{31}}
+				bj := batchJob{id: "batch-panic", Queries: []query{ran, never}}
 				// A panic leaves the later members without a result at all.
 				res := &batchResult{id: bj.id, Results: []*QueryResult{{id: ran.id}}, err: ErrJobPanicked}
 				return bareBatch{batch: bj}, jobResult{id: bj.id, err: ErrJobPanicked, value: res}, DispatchAsync
@@ -177,9 +177,9 @@ func routingCases() []routingCase {
 			// though the error on its own classifies as retriable.
 			name: "batch/members_with_no_result_are_never_resubmitted",
 			setup: func(t *testing.T, m *Manager) (job, jobResult, DispatchMode) {
-				a := Query{id: "nr-a", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{60}}
-				b := Query{id: "nr-b", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{61}}
-				bj := batchJob{id: "batch-noresult", Queries: []Query{a, b}}
+				a := query{id: "nr-a", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{60}}
+				b := query{id: "nr-b", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{61}}
+				bj := batchJob{id: "batch-noresult", Queries: []query{a, b}}
 				return bareBatch{batch: bj}, jobResult{id: bj.id, err: retriable}, DispatchAsync
 			},
 			check: func(t *testing.T, m *Manager, j job) {
@@ -192,8 +192,8 @@ func routingCases() []routingCase {
 		{
 			name: "sync_failures_are_never_routed",
 			setup: func(t *testing.T, m *Manager) (job, jobResult, DispatchMode) {
-				q := Query{id: "sync-1", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{40}}
-				return bareQuery{Query: q}, jobResult{id: q.id, err: terminal}, DispatchSync
+				q := query{id: "sync-1", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{40}}
+				return bareQuery{query: q}, jobResult{id: q.id, err: terminal}, DispatchSync
 			},
 			check: func(t *testing.T, m *Manager, j job) {
 				mustNotBeInRetry(t, m, "sync-1")
@@ -205,8 +205,8 @@ func routingCases() []routingCase {
 		{
 			name: "successful_jobs_are_never_routed",
 			setup: func(t *testing.T, m *Manager) (job, jobResult, DispatchMode) {
-				q := Query{id: "ok-1", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{50}}
-				return bareQuery{Query: q}, jobResult{id: q.id}, DispatchAsync
+				q := query{id: "ok-1", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{50}}
+				return bareQuery{query: q}, jobResult{id: q.id}, DispatchAsync
 			},
 			check: func(t *testing.T, m *Manager, j job) {
 				if n := len(m.Errors()) + len(m.Retryable()); n != 0 {
@@ -247,17 +247,17 @@ func TestRoutingInlinedGroupSurfacesOriginalIDs(t *testing.T) {
 	}
 
 	const sql = "INSERT INTO users (id, name) VALUES (?, ?)"
-	rowA := Query{id: "row-a", SQL: sql, Args: []any{1, "a"}} // conflicts with the seed
-	rowB := Query{id: "row-b", SQL: sql, Args: []any{2, "b"}}
-	combined := Query{
+	rowA := query{id: "row-a", SQL: sql, Args: []any{1, "a"}} // conflicts with the seed
+	rowB := query{id: "row-b", SQL: sql, Args: []any{2, "b"}}
+	combined := query{
 		id:      "combined-synthetic",
 		SQL:     sql,
 		Args:    []any{1, "a", 2, "b"},
-		inlined: []Query{rowA, rowB},
+		inlined: []query{rowA, rowB},
 	}
 
 	m.route(completion{
-		job:    bareQuery{Query: combined},
+		job:    bareQuery{query: combined},
 		result: jobResult{id: combined.id, err: codedError{code: 19, msg: "UNIQUE constraint failed"}},
 
 		dispatch: DispatchAsync,
@@ -285,15 +285,15 @@ func TestAbandonedInlinedGroupSurfacesOriginalIDs(t *testing.T) {
 	defer m.Close()
 
 	const sql = "INSERT INTO users (id, name) VALUES (?, ?)"
-	rowA := Query{id: "ab-a", SQL: sql, Args: []any{1, "a"}}
-	rowB := Query{id: "ab-b", SQL: sql, Args: []any{2, "b"}}
-	combined := Query{
+	rowA := query{id: "ab-a", SQL: sql, Args: []any{1, "a"}}
+	rowB := query{id: "ab-b", SQL: sql, Args: []any{2, "b"}}
+	combined := query{
 		id:      "ab-combined",
 		SQL:     sql,
 		Args:    []any{1, "a", 2, "b"},
-		inlined: []Query{rowA, rowB},
+		inlined: []query{rowA, rowB},
 	}
-	bj := batchJob{id: "ab-batch", Queries: []Query{combined}}
+	bj := batchJob{id: "ab-batch", Queries: []query{combined}}
 
 	// routeAbandoned releases the in-flight hold each item took at submit time.
 	m.actor.acquire()

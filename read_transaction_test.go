@@ -94,3 +94,15 @@ func TestReadTransactionHonoursUseContexts(t *testing.T) {
 		t.Fatal("read transaction outlived TransactionTimeout with UseContexts enabled, want a deadline error")
 	}
 }
+
+func TestReadTransactionPanicWrapsErrJobPanicked(t *testing.T) {
+	mgr := newTestMgr(t, DefaultOptions)
+	defer mgr.Close()
+
+	err := mgr.ReadTransaction(func(tx *sql.Tx) error {
+		panic("boom")
+	}).Run()
+	if !errors.Is(err, ErrJobPanicked) {
+		t.Errorf("ReadTransaction panic = %v, want ErrJobPanicked", err)
+	}
+}

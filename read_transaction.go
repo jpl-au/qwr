@@ -8,6 +8,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"runtime/debug"
 	"time"
 )
 
@@ -55,14 +56,14 @@ func (rt *ReadTransaction) Run() error {
 	execTime := time.Since(start)
 
 	if err != nil {
-		rt.manager.events.Emit(Event{
+		rt.manager.events.emit(Event{
 			Type:        EventReaderTransactionFailed,
 			ExecTime:    execTime,
 			Err:         err,
 			ErrCategory: ClassifyError(err, "read_transaction").Category,
 		})
 	} else {
-		rt.manager.events.Emit(Event{
+		rt.manager.events.emit(Event{
 			Type:     EventReaderTransactionCompleted,
 			ExecTime: execTime,
 		})
@@ -97,8 +98,11 @@ func (rt *ReadTransaction) run(ctx context.Context, reader *sql.DB) (err error) 
 
 	defer func() {
 		if p := recover(); p != nil {
+			loggerOrDefault(rt.manager.options.Logger).Error("qwr: recovered panic in read transaction callback",
+				"panic", p,
+				"stack", string(debug.Stack()))
 			rollbackTx(tx, rt.manager.options.Logger)
-			err = fmt.Errorf("read transaction callback panicked: %v", p)
+			err = fmt.Errorf("%w: read transaction callback panicked: %v", ErrJobPanicked, p)
 		}
 	}()
 

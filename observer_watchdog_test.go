@@ -19,15 +19,15 @@ func TestWatchdogDetection(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(&buf, nil))
 	slog.SetDefault(logger)
 
-	eb := NewEventBus(nil)
-	defer eb.Close()
+	eb := newEventBus(nil)
+	defer eb.close()
 
 	// Register a slow handler (150ms)
-	eb.Subscribe(func(e Event) {
+	eb.subscribe(func(e Event) {
 		time.Sleep(150 * time.Millisecond)
 	})
 
-	eb.Emit(Event{Type: EventJobCompleted})
+	eb.emit(Event{Type: EventJobCompleted})
 
 	// Check if warning was logged
 	output := buf.String()
@@ -50,15 +50,15 @@ func TestHandlerPanicLogging(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(&buf, nil))
 	slog.SetDefault(logger)
 
-	eb := NewEventBus(nil)
-	defer eb.Close()
+	eb := newEventBus(nil)
+	defer eb.close()
 
 	// Register a panicking handler
-	eb.Subscribe(func(e Event) {
+	eb.subscribe(func(e Event) {
 		panic("boom")
 	})
 
-	eb.Emit(Event{Type: EventJobCompleted})
+	eb.emit(Event{Type: EventJobCompleted})
 
 	// Check if error was logged
 	output := buf.String()

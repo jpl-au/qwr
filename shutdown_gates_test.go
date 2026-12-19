@@ -66,12 +66,12 @@ func TestVerbsAfterClose(t *testing.T) {
 // ID refreshes the entry, and that refresh must be observable - it is how a
 // submit-stalled retry announces each failed placement cycle.
 func TestErrorStoredEmittedOnRefresh(t *testing.T) {
-	events := NewEventBus(nil)
-	defer events.Close()
+	events := newEventBus(nil)
+	defer events.close()
 
 	var mu sync.Mutex
 	stored := 0
-	events.Subscribe(func(e Event) {
+	events.subscribe(func(e Event) {
 		if e.Type == EventErrorStored {
 			mu.Lock()
 			stored++
@@ -79,11 +79,11 @@ func TestErrorStoredEmittedOnRefresh(t *testing.T) {
 		}
 	})
 
-	eq := NewErrorQueue(events, nil, "retry", 10, "")
-	je := queryJobError(Query{SQL: "INSERT INTO t (v) VALUES (1)", id: nextJobID()}, errors.New("database is locked"), 0)
-	eq.Store(je)
+	eq := newErrorQueue(events, nil, "retry", 10, "")
+	je := queryJobError(query{SQL: "INSERT INTO t (v) VALUES (1)", id: nextJobID()}, errors.New("database is locked"), 0)
+	eq.store(je)
 	je.Attempt++
-	eq.Store(je)
+	eq.store(je)
 
 	mu.Lock()
 	defer mu.Unlock()

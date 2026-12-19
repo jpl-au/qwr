@@ -11,10 +11,10 @@ import (
 // captured slice plus its guarding mutex. Backpressure events are emitted
 // synchronously from the submit / dequeue path, so the slice is fully populated
 // once the operation under test returns.
-func captureQueueEvents(events *EventBus) (*[]Event, *sync.Mutex) {
+func captureQueueEvents(events *eventBus) (*[]Event, *sync.Mutex) {
 	var mu sync.Mutex
 	captured := &[]Event{}
-	events.SubscribeFiltered(func(e Event) {
+	events.subscribeFiltered(func(e Event) {
 		mu.Lock()
 		*captured = append(*captured, e)
 		mu.Unlock()
@@ -25,7 +25,7 @@ func captureQueueEvents(events *EventBus) (*[]Event, *sync.Mutex) {
 func enqueueN(t *testing.T, a *actor, n int) {
 	t.Helper()
 	for i := range n {
-		item := workItem{job: bareQuery{Query: Query{SQL: "x", id: JobID(fmt.Sprintf("job-%d", i))}}, dispatch: DispatchAsync}
+		item := workItem{job: bareQuery{query: query{SQL: "x", id: JobID(fmt.Sprintf("job-%d", i))}}, dispatch: DispatchAsync}
 		if err := a.enqueue(nil, item); err != nil {
 			t.Fatalf("enqueue %d: %v", i, err)
 		}
@@ -38,8 +38,8 @@ func enqueueN(t *testing.T, a *actor, n int) {
 // warn line. The actor's loop is not started, so the queue fills
 // deterministically and stays filled until the test drains it by hand.
 func TestQueueDepthBackpressureEvents(t *testing.T) {
-	events := NewEventBus(nil)
-	defer events.Close()
+	events := newEventBus(nil)
+	defer events.close()
 
 	// queueDepth 10 -> warnAt 7, criticalAt 9.
 	a := newActor(nil, 10, events, nil, Options{
@@ -91,14 +91,14 @@ func TestQueueDepthBackpressureEvents(t *testing.T) {
 // TestQueueFullEvent verifies that a submission rejected because the queue is at
 // capacity emits EventQueueFull and returns ErrQueueTimeout.
 func TestQueueFullEvent(t *testing.T) {
-	events := NewEventBus(nil)
-	defer events.Close()
+	events := newEventBus(nil)
+	defer events.close()
 
 	// Zero-capacity queue, no running loop: every submit times out at once.
 	a := newActor(nil, 0, events, nil, Options{QueueSubmitTimeout: 10 * time.Millisecond})
 	captured, mu := captureQueueEvents(events)
 
-	err := a.enqueue(nil, workItem{job: bareQuery{Query: Query{SQL: "x"}}, dispatch: DispatchAsync})
+	err := a.enqueue(nil, workItem{job: bareQuery{query: query{SQL: "x"}}, dispatch: DispatchAsync})
 	if err != ErrQueueTimeout {
 		t.Fatalf("enqueue err = %v, want ErrQueueTimeout", err)
 	}
@@ -113,8 +113,8 @@ func TestQueueFullEvent(t *testing.T) {
 // TestBackpressureDisabled verifies that a negative threshold percentage
 // disables the corresponding event.
 func TestBackpressureDisabled(t *testing.T) {
-	events := NewEventBus(nil)
-	defer events.Close()
+	events := newEventBus(nil)
+	defer events.close()
 
 	a := newActor(nil, 10, events, nil, Options{
 		QueueSubmitTimeout:    time.Second,

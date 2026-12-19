@@ -19,20 +19,20 @@ import (
 // group's rows must not block on a saturated queue; a row that cannot be
 // placed immediately is recorded in the DLQ instead.
 func TestFanOutInlinedNeverWaitsOnFullQueue(t *testing.T) {
-	events := NewEventBus(nil)
-	defer events.Close()
+	events := newEventBus(nil)
+	defer events.close()
 
 	opts := Options{QueueSubmitTimeout: time.Second}
 	m := &Manager{
 		actor:      newActor(nil, 0, events, nil, opts),
 		events:     events,
-		errorQueue: NewErrorQueue(events, nil, "dead_letter", 100, ""),
+		errorQueue: newErrorQueue(events, nil, "dead_letter", 100, ""),
 		options:    opts,
 	}
 
-	combined := Query{
+	combined := query{
 		SQL: "INSERT INTO t (v) VALUES (?), (?)",
-		inlined: []Query{
+		inlined: []query{
 			{SQL: "INSERT INTO t (v) VALUES (?)", Args: []any{"r1"}, id: nextJobID()},
 			{SQL: "INSERT INTO t (v) VALUES (?)", Args: []any{"r2"}, id: nextJobID()},
 		},
@@ -46,7 +46,7 @@ func TestFanOutInlinedNeverWaitsOnFullQueue(t *testing.T) {
 	if elapsed > 500*time.Millisecond {
 		t.Errorf("fanOutInlined took %v on a full queue: the router waited for queue space that only the goroutine it is blocking can free", elapsed)
 	}
-	if got := len(m.errorQueue.GetAll()); got != 2 {
+	if got := len(m.errorQueue.all()); got != 2 {
 		t.Errorf("DLQ has %d entries, want 2: every row that could not be placed must be recorded", got)
 	}
 }
@@ -57,11 +57,11 @@ func TestFanOutInlinedNeverWaitsOnFullQueue(t *testing.T) {
 // (the entry is uninspectable and unretryable meanwhile) and stops draining
 // the add channel, which is what lets the failure router block behind it.
 func TestSchedulerResubmitNeverWaitsOnFullQueue(t *testing.T) {
-	events := NewEventBus(nil)
-	defer events.Close()
+	events := newEventBus(nil)
+	defer events.close()
 
-	backlog := NewErrorQueue(events, nil, "retry", 100, "")
-	dlq := NewErrorQueue(events, nil, "dead_letter", 100, "")
+	backlog := newErrorQueue(events, nil, "retry", 100, "")
+	dlq := newErrorQueue(events, nil, "dead_letter", 100, "")
 	opts := Options{QueueSubmitTimeout: 5 * time.Second}
 	config := RetryQueueConfig{AutoRetry: true, MaxRetries: 3, BaseDelay: 10 * time.Millisecond}
 
@@ -73,7 +73,7 @@ func TestSchedulerResubmitNeverWaitsOnFullQueue(t *testing.T) {
 	// responsive one reports the failed placement within milliseconds.
 	var mu sync.Mutex
 	var sawSubmitFailed bool
-	events.Subscribe(func(e Event) {
+	events.subscribe(func(e Event) {
 		if e.Type == EventRetrySubmitFailed {
 			mu.Lock()
 			sawSubmitFailed = true
@@ -81,11 +81,11 @@ func TestSchedulerResubmitNeverWaitsOnFullQueue(t *testing.T) {
 		}
 	})
 
-	q := Query{SQL: "INSERT INTO t (v) VALUES (?)", Args: []any{"r1"}, id: nextJobID()}
+	q := query{SQL: "INSERT INTO t (v) VALUES (?)", Args: []any{"r1"}, id: nextJobID()}
 	jobErr := queryJobError(q, errors.New("database is locked"), 0)
-	backlog.Store(jobErr)
+	backlog.store(jobErr)
 	s.schedule(&retryEntry{
-		job:         bareQuery{Query: q},
+		job:         bareQuery{query: q},
 		jobErr:      jobErr,
 		nextRetryAt: time.Now(),
 	})
@@ -95,7 +95,7 @@ func TestSchedulerResubmitNeverWaitsOnFullQueue(t *testing.T) {
 	}
 	// The re-arm must also restore the entry, so it stays inspectable and
 	// manually retryable while it waits for queue space.
-	if !eventually(func() bool { return len(backlog.GetAll()) == 1 }) {
+	if !eventually(func() bool { return len(backlog.all()) == 1 }) {
 		t.Fatal("backlog entry not restored after the failed placement")
 	}
 }

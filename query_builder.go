@@ -11,7 +11,7 @@ import (
 var queryBuilderPool = sync.Pool{
 	New: func() any {
 		return &QueryBuilder{
-			query: Query{
+			query: query{
 				Args: make([]any, 0, 6), // Pre-allocate some capacity
 			},
 		}
@@ -54,7 +54,7 @@ func releaseQueryBuilder(qb *QueryBuilder) {
 // QueryBuilder provides a fluent API for building and executing queries
 type QueryBuilder struct {
 	manager *Manager
-	query   Query
+	query   query
 	ctx     context.Context
 }
 
@@ -133,6 +133,11 @@ func (qb *QueryBuilder) Write() (*QueryResult, error) {
 	start := time.Now()
 	result := &QueryResult{id: qb.query.id}
 	ctx := qb.effectiveCtx()
+	if ctx != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, qb.manager.options.JobTimeout)
+		defer cancel()
+	}
 
 	// Handle prepared statement execution
 	if qb.query.prepared && qb.manager.writeStmtCache != nil {
@@ -160,17 +165,19 @@ func (qb *QueryBuilder) Write() (*QueryResult, error) {
 	result.duration = time.Since(start)
 
 	if result.err != nil {
-		qb.manager.events.Emit(Event{
+		qb.manager.events.emit(Event{
 			Type:     EventDirectWriteFailed,
 			JobID:    qb.query.id,
+			Dispatch: DispatchDirect,
 			SQL:      qb.query.SQL,
 			ExecTime: result.duration,
 			Err:      result.err,
 		})
 	} else {
-		qb.manager.events.Emit(Event{
+		qb.manager.events.emit(Event{
 			Type:     EventDirectWriteCompleted,
 			JobID:    qb.query.id,
+			Dispatch: DispatchDirect,
 			SQL:      qb.query.SQL,
 			ExecTime: result.duration,
 			Result:   result.SQLResult,
@@ -236,8 +243,9 @@ func (qb *QueryBuilder) Exec() (*QueryResult, error) {
 func (qb *QueryBuilder) Submit() *AsyncResult[*QueryResult] {
 	j, ctx, err := qb.queued()
 	if err != nil {
+		id := qb.query.id
 		releaseQueryBuilder(qb)
-		return newAsyncResult[*QueryResult](resolvedResult(jobResult{err: err}))
+		return newAsyncResult[*QueryResult](resolvedResult(jobResult{id: id, err: err}))
 	}
 
 	sink, err := qb.manager.actor.submitHandle(ctx, j, DispatchAsync)
@@ -284,14 +292,11 @@ func (qb *QueryBuilder) effectiveCtx() context.Context {
 // or bare job variant according to ctx.
 func (qb *QueryBuilder) queryJob(ctx context.Context) job {
 	q := qb.query
-	if len(qb.query.Args) > 0 {
-		q.Args = make([]any, len(qb.query.Args))
-		copy(q.Args, qb.query.Args)
-	}
+	q.Args = copyArgs(qb.query.Args)
 	if ctx != nil {
-		return ctxQuery{Query: q, ctx: ctx, timeout: qb.manager.options.JobTimeout}
+		return ctxQuery{query: q, ctx: ctx, timeout: qb.manager.options.JobTimeout}
 	}
-	return bareQuery{Query: q}
+	return bareQuery{query: q}
 }
 
 // Batch adds the query to a batch for deferred execution.
@@ -335,13 +340,9 @@ func (qb *QueryBuilder) Batch() (JobID, error) {
 
 	// Copy the query for batching
 	queryForBatch := qb.query
-	if len(qb.query.Args) > 0 {
-		queryForBatch.Args = make([]any, len(qb.query.Args))
-		copy(queryForBatch.Args, qb.query.Args)
-	}
+	queryForBatch.Args = copyArgs(qb.query.Args)
 
 	// Add to batch - the batcher runs flushes on its own private context.
-	// Note: QueryBuilder context is deliberately ignored for batch operations.
 	err := qb.manager.batcher.Add(queryForBatch)
 
 	releaseQueryBuilder(qb)
@@ -352,15 +353,15 @@ func (qb *QueryBuilder) Batch() (JobID, error) {
 // Uses concurrent reader connections for better read performance. Remember to call
 // rows.Close() when finished to prevent connection leaks.
 func (qb *QueryBuilder) Read() (*sql.Rows, error) {
-	reader, cache, err := qb.manager.checkReader()
-	if err != nil {
+	if err := qb.validate(); err != nil {
 		releaseQueryBuilder(qb)
 		return nil, err
 	}
 
-	if qb.query.SQL == "" {
+	reader, cache, err := qb.manager.checkReader()
+	if err != nil {
 		releaseQueryBuilder(qb)
-		return nil, ErrInvalidQuery
+		return nil, err
 	}
 
 	start := time.Now()
@@ -373,7 +374,7 @@ func (qb *QueryBuilder) Read() (*sql.Rows, error) {
 		lease, err = cache.Get(reader, qb.query.SQL)
 		if err != nil {
 			duration := time.Since(start)
-			qb.manager.events.Emit(Event{
+			qb.manager.events.emit(Event{
 				Type:        EventReaderQueryFailed,
 				SQL:         qb.query.SQL,
 				Err:         err,
@@ -404,7 +405,7 @@ func (qb *QueryBuilder) Read() (*sql.Rows, error) {
 
 	duration := time.Since(start)
 	if err != nil {
-		qb.manager.events.Emit(Event{
+		qb.manager.events.emit(Event{
 			Type:        EventReaderQueryFailed,
 			SQL:         qb.query.SQL,
 			Err:         err,
@@ -412,7 +413,7 @@ func (qb *QueryBuilder) Read() (*sql.Rows, error) {
 			ExecTime:    duration,
 		})
 	} else {
-		qb.manager.events.Emit(Event{
+		qb.manager.events.emit(Event{
 			Type:     EventReaderQueryCompleted,
 			SQL:      qb.query.SQL,
 			ExecTime: duration,
@@ -463,15 +464,15 @@ func (qb *QueryBuilder) ReadClose(fn func(*sql.Rows) error) error {
 // Convenient for queries expected to return exactly one row. Use row.Scan() to extract
 // values. sql.ErrNoRows is returned when no rows match the query.
 func (qb *QueryBuilder) ReadRow() (*sql.Row, error) {
-	reader, cache, err := qb.manager.checkReader()
-	if err != nil {
+	if err := qb.validate(); err != nil {
 		releaseQueryBuilder(qb)
 		return nil, err
 	}
 
-	if qb.query.SQL == "" {
+	reader, cache, err := qb.manager.checkReader()
+	if err != nil {
 		releaseQueryBuilder(qb)
-		return nil, ErrInvalidQuery
+		return nil, err
 	}
 
 	start := time.Now()
@@ -484,7 +485,7 @@ func (qb *QueryBuilder) ReadRow() (*sql.Row, error) {
 		lease, err = cache.Get(reader, qb.query.SQL)
 		if err != nil {
 			duration := time.Since(start)
-			qb.manager.events.Emit(Event{
+			qb.manager.events.emit(Event{
 				Type:        EventReaderQueryFailed,
 				SQL:         qb.query.SQL,
 				Err:         err,
@@ -516,7 +517,7 @@ func (qb *QueryBuilder) ReadRow() (*sql.Row, error) {
 	// We always emit "Completed" for successful ReadRow dispatch because the
 	// actual execution error (like ErrNoRows) is only known when the user
 	// calls Scan() on the returned Row.
-	qb.manager.events.Emit(Event{
+	qb.manager.events.emit(Event{
 		Type:     EventReaderQueryCompleted,
 		SQL:      qb.query.SQL,
 		ExecTime: duration,

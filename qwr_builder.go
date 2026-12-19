@@ -17,8 +17,8 @@ import (
 	"github.com/jpl-au/qwr/profile"
 )
 
-// qwrBuilder provides a fluent API for building a Manager
-type qwrBuilder struct {
+// Builder provides a fluent API for configuring and opening a Manager.
+type Builder struct {
 	// m is the Manager under construction. The builder holds it as a named field
 	// rather than embedding it, so the builder is a distinct type that does not
 	// expose the Manager's runtime methods on itself.
@@ -49,7 +49,7 @@ type qwrBuilder struct {
 //
 // To change options, you must stop the application, create a new manager with
 // different options, and restart.
-func New(path string, opts ...Options) *qwrBuilder {
+func New(path string, opts ...Options) *Builder {
 	manager := &Manager{
 		options: DefaultOptions,
 		path:    path,
@@ -62,7 +62,7 @@ func New(path string, opts ...Options) *qwrBuilder {
 	manager.options.Validate()
 
 	// Create the builder holding the manager under construction
-	b := &qwrBuilder{
+	b := &Builder{
 		m:    manager,
 		path: path,
 	}
@@ -104,7 +104,7 @@ func New(path string, opts ...Options) *qwrBuilder {
 //	    Writer(profile.WriteBalanced()).
 //	    ErrorQueue(qwr.QueueConfig{DBPath: "errors.db"}). // optional: persist failures
 //	    Open()
-func NewSQL(reader, writer *sql.DB, opts ...Options) *qwrBuilder {
+func NewSQL(reader, writer *sql.DB, opts ...Options) *Builder {
 	manager := &Manager{
 		options: DefaultOptions,
 		reader:  reader,
@@ -128,7 +128,7 @@ func NewSQL(reader, writer *sql.DB, opts ...Options) *qwrBuilder {
 	}
 
 	// Create the builder holding the manager under construction
-	b := &qwrBuilder{
+	b := &Builder{
 		m:     manager,
 		isSQL: true,
 	}
@@ -157,19 +157,19 @@ func NewSQL(reader, writer *sql.DB, opts ...Options) *qwrBuilder {
 // cancelling the user's context cannot kill an in-flight flush mid-write. The
 // user's context governs only the work they submit, never qwr's own
 // housekeeping.
-func (mb *qwrBuilder) WithContext(ctx context.Context) *qwrBuilder {
+func (mb *Builder) WithContext(ctx context.Context) *Builder {
 	mb.m.ctx = ctx
 	return mb
 }
 
 // Reader sets the reader profile
-func (mb *qwrBuilder) Reader(p *profile.Profile) *qwrBuilder {
+func (mb *Builder) Reader(p *profile.Profile) *Builder {
 	mb.m.readerProfile = p
 	return mb
 }
 
 // Writer sets the writer profile
-func (mb *qwrBuilder) Writer(p *profile.Profile) *qwrBuilder {
+func (mb *Builder) Writer(p *profile.Profile) *Builder {
 	mb.m.writerProfile = p
 	return mb
 }
@@ -181,33 +181,33 @@ func (mb *qwrBuilder) Writer(p *profile.Profile) *qwrBuilder {
 // the final set of options.
 
 // WorkerQueueDepth sets the buffer size for the serialised write queue.
-func (mb *qwrBuilder) WorkerQueueDepth(depth int) *qwrBuilder {
+func (mb *Builder) WorkerQueueDepth(depth int) *Builder {
 	mb.m.options.WorkerQueueDepth = depth
 	return mb
 }
 
 // EnableReader toggles creation of the reader connection pool.
-func (mb *qwrBuilder) EnableReader(enable bool) *qwrBuilder {
+func (mb *Builder) EnableReader(enable bool) *Builder {
 	mb.m.options.EnableReader = enable
 	return mb
 }
 
 // EnableWriter toggles creation of the writer connection and serialised worker.
-func (mb *qwrBuilder) EnableWriter(enable bool) *qwrBuilder {
+func (mb *Builder) EnableWriter(enable bool) *Builder {
 	mb.m.options.EnableWriter = enable
 	return mb
 }
 
 // BatchSize sets the number of queries the auto-batcher collects before it
 // flushes automatically.
-func (mb *qwrBuilder) BatchSize(size int) *qwrBuilder {
+func (mb *Builder) BatchSize(size int) *Builder {
 	mb.m.options.BatchSize = size
 	return mb
 }
 
 // BatchTimeout sets the maximum time the auto-batcher waits before flushing a
 // partial batch.
-func (mb *qwrBuilder) BatchTimeout(d time.Duration) *qwrBuilder {
+func (mb *Builder) BatchTimeout(d time.Duration) *Builder {
 	mb.m.options.BatchTimeout = d
 	return mb
 }
@@ -215,7 +215,7 @@ func (mb *qwrBuilder) BatchTimeout(d time.Duration) *qwrBuilder {
 // Inline sets whether the auto-batcher combines identically-structured INSERTs
 // within a batch into a single multi-row INSERT (InlineOn, the default, or
 // InlineOff).
-func (mb *qwrBuilder) Inline(mode InlineMode) *qwrBuilder {
+func (mb *Builder) Inline(mode InlineMode) *Builder {
 	mb.m.options.Inline = mode
 	return mb
 }
@@ -224,35 +224,35 @@ func (mb *qwrBuilder) Inline(mode InlineMode) *qwrBuilder {
 // path, with a background context, so the shape's timeout still applies. It is
 // independent of WithContext: a context supplied there, or per call, is used
 // whether or not this is set (see Manager.resolveCtx).
-func (mb *qwrBuilder) UseContexts(enable bool) *qwrBuilder {
+func (mb *Builder) UseContexts(enable bool) *Builder {
 	mb.m.options.UseContexts = enable
 	return mb
 }
 
-// StmtCacheMaxSize caps the number of prepared statements held in cache. Zero or
-// negative disables the cache.
-func (mb *qwrBuilder) StmtCacheMaxSize(size int) *qwrBuilder {
+// StmtCacheMaxSize caps the number of prepared statements held in cache.
+// Set negative to disable the cache (0 uses the default of 1000).
+func (mb *Builder) StmtCacheMaxSize(size int) *Builder {
 	mb.m.options.StmtCacheMaxSize = size
 	return mb
 }
 
 // JobTimeout sets the deadline applied to individual query execution when a
 // context is in use.
-func (mb *qwrBuilder) JobTimeout(d time.Duration) *qwrBuilder {
+func (mb *Builder) JobTimeout(d time.Duration) *Builder {
 	mb.m.options.JobTimeout = d
 	return mb
 }
 
 // TransactionTimeout sets the deadline applied to the whole transaction
 // lifecycle when a context is in use.
-func (mb *qwrBuilder) TransactionTimeout(d time.Duration) *qwrBuilder {
+func (mb *Builder) TransactionTimeout(d time.Duration) *Builder {
 	mb.m.options.TransactionTimeout = d
 	return mb
 }
 
 // QueueSubmitTimeout caps how long a submission waits for queue space before
 // returning ErrQueueTimeout.
-func (mb *qwrBuilder) QueueSubmitTimeout(d time.Duration) *qwrBuilder {
+func (mb *Builder) QueueSubmitTimeout(d time.Duration) *Builder {
 	mb.m.options.QueueSubmitTimeout = d
 	return mb
 }
@@ -260,14 +260,14 @@ func (mb *qwrBuilder) QueueSubmitTimeout(d time.Duration) *qwrBuilder {
 // WarnQueueDepthPct sets the percentage of the queue depth at which
 // EventQueueDepthWarn fires (and EventQueueDrained when depth falls back below
 // it). Set negative to disable. Default: 75.
-func (mb *qwrBuilder) WarnQueueDepthPct(pct int) *qwrBuilder {
+func (mb *Builder) WarnQueueDepthPct(pct int) *Builder {
 	mb.m.options.WarnQueueDepthPct = pct
 	return mb
 }
 
 // CriticalQueueDepthPct sets the percentage of the queue depth at which
 // EventQueueDepthCritical fires. Set negative to disable. Default: 95.
-func (mb *qwrBuilder) CriticalQueueDepthPct(pct int) *qwrBuilder {
+func (mb *Builder) CriticalQueueDepthPct(pct int) *Builder {
 	mb.m.options.CriticalQueueDepthPct = pct
 	return mb
 }
@@ -275,7 +275,7 @@ func (mb *qwrBuilder) CriticalQueueDepthPct(pct int) *qwrBuilder {
 // MaxSubmitStallDuration bounds how long the retry scheduler re-arms an entry
 // that cannot get onto a saturated queue before routing it to the dead-letter
 // queue with ErrSubmitStalled. Set negative to disable the bound.
-func (mb *qwrBuilder) MaxSubmitStallDuration(d time.Duration) *qwrBuilder {
+func (mb *Builder) MaxSubmitStallDuration(d time.Duration) *Builder {
 	mb.m.options.MaxSubmitStallDuration = d
 	return mb
 }
@@ -283,20 +283,20 @@ func (mb *qwrBuilder) MaxSubmitStallDuration(d time.Duration) *qwrBuilder {
 // CloseDeadline bounds how long Close() waits for the actor's queue to drain
 // before routing the remaining jobs to the dead-letter queue. Set negative to
 // wait indefinitely.
-func (mb *qwrBuilder) CloseDeadline(d time.Duration) *qwrBuilder {
+func (mb *Builder) CloseDeadline(d time.Duration) *Builder {
 	mb.m.options.CloseDeadline = d
 	return mb
 }
 
 // UsePreparedStatements toggles using cached prepared statements for all queries
 // by default.
-func (mb *qwrBuilder) UsePreparedStatements(enable bool) *qwrBuilder {
+func (mb *Builder) UsePreparedStatements(enable bool) *Builder {
 	mb.m.options.UsePreparedStatements = enable
 	return mb
 }
 
 // Logger sets the logger qwr logs to. See Options.Logger.
-func (mb *qwrBuilder) Logger(l *slog.Logger) *qwrBuilder {
+func (mb *Builder) Logger(l *slog.Logger) *Builder {
 	mb.m.options.Logger = l
 	return mb
 }
@@ -317,7 +317,7 @@ func (mb *qwrBuilder) Logger(l *slog.Logger) *qwrBuilder {
 // the mode only to transactions that are not read-only. An empty mode clears
 // an earlier call, restoring qwr's default: the driver reads an empty _txlock
 // as no locking mode at all, which would silently downgrade to deferred.
-func (mb *qwrBuilder) TxLock(mode TxLockMode) *qwrBuilder {
+func (mb *Builder) TxLock(mode TxLockMode) *Builder {
 	if mode == "" {
 		return mb.clearDSNParam("_txlock")
 	}
@@ -329,7 +329,7 @@ func (mb *qwrBuilder) TxLock(mode TxLockMode) *qwrBuilder {
 // every write fails with "attempt to write a readonly database", including the
 // journal_mode a write profile applies before the pools open. Pair it with
 // EnableWriter(false) and [profile.ReadOnly].
-func (mb *qwrBuilder) Immutable(enable bool) *qwrBuilder {
+func (mb *Builder) Immutable(enable bool) *Builder {
 	value := "0"
 	if enable {
 		value = "1"
@@ -351,7 +351,7 @@ func (mb *qwrBuilder) Immutable(enable bool) *qwrBuilder {
 //	name, fs, _ := vfs.New(embedded)
 //	manager, err := qwr.New("data/app.db").VFS(name).Immutable(true).
 //	    EnableWriter(false).Reader(profile.ReadOnly()).Open()
-func (mb *qwrBuilder) VFS(name string) *qwrBuilder {
+func (mb *Builder) VFS(name string) *Builder {
 	if name == "" {
 		return mb.clearDSNParam("vfs")
 	}
@@ -366,7 +366,7 @@ func (mb *qwrBuilder) VFS(name string) *qwrBuilder {
 // Example:
 //
 //	qwr.New("foreign.db").Param("mode", "ro").EnableWriter(false)
-func (mb *qwrBuilder) Param(key, value string) *qwrBuilder {
+func (mb *Builder) Param(key, value string) *Builder {
 	if key == "" {
 		mb.dsnErrs = append(mb.dsnErrs, ErrDSNParamKeyEmpty)
 		return mb
@@ -376,7 +376,7 @@ func (mb *qwrBuilder) Param(key, value string) *qwrBuilder {
 
 // setDSNParam records an explicitly set DSN parameter, replacing any earlier
 // value for the same key so the last call wins, as with every other setter.
-func (mb *qwrBuilder) setDSNParam(key, value string) *qwrBuilder {
+func (mb *Builder) setDSNParam(key, value string) *Builder {
 	for i, p := range mb.dsnParams {
 		if p.key == key {
 			mb.dsnParams[i].value = value
@@ -391,7 +391,7 @@ func (mb *qwrBuilder) setDSNParam(key, value string) *qwrBuilder {
 // to qwr's default (or to nothing, if qwr sets no default for it). The typed
 // setters use this for an empty value, where emitting "key=" would mean
 // something quite different to the driver than leaving the key out.
-func (mb *qwrBuilder) clearDSNParam(key string) *qwrBuilder {
+func (mb *Builder) clearDSNParam(key string) *Builder {
 	mb.dsnParams = slices.DeleteFunc(mb.dsnParams, func(p dsnParam) bool {
 		return p.key == key
 	})
@@ -419,7 +419,7 @@ func (mb *qwrBuilder) clearDSNParam(key string) *qwrBuilder {
 //	        WithCacheSize(-30720)).
 //	    Attach("cache", "file::memory:?cache=shared").
 //	    Open()
-func (mb *qwrBuilder) Attach(alias, path string, p ...*profile.Profile) *qwrBuilder {
+func (mb *Builder) Attach(alias, path string, p ...*profile.Profile) *Builder {
 	var prof *profile.Profile
 	if len(p) > 0 {
 		prof = p[0]
@@ -437,7 +437,7 @@ func (mb *qwrBuilder) Attach(alias, path string, p ...*profile.Profile) *qwrBuil
 // backlog), including whether they are automatically resubmitted. A zero
 // MaxSize disables it. Omit to use the default: in-memory, bounded, no
 // auto-retry. Works with both New() and NewSQL().
-func (mb *qwrBuilder) RetryQueue(c RetryQueueConfig) *qwrBuilder {
+func (mb *Builder) RetryQueue(c RetryQueueConfig) *Builder {
 	mb.retryQueueConfig = c
 	mb.retryQueueSet = true
 	return mb
@@ -446,7 +446,7 @@ func (mb *qwrBuilder) RetryQueue(c RetryQueueConfig) *qwrBuilder {
 // ErrorQueue configures the dead-letter queue of terminal async failures
 // (non-retriable, or retries exhausted). A zero MaxSize disables it. Omit to
 // use the default: in-memory, bounded. Works with both New() and NewSQL().
-func (mb *qwrBuilder) ErrorQueue(c QueueConfig) *qwrBuilder {
+func (mb *Builder) ErrorQueue(c QueueConfig) *Builder {
 	mb.errorQueueConfig = c
 	mb.errorQueueSet = true
 	return mb
@@ -459,12 +459,15 @@ const defaultQueueMaxSize = 1000
 // initFailureQueues creates the retry and dead-letter queues from their
 // configs, applying defaults when a config was not supplied. A queue with
 // MaxSize <= 0 is left nil (disabled).
-func (mb *qwrBuilder) initFailureQueues() {
+func (mb *Builder) initFailureQueues() {
 	retry := mb.retryQueueConfig
 	if !mb.retryQueueSet {
 		retry = RetryQueueConfig{MaxSize: defaultQueueMaxSize}
 	}
-	if retry.AutoRetry {
+	if retry.MaxSize <= 0 {
+		// MaxSize <= 0 disables the retry backlog entirely, including auto-retry.
+		retry.AutoRetry = false
+	} else if retry.AutoRetry {
 		if retry.MaxRetries <= 0 {
 			retry.MaxRetries = 3
 		}
@@ -479,10 +482,10 @@ func (mb *qwrBuilder) initFailureQueues() {
 	}
 
 	if retry.MaxSize > 0 {
-		mb.m.retryQueue = NewErrorQueue(mb.m.events, mb.m.options.Logger, "retry", retry.MaxSize, retry.DBPath)
+		mb.m.retryQueue = newErrorQueue(mb.m.events, mb.m.options.Logger, "retry", retry.MaxSize, retry.DBPath)
 	}
 	if errQ.MaxSize > 0 {
-		mb.m.errorQueue = NewErrorQueue(mb.m.events, mb.m.options.Logger, "error", errQ.MaxSize, errQ.DBPath)
+		mb.m.errorQueue = newErrorQueue(mb.m.events, mb.m.options.Logger, "error", errQ.MaxSize, errQ.DBPath)
 	}
 
 	// An entry evicted from the retry backlog on overflow must not vanish: its
@@ -504,7 +507,7 @@ func (mb *qwrBuilder) initFailureQueues() {
 // Subscribe registers an event handler that will receive events from the moment
 // the manager is opened, so it captures EventManagerOpened. It mirrors the
 // runtime Manager.Subscribe; the builder form is the pre-registration variant.
-func (mb *qwrBuilder) Subscribe(handler EventHandler) *qwrBuilder {
+func (mb *Builder) Subscribe(handler EventHandler) *Builder {
 	mb.pendingObservers = append(mb.pendingObservers, handler)
 	return mb
 }
@@ -518,7 +521,7 @@ func (mb *qwrBuilder) Subscribe(handler EventHandler) *qwrBuilder {
 //   - checkpoint.Full: Wait for writers, checkpoint all frames
 //   - checkpoint.Restart: Full + restart WAL from beginning
 //   - checkpoint.Truncate: Restart + truncate WAL to zero bytes
-func (mb *qwrBuilder) Checkpoint(mode checkpoint.Mode) *qwrBuilder {
+func (mb *Builder) Checkpoint(mode checkpoint.Mode) *Builder {
 	mb.m.checkpoint = mode
 	return mb
 }
@@ -527,7 +530,7 @@ func (mb *qwrBuilder) Checkpoint(mode checkpoint.Mode) *qwrBuilder {
 //
 // After Open() is called, all options become immutable and cannot be changed.
 // The manager must be closed and recreated to modify configuration.
-func (mb *qwrBuilder) Open() (*Manager, error) {
+func (mb *Builder) Open() (*Manager, error) {
 	// The builder is single-use. A second Open would overwrite the manager's
 	// actor/batcher/event bus while the first generation's goroutines keep
 	// running (a leak), and a retry after a failed Open would reuse
@@ -560,7 +563,7 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 			}
 		}
 		if mb.m.events != nil {
-			mb.m.events.Close()
+			mb.m.events.close()
 		}
 	}
 
@@ -615,7 +618,7 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 	// Validate path only if we need to open databases ourselves
 	if mb.m.reader == nil && mb.m.writer == nil && mb.path == "" {
 		cleanup()
-		return nil, errors.New("database path cannot be empty when not using NewSQL()")
+		return nil, ErrEmptyPath
 	}
 
 	// Surface any deferred DSN parameter validation errors from Param().
@@ -674,12 +677,12 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 		return nil, err
 	}
 
-	// Create EventBus early so it's available for all components
-	mb.m.events = NewEventBus(mb.m.options.Logger)
+	// Create eventBus early so it's available for all components
+	mb.m.events = newEventBus(mb.m.options.Logger)
 
 	// Register any pending observers from the builder's Subscribe()
 	for _, handler := range mb.pendingObservers {
-		mb.m.events.Subscribe(handler)
+		mb.m.events.subscribe(handler)
 	}
 
 	// Store attachments and SQL flag on manager for runtime access
@@ -801,17 +804,17 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 				case <-manager.ctx.Done():
 					depth := len(manager.actor.queue) + int(manager.actor.inFlight.Load())
 					if depth > 0 && !manager.closed.Load() {
-						manager.events.Emit(Event{Type: EventUncancellableWork, Depth: depth, Err: manager.ctx.Err()})
+						manager.events.emit(Event{Type: EventUncancellableWork, Depth: depth, Err: manager.ctx.Err()})
 					}
 				case <-manager.actor.quit:
 				}
 			}()
 		}
 
-		// The retry scheduler only exists when auto-retry is enabled; the
-		// router always runs to drain the actor's failure channel and route
-		// captures to the backlog / dead-letter queue.
-		if mb.m.retryConfig.AutoRetry {
+		// The retry scheduler only exists when the retry backlog and auto-retry
+		// are both enabled; the router always runs to drain the actor's failure
+		// channel and route captures to the backlog / dead-letter queue.
+		if mb.m.retryQueue != nil && mb.m.retryConfig.AutoRetry {
 			mb.m.scheduler = newScheduler(
 				mb.m.actor,
 				mb.m.events,
@@ -839,7 +842,7 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 		mb.m.batcher.dropToDLQ = mb.m.deadLetterQueries
 	}
 
-	mb.m.events.Emit(Event{Type: EventManagerOpened})
+	mb.m.events.emit(Event{Type: EventManagerOpened})
 	return mb.m, nil
 }
 

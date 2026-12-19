@@ -15,16 +15,16 @@ import (
 )
 
 func TestEventBusSubscribeEmit(t *testing.T) {
-	eb := NewEventBus(nil)
-	defer eb.Close()
+	eb := newEventBus(nil)
+	defer eb.close()
 
 	var received []Event
-	eb.Subscribe(func(e Event) {
+	eb.subscribe(func(e Event) {
 		received = append(received, e)
 	})
 
-	eb.Emit(Event{Type: EventManagerOpened})
-	eb.Emit(Event{Type: EventShutdownComplete})
+	eb.emit(Event{Type: EventManagerOpened})
+	eb.emit(Event{Type: EventShutdownComplete})
 
 	if len(received) != 2 {
 		t.Fatalf("expected 2 events, got %d", len(received))
@@ -38,20 +38,20 @@ func TestEventBusSubscribeEmit(t *testing.T) {
 }
 
 func TestEventBusFiltered(t *testing.T) {
-	eb := NewEventBus(nil)
-	defer eb.Close()
+	eb := newEventBus(nil)
+	defer eb.close()
 
 	var received []Event
-	eb.SubscribeFiltered(func(e Event) {
+	eb.subscribeFiltered(func(e Event) {
 		received = append(received, e)
 	}, func(t EventType) bool {
 		return t == EventJobCompleted
 	})
 
-	eb.Emit(Event{Type: EventJobQueued})
-	eb.Emit(Event{Type: EventJobStarted})
-	eb.Emit(Event{Type: EventJobCompleted})
-	eb.Emit(Event{Type: EventJobFailed})
+	eb.emit(Event{Type: EventJobQueued})
+	eb.emit(Event{Type: EventJobStarted})
+	eb.emit(Event{Type: EventJobCompleted})
+	eb.emit(Event{Type: EventJobFailed})
 
 	if len(received) != 1 {
 		t.Fatalf("expected 1 filtered event, got %d", len(received))
@@ -62,37 +62,37 @@ func TestEventBusFiltered(t *testing.T) {
 }
 
 func TestEventBusUnsubscribe(t *testing.T) {
-	eb := NewEventBus(nil)
-	defer eb.Close()
+	eb := newEventBus(nil)
+	defer eb.close()
 
 	var count int
-	id := eb.Subscribe(func(e Event) {
+	id := eb.subscribe(func(e Event) {
 		count++
 	})
 
-	eb.Emit(Event{Type: EventJobQueued})
+	eb.emit(Event{Type: EventJobQueued})
 	if count != 1 {
 		t.Fatalf("expected 1, got %d", count)
 	}
 
-	eb.Unsubscribe(id)
-	eb.Emit(Event{Type: EventJobQueued})
+	eb.unsubscribe(id)
+	eb.emit(Event{Type: EventJobQueued})
 	if count != 1 {
 		t.Errorf("expected count still 1 after unsubscribe, got %d", count)
 	}
 }
 
 func TestEventBusTimestamp(t *testing.T) {
-	eb := NewEventBus(nil)
-	defer eb.Close()
+	eb := newEventBus(nil)
+	defer eb.close()
 
 	var received Event
-	eb.Subscribe(func(e Event) {
+	eb.subscribe(func(e Event) {
 		received = e
 	})
 
 	before := time.Now()
-	eb.Emit(Event{Type: EventManagerOpened})
+	eb.emit(Event{Type: EventManagerOpened})
 	after := time.Now()
 
 	if received.Timestamp.Before(before) || received.Timestamp.After(after) {
@@ -101,16 +101,16 @@ func TestEventBusTimestamp(t *testing.T) {
 }
 
 func TestEventBusPreserveExplicitTimestamp(t *testing.T) {
-	eb := NewEventBus(nil)
-	defer eb.Close()
+	eb := newEventBus(nil)
+	defer eb.close()
 
 	var received Event
-	eb.Subscribe(func(e Event) {
+	eb.subscribe(func(e Event) {
 		received = e
 	})
 
 	explicit := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
-	eb.Emit(Event{Type: EventManagerOpened, Timestamp: explicit})
+	eb.emit(Event{Type: EventManagerOpened, Timestamp: explicit})
 
 	if !received.Timestamp.Equal(explicit) {
 		t.Errorf("expected explicit timestamp preserved, got %v", received.Timestamp)
@@ -118,11 +118,11 @@ func TestEventBusPreserveExplicitTimestamp(t *testing.T) {
 }
 
 func TestEventBusConcurrentEmit(t *testing.T) {
-	eb := NewEventBus(nil)
-	defer eb.Close()
+	eb := newEventBus(nil)
+	defer eb.close()
 
 	var count atomic.Int64
-	eb.Subscribe(func(e Event) {
+	eb.subscribe(func(e Event) {
 		count.Add(1)
 	})
 
@@ -130,7 +130,7 @@ func TestEventBusConcurrentEmit(t *testing.T) {
 	for range 100 {
 		wg.Go(func() {
 			for range 100 {
-				eb.Emit(Event{Type: EventJobQueued})
+				eb.emit(Event{Type: EventJobQueued})
 			}
 		})
 	}
@@ -142,45 +142,45 @@ func TestEventBusConcurrentEmit(t *testing.T) {
 }
 
 func TestEventBusZeroSubscribers(t *testing.T) {
-	eb := NewEventBus(nil)
-	defer eb.Close()
+	eb := newEventBus(nil)
+	defer eb.close()
 
 	// Should not panic with no subscribers
-	eb.Emit(Event{Type: EventJobQueued})
-	eb.Emit(Event{Type: EventJobCompleted})
+	eb.emit(Event{Type: EventJobQueued})
+	eb.emit(Event{Type: EventJobCompleted})
 }
 
 func TestEventBusClose(t *testing.T) {
-	eb := NewEventBus(nil)
+	eb := newEventBus(nil)
 
 	var count int
-	eb.Subscribe(func(e Event) {
+	eb.subscribe(func(e Event) {
 		count++
 	})
 
-	eb.Emit(Event{Type: EventJobQueued})
+	eb.emit(Event{Type: EventJobQueued})
 	if count != 1 {
 		t.Fatalf("expected 1, got %d", count)
 	}
 
-	eb.Close()
+	eb.close()
 
 	// After close, no events should be delivered
-	eb.Emit(Event{Type: EventJobQueued})
+	eb.emit(Event{Type: EventJobQueued})
 	if count != 1 {
 		t.Errorf("expected count still 1 after close, got %d", count)
 	}
 }
 
 func TestEventBusMultipleSubscribers(t *testing.T) {
-	eb := NewEventBus(nil)
-	defer eb.Close()
+	eb := newEventBus(nil)
+	defer eb.close()
 
 	var count1, count2 int
-	eb.Subscribe(func(e Event) { count1++ })
-	eb.Subscribe(func(e Event) { count2++ })
+	eb.subscribe(func(e Event) { count1++ })
+	eb.subscribe(func(e Event) { count2++ })
 
-	eb.Emit(Event{Type: EventJobQueued})
+	eb.emit(Event{Type: EventJobQueued})
 
 	if count1 != 1 || count2 != 1 {
 		t.Errorf("expected both subscribers called, got %d and %d", count1, count2)
@@ -188,22 +188,22 @@ func TestEventBusMultipleSubscribers(t *testing.T) {
 }
 
 func TestEventBusPanicRecovery(t *testing.T) {
-	eb := NewEventBus(nil)
-	defer eb.Close()
+	eb := newEventBus(nil)
+	defer eb.close()
 
 	// First handler panics
-	eb.Subscribe(func(e Event) {
+	eb.subscribe(func(e Event) {
 		panic("handler exploded")
 	})
 
 	// Second handler should still be called
 	var called bool
-	eb.Subscribe(func(e Event) {
+	eb.subscribe(func(e Event) {
 		called = true
 	})
 
 	// Emit should not panic - the panicking handler is recovered
-	eb.Emit(Event{Type: EventJobQueued})
+	eb.emit(Event{Type: EventJobQueued})
 
 	if !called {
 		t.Error("second handler was not called after first handler panicked")
@@ -211,24 +211,24 @@ func TestEventBusPanicRecovery(t *testing.T) {
 }
 
 func TestEventBusSubscribeFromHandler(t *testing.T) {
-	eb := NewEventBus(nil)
-	defer eb.Close()
+	eb := newEventBus(nil)
+	defer eb.close()
 
 	var dynamicCount int
-	eb.Subscribe(func(e Event) {
+	eb.subscribe(func(e Event) {
 		if e.Type == EventManagerOpened {
 			// Subscribe from within a handler - should not deadlock or corrupt
-			eb.Subscribe(func(e Event) {
+			eb.subscribe(func(e Event) {
 				dynamicCount++
 			})
 		}
 	})
 
 	// This emit triggers the inner Subscribe
-	eb.Emit(Event{Type: EventManagerOpened})
+	eb.emit(Event{Type: EventManagerOpened})
 
 	// The dynamically added subscriber should receive this event
-	eb.Emit(Event{Type: EventJobQueued})
+	eb.emit(Event{Type: EventJobQueued})
 
 	if dynamicCount != 1 {
 		t.Errorf("expected dynamic subscriber to receive 1 event, got %d", dynamicCount)
@@ -236,25 +236,25 @@ func TestEventBusSubscribeFromHandler(t *testing.T) {
 }
 
 func TestEventBusUnsubscribeFromHandler(t *testing.T) {
-	eb := NewEventBus(nil)
-	defer eb.Close()
+	eb := newEventBus(nil)
+	defer eb.close()
 
 	var count int
 	var subID uint64
-	subID = eb.Subscribe(func(e Event) {
+	subID = eb.subscribe(func(e Event) {
 		count++
 		// Unsubscribe self after first event - should not deadlock or corrupt
-		eb.Unsubscribe(subID)
+		eb.unsubscribe(subID)
 	})
 
 	// Another subscriber to verify iteration isn't corrupted
 	var otherCount int
-	eb.Subscribe(func(e Event) {
+	eb.subscribe(func(e Event) {
 		otherCount++
 	})
 
-	eb.Emit(Event{Type: EventJobQueued}) // first handler runs, unsubscribes self
-	eb.Emit(Event{Type: EventJobQueued}) // first handler should NOT run
+	eb.emit(Event{Type: EventJobQueued}) // first handler runs, unsubscribes self
+	eb.emit(Event{Type: EventJobQueued}) // first handler should NOT run
 
 	if count != 1 {
 		t.Errorf("expected self-unsubscribing handler to run once, got %d", count)
@@ -265,10 +265,10 @@ func TestEventBusUnsubscribeFromHandler(t *testing.T) {
 }
 
 func TestEventBusConcurrentEmitAndClose(t *testing.T) {
-	eb := NewEventBus(nil)
+	eb := newEventBus(nil)
 
 	var count atomic.Int64
-	eb.Subscribe(func(e Event) {
+	eb.subscribe(func(e Event) {
 		count.Add(1)
 	})
 
@@ -277,7 +277,7 @@ func TestEventBusConcurrentEmitAndClose(t *testing.T) {
 	for range 10 {
 		wg.Go(func() {
 			for range 1000 {
-				eb.Emit(Event{Type: EventJobQueued})
+				eb.emit(Event{Type: EventJobQueued})
 			}
 		})
 	}
@@ -285,47 +285,47 @@ func TestEventBusConcurrentEmitAndClose(t *testing.T) {
 	// Close concurrently
 	wg.Go(func() {
 		time.Sleep(time.Millisecond)
-		eb.Close()
+		eb.close()
 	})
 
 	wg.Wait()
 
 	// After Close, Emit must be a no-op
 	before := count.Load()
-	eb.Emit(Event{Type: EventJobQueued})
+	eb.emit(Event{Type: EventJobQueued})
 	if count.Load() != before {
 		t.Error("Emit delivered an event after Close")
 	}
 }
 
 func BenchmarkEventBusEmitZeroSubscribers(b *testing.B) {
-	eb := NewEventBus(nil)
-	defer eb.Close()
+	eb := newEventBus(nil)
+	defer eb.close()
 	event := Event{Type: EventJobQueued}
 
 	for b.Loop() {
-		eb.Emit(event)
+		eb.emit(event)
 	}
 }
 
 func BenchmarkEventBusEmitOneSubscriber(b *testing.B) {
-	eb := NewEventBus(nil)
-	defer eb.Close()
-	eb.Subscribe(func(e Event) {})
+	eb := newEventBus(nil)
+	defer eb.close()
+	eb.subscribe(func(e Event) {})
 	event := Event{Type: EventJobQueued}
 
 	for b.Loop() {
-		eb.Emit(event)
+		eb.emit(event)
 	}
 }
 
 func BenchmarkEventBusEmitFilteredSubscriber(b *testing.B) {
-	eb := NewEventBus(nil)
-	defer eb.Close()
-	eb.SubscribeFiltered(func(e Event) {}, JobEvents())
+	eb := newEventBus(nil)
+	defer eb.close()
+	eb.subscribeFiltered(func(e Event) {}, JobEvents())
 	event := Event{Type: EventCacheHit} // won't match filter
 
 	for b.Loop() {
-		eb.Emit(event)
+		eb.emit(event)
 	}
 }

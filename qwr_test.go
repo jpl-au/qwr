@@ -21,7 +21,7 @@ func injectFailure(mgr *Manager, jobID JobID, dispatch DispatchMode, err error) 
 	// keeps the in-flight count balanced for the synthetic failure.
 	mgr.actor.acquire()
 	mgr.actor.done <- completion{
-		job:      bareQuery{Query: Query{id: jobID}},
+		job:      bareQuery{query: query{id: jobID}},
 		result:   jobResult{id: jobID, err: err},
 		dispatch: dispatch,
 	}
@@ -200,7 +200,7 @@ func TestOpenSingleUse(t *testing.T) {
 // other (the pending retry).
 func TestCopyArgsIndependence(t *testing.T) {
 	src := []any{"a", "b"}
-	je := queryJobError(Query{id: "1", SQL: "INSERT INTO t VALUES (?, ?)", Args: src}, codedError{code: 5, msg: "database is locked"}, 0)
+	je := queryJobError(query{id: "1", SQL: "INSERT INTO t VALUES (?, ?)", Args: src}, codedError{code: 5, msg: "database is locked"}, 0)
 	got := je.Statements[0].Args
 	if len(got) != 2 {
 		t.Fatalf("got %d args, want 2", len(got))

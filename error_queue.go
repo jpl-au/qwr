@@ -13,7 +13,7 @@ import (
 	"github.com/jpl-au/qwr/profile"
 )
 
-// ErrorQueue holds failed async jobs in memory, bounded by a maximum size, with
+// errorQueue holds failed async jobs in memory, bounded by a maximum size, with
 // an optional audit log in a SQLite file. The Manager runs two: one for
 // failures that can be retried (the retry backlog) and one for failures that
 // will not be retried (the dead-letter queue). The Manager decides which queue
@@ -21,13 +21,13 @@ import (
 // emitted, and evicted entries written to the audit log, only after the
 // queue's lock is released, so an event handler may call back into the queue
 // without deadlocking the goroutine that emitted the event.
-type ErrorQueue struct {
+type errorQueue struct {
 	mu        sync.RWMutex
 	errors    map[JobID]*list.Element
 	errorList *list.List
 	db        *sql.DB
 
-	events  *EventBus
+	events  *eventBus
 	logger  *slog.Logger // nil means slog.Default()
 	name    string       // "retry" or "error"; names the queue in events and log lines
 	maxSize int          // the most entries held in memory; the oldest are evicted beyond it
@@ -41,7 +41,7 @@ type ErrorQueue struct {
 	onEvict func([]JobError)
 }
 
-// NewErrorQueue creates a queue. name identifies it in events and log lines
+// newErrorQueue creates a queue. name identifies it in events and log lines
 // ("retry" or "error"). maxSize is the most entries the queue holds in memory;
 // zero or less removes the bound and the queue grows without limit. dbPath,
 // when it is not empty and not :memory:, names a SQLite file used as an audit
@@ -49,8 +49,8 @@ type ErrorQueue struct {
 // appended. :memory: is rejected because it would grow without limit. If the
 // audit log cannot be opened, the failure is logged and the queue stays in
 // memory, so an unwritable path never stops the manager from opening.
-func NewErrorQueue(events *EventBus, logger *slog.Logger, name string, maxSize int, dbPath string) *ErrorQueue {
-	eq := &ErrorQueue{
+func newErrorQueue(events *eventBus, logger *slog.Logger, name string, maxSize int, dbPath string) *errorQueue {
+	eq := &errorQueue{
 		errors:    make(map[JobID]*list.Element),
 		errorList: list.New(),
 		events:    events,
@@ -71,33 +71,40 @@ func NewErrorQueue(events *EventBus, logger *slog.Logger, name string, maxSize i
 	return eq
 }
 
-// Close appends every entry still held in memory to the audit log, when one
-// is configured, then closes the log. It returns the errors from the writes
-// and the close, joined. Without an audit log the entries are discarded, which
-// is what the caller chose by leaving DBPath empty.
+// close appends every entry still held in memory to the audit log, when one
+// is configured, then closes the log. It is safe to call more than once.
+// It returns the errors from the writes and the close, joined. Without an
+// audit log the entries are discarded, which is what the caller chose by
+// leaving DBPath empty.
 //
 // Entries evicted on overflow were written to the log at the time and are no
 // longer in memory, so this flush does not write them twice.
-func (eq *ErrorQueue) Close() error {
-	if eq.db == nil {
+func (eq *errorQueue) close() error {
+	eq.mu.Lock()
+	db := eq.db
+	eq.db = nil
+	entries := eq.snapshotLocked()
+	eq.mu.Unlock()
+
+	if db == nil {
 		return nil
 	}
 
 	var errs []error
-	for _, jobErr := range eq.GetAll() {
-		if err := eq.PersistError(jobErr, "shutdown_flush"); err != nil {
+	for _, jobErr := range entries {
+		if err := eq.persistTo(db, jobErr, "shutdown_flush"); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	errs = append(errs, eq.db.Close())
+	errs = append(errs, db.Close())
 	return errors.Join(errs...)
 }
 
-// Store adds a failure to the queue. If an entry with the same job ID already
-// exists, Store replaces it and moves it to the newest position. The Manager
+// store adds a failure to the queue. If an entry with the same job ID already
+// exists, store replaces it and moves it to the newest position. The Manager
 // decides which queue a failure belongs in. The queue only holds it, up to
 // maxSize entries.
-func (eq *ErrorQueue) Store(jobErr JobError) {
+func (eq *errorQueue) store(jobErr JobError) {
 	eq.mu.Lock()
 	if elem, exists := eq.errors[jobErr.JobID]; exists {
 		elem.Value = jobErr
@@ -106,22 +113,23 @@ func (eq *ErrorQueue) Store(jobErr JobError) {
 		// Emit the event for a replaced entry too. A retry whose resubmission
 		// keeps failing to reach the queue is stored again on every attempt,
 		// and without this event those attempts could not be observed.
-		eq.events.Emit(Event{Type: EventErrorStored, JobID: jobErr.JobID, Err: jobErr.Err})
+		eq.events.emit(Event{Type: EventErrorStored, JobID: jobErr.JobID, Err: jobErr.Err})
 		return
 	}
 
 	elem := eq.errorList.PushBack(jobErr)
 	eq.errors[jobErr.JobID] = elem
 	evicted := eq.evictExcess()
+	db := eq.db
 	eq.mu.Unlock()
 
-	eq.events.Emit(Event{Type: EventErrorStored, JobID: jobErr.JobID, Err: jobErr.Err})
+	eq.events.emit(Event{Type: EventErrorStored, JobID: jobErr.JobID, Err: jobErr.Err})
 	if len(evicted) > 0 {
-		eq.events.Emit(Event{Type: EventErrorQueueOverflow, EvictedCount: len(evicted)})
+		eq.events.emit(Event{Type: EventErrorQueueOverflow, EvictedCount: len(evicted)})
 		for _, old := range evicted {
-			// Store has no caller to return this error to. PersistError emits
+			// store has no caller to return this error to. persistTo emits
 			// an event for it, and this log line records it.
-			if err := eq.PersistError(old, "queue_overflow"); err != nil {
+			if err := eq.persistTo(db, old, "queue_overflow"); err != nil {
 				loggerOrDefault(eq.logger).Warn("qwr: evicted failure was not written to the audit log",
 					"queue", eq.name, "job_id", old.JobID, "error", err)
 			}
@@ -132,8 +140,8 @@ func (eq *ErrorQueue) Store(jobErr JobError) {
 	}
 }
 
-// Get returns the entry for jobID, and whether one exists.
-func (eq *ErrorQueue) Get(jobID JobID) (JobError, bool) {
+// get returns the entry for jobID, and whether one exists.
+func (eq *errorQueue) get(jobID JobID) (JobError, bool) {
 	eq.mu.RLock()
 	defer eq.mu.RUnlock()
 
@@ -151,9 +159,9 @@ func (eq *ErrorQueue) Get(jobID JobID) (JobError, bool) {
 // matches. The retry scheduler arms one heap entry for each stored failure. A
 // stale heap entry must not claim a newer entry stored under the same job ID
 // after a manual retry failed again, because that would execute the same
-// write twice. Remove is the manual-retry claim and has no such check: the
+// write twice. remove is the manual-retry claim and has no such check: the
 // caller takes whichever attempt is current, by explicit choice.
-func (eq *ErrorQueue) claim(jobID JobID, attempt int) bool {
+func (eq *errorQueue) claim(jobID JobID, attempt int) bool {
 	eq.mu.Lock()
 	elem, exists := eq.errors[jobID]
 	if exists {
@@ -167,13 +175,13 @@ func (eq *ErrorQueue) claim(jobID JobID, attempt int) bool {
 	eq.mu.Unlock()
 
 	if exists {
-		eq.events.Emit(Event{Type: EventErrorRemoved, JobID: jobID})
+		eq.events.emit(Event{Type: EventErrorRemoved, JobID: jobID})
 	}
 	return exists
 }
 
-// Remove removes the entry for jobID. It reports whether an entry was removed.
-func (eq *ErrorQueue) Remove(jobID JobID) bool {
+// remove removes the entry for jobID. It reports whether an entry was removed.
+func (eq *errorQueue) remove(jobID JobID) bool {
 	eq.mu.Lock()
 	elem, exists := eq.errors[jobID]
 	if exists {
@@ -183,41 +191,45 @@ func (eq *ErrorQueue) Remove(jobID JobID) bool {
 	eq.mu.Unlock()
 
 	if exists {
-		eq.events.Emit(Event{Type: EventErrorRemoved, JobID: jobID})
+		eq.events.emit(Event{Type: EventErrorRemoved, JobID: jobID})
 	}
 	return exists
 }
 
-// GetAll returns every entry in the queue, oldest first.
-func (eq *ErrorQueue) GetAll() []JobError {
+// all returns every entry in the queue, oldest first.
+func (eq *errorQueue) all() []JobError {
 	eq.mu.RLock()
 	defer eq.mu.RUnlock()
-
-	errors := make([]JobError, 0, eq.errorList.Len())
-	for e := eq.errorList.Front(); e != nil; e = e.Next() {
-		jobErr, ok := e.Value.(JobError)
-		if ok {
-			errors = append(errors, jobErr)
-		}
-	}
-	return errors
+	return eq.snapshotLocked()
 }
 
-// Count returns the number of entries in the queue.
-func (eq *ErrorQueue) Count() int {
+// snapshotLocked copies every entry in oldest-first order. The caller must hold
+// eq.mu (read or write).
+func (eq *errorQueue) snapshotLocked() []JobError {
+	entries := make([]JobError, 0, eq.errorList.Len())
+	for e := eq.errorList.Front(); e != nil; e = e.Next() {
+		if jobErr, ok := e.Value.(JobError); ok {
+			entries = append(entries, jobErr)
+		}
+	}
+	return entries
+}
+
+// count returns the number of entries in the queue.
+func (eq *errorQueue) count() int {
 	eq.mu.RLock()
 	defer eq.mu.RUnlock()
 	return eq.errorList.Len()
 }
 
-// Clear removes every entry from the queue.
-func (eq *ErrorQueue) Clear() {
+// clear removes every entry from the queue.
+func (eq *errorQueue) clear() {
 	eq.mu.Lock()
 	eq.errors = make(map[JobID]*list.Element)
 	eq.errorList = list.New()
 	eq.mu.Unlock()
 
-	eq.events.Emit(Event{Type: EventErrorQueueCleared})
+	eq.events.emit(Event{Type: EventErrorQueueCleared})
 }
 
 // evictExcess removes the oldest entries beyond maxSize and returns them. The
@@ -225,7 +237,7 @@ func (eq *ErrorQueue) Clear() {
 // releasing the lock. Neither may happen under the lock: a write to the log
 // is a synchronous SQLite call, and an event handler may call back into the
 // queue. The caller must hold eq.mu.
-func (eq *ErrorQueue) evictExcess() []JobError {
+func (eq *errorQueue) evictExcess() []JobError {
 	if eq.maxSize <= 0 {
 		return nil
 	}
@@ -252,14 +264,14 @@ func (eq *ErrorQueue) evictExcess() []JobError {
 	return evicted
 }
 
-// PersistError appends one failure to the audit log. The whole statement list
-// is stored CBOR-encoded in the statements_cbor column. The first statement is
-// also written to the sql_statement and args_cbor columns, so a single-query
+// persistTo appends one failure to db. The whole statement list is stored
+// CBOR-encoded in the statements_cbor column. The first statement is also
+// written to the sql_statement and args_cbor columns, so a single-query
 // failure can be read without decoding the blob. Every way a row can fail to
 // reach the log, including an argument that cannot be encoded, is reported
 // through EventErrorPersistFailed and returned.
-func (eq *ErrorQueue) PersistError(jobErr JobError, reason string) error {
-	if eq.db == nil {
+func (eq *errorQueue) persistTo(db *sql.DB, jobErr JobError, reason string) error {
+	if db == nil {
 		return nil
 	}
 
@@ -279,6 +291,11 @@ func (eq *ErrorQueue) PersistError(jobErr JobError, reason string) error {
 		}
 	}
 
+	var errMsg string
+	if jobErr.Err != nil {
+		errMsg = jobErr.Err.Error()
+	}
+
 	insertSQL := `
 		INSERT INTO error_log (
 			job_id, error_message, error_type, sql_statement,
@@ -286,9 +303,9 @@ func (eq *ErrorQueue) PersistError(jobErr JobError, reason string) error {
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`
 
-	_, err := eq.db.Exec(insertSQL,
+	_, err := db.Exec(insertSQL,
 		string(jobErr.JobID),
-		jobErr.Err.Error(),
+		errMsg,
 		jobErr.strategy.String(),
 		firstSQL,
 		firstArgsCbor,
@@ -301,15 +318,30 @@ func (eq *ErrorQueue) PersistError(jobErr JobError, reason string) error {
 		return eq.persistFailed(jobErr, err)
 	}
 
-	eq.events.Emit(Event{Type: EventErrorPersisted, JobID: jobErr.JobID})
+	eq.events.emit(Event{Type: EventErrorPersisted, JobID: jobErr.JobID})
 	return nil
 }
 
 // persistFailed emits EventErrorPersistFailed for jobErr and returns err, so
 // that every failure to write a row is reported in the same way.
-func (eq *ErrorQueue) persistFailed(jobErr JobError, err error) error {
-	eq.events.Emit(Event{Type: EventErrorPersistFailed, Err: err, JobID: jobErr.JobID})
+func (eq *errorQueue) persistFailed(jobErr JobError, err error) error {
+	eq.events.emit(Event{Type: EventErrorPersistFailed, Err: err, JobID: jobErr.JobID})
 	return err
+}
+
+// errorLogProfile returns a lightweight SQLite profile for a write-only audit
+// log: single writer connection, WAL mode, a small 2 MB page cache, and no
+// large memory map.
+func errorLogProfile() *profile.Profile {
+	return profile.New().
+		WithMaxOpenConns(1).
+		WithMaxIdleConns(1).
+		WithJournalMode(profile.JournalWal).
+		WithSynchronous(profile.SyncNormal).
+		WithPageSize(8192).
+		WithCacheSize(-2048).
+		WithBusyTimeout(5000).
+		WithTempStore(profile.TempStoreMemory)
 }
 
 // errorLogSchema creates the audit log's one table. The driver writes the
@@ -347,7 +379,7 @@ func openErrorLog(path string, logger *slog.Logger) (*sql.DB, error) {
 		return nil, err
 	}
 
-	p := profile.WriteBalanced()
+	p := errorLogProfile()
 	if err := initialiseDatabase(path, p, params); err != nil {
 		return nil, fmt.Errorf("failed to initialise database: %w", err)
 	}

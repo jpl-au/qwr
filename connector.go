@@ -107,7 +107,7 @@ func sqliteDriver(logger *slog.Logger) (driver.Driver, error) {
 	}
 	drv := db.Driver()
 	if err := db.Close(); err != nil {
-		loggerOrDefault(logger).Debug("failed to close temporary driver database", "error", err)
+		loggerOrDefault(logger).Debug("qwr: failed to close temporary driver database", "error", err)
 	}
 	return drv, nil
 }

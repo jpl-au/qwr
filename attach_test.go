@@ -731,8 +731,8 @@ func TestRenamedGetters(t *testing.T) {
 	if err != nil {
 		t.Errorf("JobStatus: %v", err)
 	}
-	if status != "unknown" {
-		t.Errorf("JobStatus = %q, want unknown", status)
+	if status != JobStatusUnknown {
+		t.Errorf("JobStatus = %q, want %q", status, JobStatusUnknown)
 	}
 }
 

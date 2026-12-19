@@ -85,7 +85,7 @@ func TestRemoveError(t *testing.T) {
 	defer mgr.Close()
 
 	id := nextJobID()
-	mgr.errorQueue.Store(JobError{JobID: id, Err: errors.New("boom")})
+	mgr.errorQueue.store(JobError{JobID: id, Err: errors.New("boom")})
 	if _, found := mgr.ErrorByID(id); !found {
 		t.Fatal("precondition: error not stored")
 	}

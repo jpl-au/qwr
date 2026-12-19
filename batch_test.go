@@ -124,24 +124,24 @@ func TestDiscardBatch(t *testing.T) {
 // its batch on a saturated queue, the queries route to the dead-letter queue
 // rather than being silently dropped.
 func TestBatchFlushSaturationRoutesToDLQ(t *testing.T) {
-	events := NewEventBus(nil)
-	defer events.Close()
+	events := newEventBus(nil)
+	defer events.close()
 
 	// An actor with a zero-capacity queue and no running loop: every submit
 	// times out promptly.
 	a := newActor(nil, 0, events, nil, Options{QueueSubmitTimeout: 10 * time.Millisecond})
 
-	var dropped []Query
+	var dropped []query
 	bc := &batchCollector{
 		actor:     a,
 		events:    events,
 		options:   DefaultOptions,
 		ctx:       context.Background(),
-		dropToDLQ: func(qs []Query, _ error) { dropped = append(dropped, qs...) },
+		dropToDLQ: func(qs []query, _ error) { dropped = append(dropped, qs...) },
 	}
 
 	bj := batchJob{
-		Queries: []Query{{SQL: "INSERT INTO t VALUES (1)", id: "1"}, {SQL: "INSERT INTO t VALUES (2)", id: "2"}},
+		Queries: []query{{SQL: "INSERT INTO t VALUES (1)", id: "1"}, {SQL: "INSERT INTO t VALUES (2)", id: "2"}},
 		id:      "99",
 	}
 

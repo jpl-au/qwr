@@ -277,11 +277,11 @@
 // by default, with an optional per-queue audit log on disk via DBPath.
 //
 // Inspect a specific job with [Manager.ErrorByID] or [Manager.RetryByID], query
-// its state with [Manager.JobStatus] ("retrying", "failed", or "unknown"), and
-// drop a handled entry with [Manager.RemoveError]:
+// its state with [Manager.JobStatus] ([JobStatusRetrying], [JobStatusFailed],
+// or [JobStatusUnknown]), and drop a handled entry with [Manager.RemoveError]:
 //
 //	switch status, _ := manager.JobStatus(jobID); status {
-//	case "failed":
+//	case qwr.JobStatusFailed:
 //		if jobErr, found := manager.ErrorByID(jobID); found {
 //			log.Printf("job %s failed: %v", jobID, jobErr.Err)
 //		}

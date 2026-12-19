@@ -14,19 +14,19 @@ func JobEvents() EventFilter {
 
 // ErrorEvents returns a filter matching the job and failure-queue error
 // events. It covers job failures (EventJobFailed, EventDirectWriteFailed),
-// reader failures, and the error-queue lifecycle; subsystem-specific failures
+// reader failures, and failure-queue error events; subsystem-specific failures
 // (cache prep, batch submit, maintenance, backup) are matched by their own
 // category filters instead.
 //
 // Matches: EventJobFailed, EventDirectWriteFailed, EventReaderQueryFailed,
 // EventReaderTransactionFailed, EventRetrySubmitFailed, EventErrorStored,
-// EventErrorPersisted, EventErrorQueueOverflow, EventRetryExhausted.
+// EventErrorPersistFailed, EventErrorQueueOverflow, EventRetryExhausted.
 func ErrorEvents() EventFilter {
 	return func(t EventType) bool {
 		switch t {
 		case EventJobFailed, EventDirectWriteFailed, EventReaderQueryFailed,
 			EventReaderTransactionFailed, EventRetrySubmitFailed, EventErrorStored,
-			EventErrorPersisted, EventErrorQueueOverflow, EventRetryExhausted:
+			EventErrorPersistFailed, EventErrorQueueOverflow, EventRetryExhausted:
 			return true
 		}
 		return false

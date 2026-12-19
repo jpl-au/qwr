@@ -104,7 +104,7 @@ func (m *Manager) runCloseCheckpoint(ctx context.Context) error {
 func (m *Manager) doClose(drainCtx context.Context, abort bool) error {
 	var errs []error
 
-	m.events.Emit(Event{Type: EventShutdownStarted})
+	m.events.emit(Event{Type: EventShutdownStarted})
 
 	// Reject new submissions from callers, and stop the failure router from
 	// scheduling new retries.
@@ -136,7 +136,7 @@ func (m *Manager) doClose(drainCtx context.Context, abort bool) error {
 		remaining := m.actor.drainAndStop(drainCtx, abort)
 		if len(remaining) > 0 {
 			m.routeAbandoned(remaining)
-			m.events.Emit(Event{Type: EventShutdownItemsRouted, RoutedCount: len(remaining)})
+			m.events.emit(Event{Type: EventShutdownItemsRouted, RoutedCount: len(remaining)})
 		}
 
 		// The actor has stopped and will send no more completions. Close its
@@ -165,12 +165,12 @@ func (m *Manager) doClose(drainCtx context.Context, abort bool) error {
 	// Close the failure queues. When a queue has an audit log, this appends
 	// every entry it still holds.
 	if m.retryQueue != nil {
-		if err := m.retryQueue.Close(); err != nil {
+		if err := m.retryQueue.close(); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	if m.errorQueue != nil {
-		if err := m.errorQueue.Close(); err != nil {
+		if err := m.errorQueue.close(); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -204,11 +204,11 @@ func (m *Manager) doClose(drainCtx context.Context, abort bool) error {
 	}
 
 	if abort {
-		m.events.Emit(Event{Type: EventShutdownAborted})
+		m.events.emit(Event{Type: EventShutdownAborted})
 	} else {
-		m.events.Emit(Event{Type: EventShutdownComplete})
+		m.events.emit(Event{Type: EventShutdownComplete})
 	}
-	m.events.Close()
+	m.events.close()
 
 	return errors.Join(errs...)
 }

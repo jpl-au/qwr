@@ -26,3 +26,26 @@ func TestMethodsAreDistinct(t *testing.T) {
 		seen[m] = true
 	}
 }
+
+func TestMethodStringAndValid(t *testing.T) {
+	tests := []struct {
+		method Method
+		str    string
+		valid  bool
+	}{
+		{Default, "default", true},
+		{API, "api", true},
+		{Vacuum, "vacuum", true},
+		{Method(-1), "unknown", false},
+		{Method(99), "unknown", false},
+	}
+
+	for _, tt := range tests {
+		if got := tt.method.String(); got != tt.str {
+			t.Errorf("Method(%d).String() = %q, want %q", tt.method, got, tt.str)
+		}
+		if got := tt.method.Valid(); got != tt.valid {
+			t.Errorf("Method(%d).Valid() = %v, want %v", tt.method, got, tt.valid)
+		}
+	}
+}

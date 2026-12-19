@@ -14,7 +14,30 @@ const (
 	API
 
 	// Vacuum uses SQLite's VACUUM INTO command.
-	// Creates an optimized, defragmented copy.
+	// Creates an optimised, defragmented copy.
 	// Holds locks for the entire operation but produces a smaller file.
 	Vacuum
 )
+
+// String returns the name of the backup method.
+func (m Method) String() string {
+	switch m {
+	case Default:
+		return "default"
+	case API:
+		return "api"
+	case Vacuum:
+		return "vacuum"
+	default:
+		return "unknown"
+	}
+}
+
+// Valid reports whether m is a recognised backup method.
+func (m Method) Valid() bool {
+	switch m {
+	case Default, API, Vacuum:
+		return true
+	}
+	return false
+}

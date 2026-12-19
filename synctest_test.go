@@ -162,7 +162,7 @@ func TestSyncRetrySchedulerClose(t *testing.T) {
 			t.Fatalf("Close: %v", err)
 		}
 
-		if _, found := mgr.errorQueue.Get("1"); !found {
+		if _, found := mgr.errorQueue.get("1"); !found {
 			t.Error("pending retry was not routed to the dead-letter queue at Close")
 		}
 	})

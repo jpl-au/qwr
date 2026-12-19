@@ -58,7 +58,7 @@ func (m *Manager) apply(d disposition) {
 	// out, the rows are sent back individually, so that only the rows that
 	// really fail are recorded.
 	if len(d.fanOut) > 0 {
-		exhausted := m.retryConfig.AutoRetry && d.jobErr.Attempt >= m.retryConfig.MaxRetries
+		exhausted := m.retryConfig.AutoRetry && m.scheduler != nil && d.jobErr.Attempt >= m.retryConfig.MaxRetries
 		if !d.jobErr.Retriable() || exhausted {
 			m.fanOutInlined(d)
 			return
@@ -86,7 +86,7 @@ func (m *Manager) routeClassified(jobErr JobError, retryJob job) {
 	// function records it as exhausted.
 	if m.retryConfig.AutoRetry && m.scheduler != nil && jobErr.Attempt >= m.retryConfig.MaxRetries {
 		m.deadLetter(jobErr)
-		m.events.Emit(Event{Type: EventRetryExhausted, JobID: jobErr.JobID, Err: jobErr.Err, Attempt: jobErr.Attempt})
+		m.events.emit(Event{Type: EventRetryExhausted, JobID: jobErr.JobID, Err: jobErr.Err, Attempt: jobErr.Attempt})
 		return
 	}
 
@@ -102,18 +102,18 @@ func (m *Manager) routeClassified(jobErr JobError, retryJob job) {
 	// Store the failure in the retry backlog, so it can be inspected and
 	// retried, either by the scheduler below or manually through RetryJob.
 	if m.retryQueue != nil {
-		m.retryQueue.Store(jobErr)
+		m.retryQueue.store(jobErr)
 	}
 
 	// Without a scheduled retry there is nothing more to do. If shutdown has
 	// begun, the entry stays in the backlog. When the backlog has an audit
 	// log, the close-time flush appends the entry to it. An in-memory backlog
-	// is the caller's explicit choice not to persist (see ErrorQueue.Close).
+	// is the caller's explicit choice not to persist (see errorQueue.close).
 	if !scheduling {
 		return
 	}
 
-	m.events.Emit(Event{Type: EventRetryScheduled, JobID: jobErr.JobID, Attempt: jobErr.Attempt + 1, NextRetry: jobErr.nextRetryAt})
+	m.events.emit(Event{Type: EventRetryScheduled, JobID: jobErr.JobID, Attempt: jobErr.Attempt + 1, NextRetry: jobErr.nextRetryAt})
 
 	m.scheduler.schedule(&retryEntry{
 		job:         retryJob,
@@ -126,7 +126,7 @@ func (m *Manager) routeClassified(jobErr JobError, retryJob job) {
 // INSERT as individual queries through the normal submit path, so that each
 // row commits or fails on its own.
 func (m *Manager) fanOutInlined(d disposition) {
-	m.events.Emit(Event{
+	m.events.emit(Event{
 		Type:          EventBatchInlineFallback,
 		OriginalCount: len(d.fanOut),
 		Err:           d.jobErr.Err,
@@ -137,7 +137,7 @@ func (m *Manager) fanOutInlined(d disposition) {
 	// stored one. The rows are now resubmitted individually and will be
 	// recorded on their own.
 	if m.retryQueue != nil {
-		m.retryQueue.Remove(d.jobErr.JobID)
+		m.retryQueue.remove(d.jobErr.JobID)
 	}
 
 	// Never wait for queue space here. This code runs on the failure router,
@@ -150,7 +150,7 @@ func (m *Manager) fanOutInlined(d disposition) {
 		o := orig
 		o.retries = 0
 		o.inlined = nil
-		if _, err := m.actor.trySubmit(bareQuery{Query: o}, DispatchAsync); err != nil {
+		if _, err := m.actor.trySubmit(bareQuery{query: o}, DispatchAsync); err != nil {
 			m.deadLetter(queryJobError(o, err, 0))
 		}
 	}
@@ -175,7 +175,7 @@ func (m *Manager) DiscardBatch() int {
 	for _, q := range dropped {
 		m.deadLetter(queryJobError(q, ErrDiscarded, 0))
 	}
-	m.events.Emit(Event{Type: EventBatchDiscarded, DiscardedCount: len(dropped)})
+	m.events.emit(Event{Type: EventBatchDiscarded, DiscardedCount: len(dropped)})
 	return len(dropped)
 }
 
@@ -188,7 +188,7 @@ func (m *Manager) deadLetter(jobErr JobError) {
 	// zero.
 	jobErr.nextRetryAt = time.Time{}
 	if m.errorQueue != nil {
-		m.errorQueue.Store(jobErr)
+		m.errorQueue.store(jobErr)
 	}
 }
 
@@ -196,7 +196,7 @@ func (m *Manager) deadLetter(jobErr JobError) {
 // never reached the actor's queue. A combined multi-row INSERT is expanded
 // back into the rows it was built from, so the recorded IDs are the ones Batch
 // handed to the caller rather than the combined group's internal ID.
-func (m *Manager) deadLetterQueries(queries []Query, err error) {
+func (m *Manager) deadLetterQueries(queries []query, err error) {
 	for _, q := range queries {
 		for _, orig := range expandInlined(q) {
 			m.deadLetter(queryJobError(orig, err, 0))
@@ -229,9 +229,8 @@ func (m *Manager) deadLetterAbandoned(j job) {
 // queryJobError builds the JobError for one failed query. The error is
 // classified so that the record carries a category for inspection and a retry
 // strategy for routing.
-func queryJobError(q Query, runErr error, execTime time.Duration) JobError {
+func queryJobError(q query, runErr error, execTime time.Duration) JobError {
 	qwrErr := ClassifyError(runErr, "async_query")
-	src := cloneQuery(q)
 	return JobError{
 		JobID:      q.ID(),
 		JobType:    JobTypeQuery,
@@ -242,6 +241,6 @@ func queryJobError(q Query, runErr error, execTime time.Duration) JobError {
 		timestamp:  time.Now(),
 		duration:   execTime,
 		strategy:   qwrErr.Strategy,
-		source:     &src,
+		source:     new(cloneQuery(q)),
 	}
 }

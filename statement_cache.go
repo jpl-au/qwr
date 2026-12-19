@@ -15,7 +15,7 @@ import (
 // that eviction then closes underneath it. The mutex is never held during a
 // database call or while an event is emitted.
 type stmtCache struct {
-	events  *EventBus
+	events  *eventBus
 	maxSize int
 
 	mu      sync.Mutex
@@ -105,7 +105,7 @@ func (l *stmtLease) Release() {
 // newStmtCache creates a cache that holds up to options.StmtCacheMaxSize
 // statements. A size of zero or less disables caching: it returns a nil
 // cache, and callers then execute statements directly without caching.
-func newStmtCache(events *EventBus, options Options) (*stmtCache, error) {
+func newStmtCache(events *eventBus, options Options) (*stmtCache, error) {
 	if options.StmtCacheMaxSize <= 0 {
 		return nil, nil // caching is disabled
 	}
@@ -134,7 +134,7 @@ func (c *stmtCache) Get(db *sql.DB, query string) (*stmtLease, error) {
 		cs := elem.Value.(*cacheEntry).cs
 		cs.acquire()
 		c.mu.Unlock()
-		c.events.Emit(Event{Type: EventCacheHit, CacheQuery: query})
+		c.events.emit(Event{Type: EventCacheHit, CacheQuery: query})
 		return &stmtLease{cs: cs}, nil
 	}
 	c.mu.Unlock()
@@ -149,7 +149,7 @@ func (c *stmtCache) Get(db *sql.DB, query string) (*stmtLease, error) {
 		// compile from one that failed to run. The driver's error stays
 		// underneath, so classification and errors.As still reach it.
 		err = fmt.Errorf("%w: %w", ErrFailedToPrepareStatement, err)
-		c.events.Emit(Event{Type: EventCachePrepError, CacheQuery: query, Err: err})
+		c.events.emit(Event{Type: EventCachePrepError, CacheQuery: query, Err: err})
 		return nil, err
 	}
 
@@ -169,7 +169,7 @@ func (c *stmtCache) Get(db *sql.DB, query string) (*stmtLease, error) {
 		cs.acquire()
 		c.mu.Unlock()
 		stmt.Close()
-		c.events.Emit(Event{Type: EventCacheHit, CacheQuery: query})
+		c.events.emit(Event{Type: EventCacheHit, CacheQuery: query})
 		return &stmtLease{cs: cs}, nil
 	}
 
@@ -193,9 +193,9 @@ func (c *stmtCache) Get(db *sql.DB, query string) (*stmtLease, error) {
 
 	for _, v := range victims {
 		v.evict()
-		c.events.Emit(Event{Type: EventCacheEvicted})
+		c.events.emit(Event{Type: EventCacheEvicted})
 	}
-	c.events.Emit(Event{Type: EventCacheMiss, CacheQuery: query, CachePrepTime: prepDuration})
+	c.events.emit(Event{Type: EventCacheMiss, CacheQuery: query, CachePrepTime: prepDuration})
 
 	return &stmtLease{cs: cs}, nil
 }
@@ -215,7 +215,7 @@ func (c *stmtCache) Clear() {
 
 	for _, v := range victims {
 		v.evict()
-		c.events.Emit(Event{Type: EventCacheEvicted})
+		c.events.emit(Event{Type: EventCacheEvicted})
 	}
 }
 

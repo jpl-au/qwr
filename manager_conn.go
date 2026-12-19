@@ -238,7 +238,7 @@ func (m *Manager) ResetReaderPool() error {
 		return err
 	}
 	if m.readerConnector == nil {
-		return errors.New("reader pool reset requires a qwr-managed connector (not available with NewSQL)")
+		return ErrReaderResetNotSupported
 	}
 
 	// Build the new pool and cache before touching the old ones, so a failure
@@ -284,7 +284,7 @@ func (m *Manager) ResetReaderPool() error {
 	// a reader is still using it. The reset has already succeeded, so a
 	// failure to close the old pool is logged rather than returned.
 	if err := oldReader.Close(); err != nil {
-		loggerOrDefault(m.options.Logger).Warn("failed to close old reader pool after reset", "error", err)
+		loggerOrDefault(m.options.Logger).Warn("qwr: failed to close old reader pool after reset", "error", err)
 	}
 	if oldCache != nil {
 		oldCache.Close()

@@ -38,3 +38,16 @@ func TestModesAreDistinct(t *testing.T) {
 		seen[m] = true
 	}
 }
+
+func TestModeValid(t *testing.T) {
+	for _, m := range []Mode{None, Passive, Full, Restart, Truncate} {
+		if !m.Valid() {
+			t.Errorf("Mode(%q).Valid() = false, want true", m)
+		}
+	}
+	for _, m := range []Mode{"INVALID", "passive", "wal"} {
+		if m.Valid() {
+			t.Errorf("Mode(%q).Valid() = true, want false", m)
+		}
+	}
+}

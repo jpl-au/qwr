@@ -237,7 +237,7 @@ func TestBackupPartialDestCleanup(t *testing.T) {
 	if err := os.WriteFile(created, []byte("partial"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	(&backupOp{dest: created}).cleanupPartialDest(false)
+	(&BackupOp{dest: created}).cleanupPartialDest(false)
 	if _, err := os.Stat(created); !os.IsNotExist(err) {
 		t.Errorf("created partial file not removed (stat err = %v)", err)
 	}
@@ -246,7 +246,7 @@ func TestBackupPartialDestCleanup(t *testing.T) {
 	if err := os.WriteFile(preexisting, []byte("partial"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	(&backupOp{dest: preexisting}).cleanupPartialDest(true)
+	(&BackupOp{dest: preexisting}).cleanupPartialDest(true)
 	info, err := os.Stat(preexisting)
 	if err != nil {
 		t.Fatalf("pre-existing file was deleted: %v", err)
@@ -484,5 +484,32 @@ func TestBackupAfterCloseReturnsErrManagerClosed(t *testing.T) {
 	err := mgr.Backup(filepath.Join(t.TempDir(), "b.db"), backup.Vacuum).Write()
 	if !errors.Is(err, ErrManagerClosed) {
 		t.Errorf("Backup(...).Write() on a closed manager = %v; want ErrManagerClosed", err)
+	}
+}
+
+func TestBackupConnErrorEmitsFailedEvent(t *testing.T) {
+	mgr := newTestMgr(t, DefaultOptions)
+	defer mgr.Close()
+	setupTable(t, mgr)
+
+	var started, failed int
+	mgr.SubscribeFiltered(func(e Event) {
+		switch e.Type {
+		case EventBackupStarted:
+			started++
+		case EventBackupFailed:
+			failed++
+		}
+	}, BackupEvents())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	err := mgr.Backup(filepath.Join(t.TempDir(), "cancelled.db"), backup.API).WithContext(ctx).Write()
+	if !errors.Is(err, ErrBackupConnection) {
+		t.Errorf("Backup with cancelled ctx = %v, want ErrBackupConnection", err)
+	}
+	if started != 1 || failed != 1 {
+		t.Errorf("events started=%d failed=%d, want 1 and 1", started, failed)
 	}
 }

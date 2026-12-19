@@ -1,7 +1,9 @@
 package qwr
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"testing"
 	"time"
 )
@@ -291,4 +293,54 @@ func TestBareJobIgnoresJobTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bare job failed: %v (JobTimeout must not apply on the non-context path)", err)
 	}
+}
+
+func TestDirectWriteContextTimeoutAndDispatch(t *testing.T) {
+	t.Run("honours JobTimeout on context path", func(t *testing.T) {
+		opts := DefaultOptions
+		opts.UseContexts = true
+		opts.JobTimeout = time.Millisecond
+		mgr := newTestMgr(t, opts)
+		defer mgr.Close()
+
+		_, err := mgr.Query("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c LIMIT 1000000) SELECT count(*) FROM c").Write()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("Write() = %v, want context.DeadlineExceeded", err)
+		}
+	})
+
+	t.Run("emits DispatchDirect", func(t *testing.T) {
+		mgr := newTestMgr(t, DefaultOptions)
+		defer mgr.Close()
+		setupTable(t, mgr)
+
+		var got DispatchMode = -1
+		mgr.Subscribe(func(e Event) {
+			if e.Type == EventDirectWriteCompleted {
+				got = e.Dispatch
+			}
+		})
+
+		if _, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "alice").Write(); err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+		if got != DispatchDirect {
+			t.Errorf("Event.Dispatch = %v, want DispatchDirect", got)
+		}
+	})
+
+	t.Run("Read validates SQL before reader enabled check", func(t *testing.T) {
+		mgr, err := New(testDSN(t), Options{EnableReader: false, EnableWriter: true}).Open()
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		defer mgr.Close()
+
+		if _, err := mgr.Query("").Read(); !errors.Is(err, ErrInvalidQuery) {
+			t.Errorf("Read(\"\") = %v, want ErrInvalidQuery", err)
+		}
+		if _, err := mgr.Query("").ReadRow(); !errors.Is(err, ErrInvalidQuery) {
+			t.Errorf("ReadRow(\"\") = %v, want ErrInvalidQuery", err)
+		}
+	})
 }

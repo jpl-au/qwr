@@ -20,8 +20,8 @@ func nextJobID() JobID {
 	return JobID(uuid.Must(uuid.NewV7()).String())
 }
 
-// Query represents a database query operation
-type Query struct {
+// query represents an internal SQL statement and its parameters.
+type query struct {
 	SQL      string
 	Args     []any
 	id       JobID
@@ -32,10 +32,10 @@ type Query struct {
 	// the auto-batcher inlined an INSERT group. It is set only
 	// on a combined multi-row INSERT, and lets the failure router rebuild and
 	// resubmit the originals individually on a terminal failure.
-	inlined []Query
+	inlined []query
 }
 
-// ID returns the unique identifier for this query
-func (q Query) ID() JobID {
+// ID returns the unique identifier for this query.
+func (q query) ID() JobID {
 	return q.id
 }

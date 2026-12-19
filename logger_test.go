@@ -25,20 +25,20 @@ func TestLogger(t *testing.T) {
 	tests := []struct {
 		name       string
 		setDefault bool // log through slog.Default() instead of the builder's Logger
-		open       func(t *testing.T, b *qwrBuilder) (*Manager, error)
+		open       func(t *testing.T, b *Builder) (*Manager, error)
 		run        func(t *testing.T, m *Manager)
 		want       string
 	}{
 		{
 			name: "audit log that cannot be opened",
-			open: func(t *testing.T, b *qwrBuilder) (*Manager, error) {
+			open: func(t *testing.T, b *Builder) (*Manager, error) {
 				return b.ErrorQueue(QueueConfig{MaxSize: 10, DBPath: unopenable(t)}).Open()
 			},
 			want: "failed to open the failure queue's audit log",
 		},
 		{
 			name: "panicking event handler",
-			open: func(t *testing.T, b *qwrBuilder) (*Manager, error) {
+			open: func(t *testing.T, b *Builder) (*Manager, error) {
 				return b.Subscribe(func(Event) { panic("handler failed") }).Open()
 			},
 			run: func(t *testing.T, m *Manager) {
@@ -51,7 +51,7 @@ func TestLogger(t *testing.T) {
 		{
 			name:       "no logger given",
 			setDefault: true,
-			open: func(t *testing.T, b *qwrBuilder) (*Manager, error) {
+			open: func(t *testing.T, b *Builder) (*Manager, error) {
 				return b.ErrorQueue(QueueConfig{MaxSize: 10, DBPath: unopenable(t)}).Open()
 			},
 			want: "failed to open the failure queue's audit log",

@@ -25,7 +25,7 @@ var (
 	ErrBackupDestinationExists  = errors.New("backup destination already exists")
 	ErrBackupDriverUnsupported  = errors.New("driver does not support backup API")
 	ErrBackupFailed             = errors.New("backup failed")
-	ErrBackupInit               = errors.New("failed to initialize backup")
+	ErrBackupInit               = errors.New("failed to initialise backup")
 	ErrBackupStep               = errors.New("backup step failed")
 	ErrBackupConnection         = errors.New("failed to get connection for backup")
 	ErrBackupInvalidMethod      = errors.New("unknown backup method")
@@ -40,14 +40,19 @@ var (
 	ErrDSNParamConflict         = errors.New("DSN parameter is set both on the builder and in the database path's own query string: qwr will not guess which one you meant, so remove one of them")
 	ErrDSNParamsNotSupported    = errors.New("NewSQL builds no connection string: TxLock, Immutable, VFS and Param have no DSN to apply to; set these parameters on the *sql.DB you pass in")
 	ErrDSNPathFragment          = errors.New("database path contains '#', which SQLite reads as a URI fragment: it would truncate the filename and discard every parameter after it")
+	ErrEmptyPath                = errors.New("database path cannot be empty when not using NewSQL")
+	ErrReaderResetNotSupported  = errors.New("ResetReaderPool is not supported with NewSQL - manage reader connections yourself")
+	ErrInvalidSchema            = errors.New("invalid schema name")
 )
 
-// ErrorCategory provides granular error classification for better handling
+// ErrorCategory provides granular error classification for better handling.
 type ErrorCategory int
 
 const (
-	// ErrorCategoryConnection indicates connection-related errors
-	ErrorCategoryConnection ErrorCategory = iota
+	// ErrorCategoryNone is the zero value, used when no error occurred.
+	ErrorCategoryNone ErrorCategory = iota
+	// ErrorCategoryConnection indicates connection-related errors.
+	ErrorCategoryConnection
 	// ErrorCategoryLock indicates database locking/concurrency errors
 	ErrorCategoryLock
 	// ErrorCategoryConstraint indicates constraint violation errors
@@ -72,6 +77,8 @@ const (
 // String returns the string representation of ErrorCategory
 func (ec ErrorCategory) String() string {
 	switch ec {
+	case ErrorCategoryNone:
+		return "none"
 	case ErrorCategoryConnection:
 		return "connection"
 	case ErrorCategoryLock:
@@ -127,43 +134,44 @@ func (rs RetryStrategy) String() string {
 	}
 }
 
-// QWRError provides structured error information with enhanced classification
-type QWRError struct {
-	// Original error from the underlying operation
+// ClassifiedError provides structured error information with categorisation
+// and a retry strategy.
+type ClassifiedError struct {
+	// Original error from the underlying operation.
 	Original error
-	// Category of the error for granular handling
+	// Category of the error for granular handling.
 	Category ErrorCategory
-	// RetryStrategy for this specific error
+	// Strategy for retrying this error.
 	Strategy RetryStrategy
-	// Context provides additional information about the error
+	// Context provides additional information about the error.
 	Context map[string]any
-	// Timestamp when the error occurred
+	// Timestamp when the error occurred.
 	Timestamp time.Time
-	// Operation that caused the error (query, transaction, etc.)
+	// Operation that caused the error (query, transaction, etc.).
 	Operation string
 }
 
-// Error implements the error interface
-func (qe *QWRError) Error() string {
-	if qe.Original != nil {
-		return qe.Original.Error()
+// Error implements the error interface.
+func (e *ClassifiedError) Error() string {
+	if e.Original != nil {
+		return e.Original.Error()
 	}
-	return "unknown QWR error"
+	return "unknown qwr error"
 }
 
-// Unwrap allows error unwrapping for errors.Is and errors.As
-func (qe *QWRError) Unwrap() error {
-	return qe.Original
+// Unwrap allows error unwrapping for errors.Is and errors.As.
+func (e *ClassifiedError) Unwrap() error {
+	return e.Original
 }
 
-// IsRetriable returns true if the error should be retried
-func (qe *QWRError) IsRetriable() bool {
-	return qe.Strategy != RetryStrategyNone
+// IsRetriable reports whether the error should be retried.
+func (e *ClassifiedError) IsRetriable() bool {
+	return e.Strategy != RetryStrategyNone
 }
 
-// NewQWRError creates a new structured QWR error
-func NewQWRError(original error, category ErrorCategory, strategy RetryStrategy, operation string) *QWRError {
-	return &QWRError{
+// newClassifiedError creates a new structured error classification.
+func newClassifiedError(original error, category ErrorCategory, strategy RetryStrategy, operation string) *ClassifiedError {
+	return &ClassifiedError{
 		Original:  original,
 		Category:  category,
 		Strategy:  strategy,
@@ -173,19 +181,20 @@ func NewQWRError(original error, category ErrorCategory, strategy RetryStrategy,
 	}
 }
 
-// WithContext adds context information to the error
-func (qe *QWRError) WithContext(key string, value any) *QWRError {
-	if qe.Context == nil {
-		qe.Context = make(map[string]any)
+// WithContext adds context information to the classified error.
+func (e *ClassifiedError) WithContext(key string, value any) *ClassifiedError {
+	if e.Context == nil {
+		e.Context = make(map[string]any)
 	}
-	qe.Context[key] = value
-	return qe
+	e.Context[key] = value
+	return e
 }
 
 // sqliteErrorCode is satisfied by SQLite driver error types that expose the
 // underlying result code (e.g. modernc.org/sqlite.Error, mattn/go-sqlite3.Error).
 // This keeps classification driver-agnostic - no driver imports needed.
 type sqliteErrorCode interface {
+	error
 	Code() int
 }
 
@@ -209,26 +218,27 @@ const (
 	sqliteNotADB     = 26 // SQLITE_NOTADB - not a database file
 )
 
-// ClassifyError provides enhanced error classification with detailed categorisation.
-// If the error implements the sqliteErrorCode interface (i.e. exposes a Code() int
-// method), classification uses the structured result code. Otherwise, it falls back
-// to string matching on the error message.
-func ClassifyError(err error, operation string) *QWRError {
+// ClassifyError classifies err into an ErrorCategory and RetryStrategy.
+// If the error implements sqliteErrorCode (exposes Code() int), classification
+// uses the structured SQLite result code; otherwise it falls back to matching
+// the error message.
+func ClassifyError(err error, operation string) *ClassifiedError {
 	if err == nil {
-		return NewQWRError(nil, ErrorCategoryInternal, RetryStrategyNone, operation)
+		return newClassifiedError(nil, ErrorCategoryNone, RetryStrategyNone, operation)
 	}
 
-	// Check for known internal QWR errors first - these are never from SQLite.
+	// Check for known internal qwr errors first - these are never from SQLite.
 	// Every sentinel that can reach a JobError is here, so a caller triaging
 	// Errors() can tell "qwr refused or interrupted this" from a genuinely
 	// unclassifiable database failure.
-	for _, qwrErr := range []error{
+	for _, sentinel := range []error{
 		ErrReaderDisabled, ErrWriterDisabled, ErrWorkerNotRunning,
 		ErrErrorQueueDisabled, ErrManagerClosed, ErrQueueTimeout,
 		ErrQueueFull, ErrSubmitStalled, ErrDiscarded,
+		ErrInvalidQuery, ErrCacheClosed,
 	} {
-		if errors.Is(err, qwrErr) {
-			return NewQWRError(err, ErrorCategoryInternal, RetryStrategyNone, operation).
+		if errors.Is(err, sentinel) {
+			return newClassifiedError(err, ErrorCategoryInternal, RetryStrategyNone, operation).
 				WithContext("internal_error", true)
 		}
 	}
@@ -239,7 +249,7 @@ func ClassifyError(err error, operation string) *QWRError {
 	// panic text is arbitrary; message matching could otherwise classify a
 	// panic that happens to mention a lock as retriable.
 	if errors.Is(err, ErrJobPanicked) {
-		return NewQWRError(err, ErrorCategoryInternal, RetryStrategyNone, operation)
+		return newClassifiedError(err, ErrorCategoryInternal, RetryStrategyNone, operation)
 	}
 
 	// Context sentinels are caller decisions, not database failures, so they
@@ -247,60 +257,59 @@ func ClassifyError(err error, operation string) *QWRError {
 	// interrupted write may already have applied, so auto-retrying could
 	// double-apply (the same reasoning as SQLITE_INTERRUPT).
 	if errors.Is(err, context.Canceled) {
-		return NewQWRError(err, ErrorCategoryCanceled, RetryStrategyNone, operation)
+		return newClassifiedError(err, ErrorCategoryCanceled, RetryStrategyNone, operation)
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		return NewQWRError(err, ErrorCategoryTimeout, RetryStrategyNone, operation)
+		return newClassifiedError(err, ErrorCategoryTimeout, RetryStrategyNone, operation)
 	}
 
-	// Try structured classification via SQLite error code
-	var coded sqliteErrorCode
-	if errors.As(err, &coded) {
+	// Try structured classification via SQLite error code.
+	if coded, ok := errors.AsType[sqliteErrorCode](err); ok {
 		return classifySQLiteCode(coded.Code(), err, operation)
 	}
 
-	// Fallback to string matching for drivers that don't expose error codes
+	// Fallback to string matching for drivers that don't expose error codes.
 	return classifyByMessage(err, operation)
 }
 
 // classifySQLiteCode maps a SQLite result code to an error category and retry
 // strategy. Extended error codes encode the primary code in the lower byte,
 // so masking with 0xFF gives us the base category.
-func classifySQLiteCode(code int, err error, operation string) *QWRError {
+func classifySQLiteCode(code int, err error, operation string) *ClassifiedError {
 	primary := code & 0xFF
 
 	switch primary {
 	case sqliteBusy, sqliteLocked:
-		return NewQWRError(err, ErrorCategoryLock, RetryStrategyExponential, operation).
+		return newClassifiedError(err, ErrorCategoryLock, RetryStrategyExponential, operation).
 			WithContext("sqlite_code", code)
 
 	case sqliteIOErr, sqliteCantOpen:
-		return NewQWRError(err, ErrorCategoryConnection, RetryStrategyLinear, operation).
+		return newClassifiedError(err, ErrorCategoryConnection, RetryStrategyLinear, operation).
 			WithContext("sqlite_code", code)
 
 	case sqliteConstraint:
-		return NewQWRError(err, ErrorCategoryConstraint, RetryStrategyNone, operation).
+		return newClassifiedError(err, ErrorCategoryConstraint, RetryStrategyNone, operation).
 			WithContext("sqlite_code", code)
 
 	case sqliteReadOnly, sqlitePerm, sqliteAuth:
-		return NewQWRError(err, ErrorCategoryPermission, RetryStrategyNone, operation).
+		return newClassifiedError(err, ErrorCategoryPermission, RetryStrategyNone, operation).
 			WithContext("sqlite_code", code)
 
 	case sqliteFull, sqliteNoMem:
-		return NewQWRError(err, ErrorCategoryResource, RetryStrategyLinear, operation).
+		return newClassifiedError(err, ErrorCategoryResource, RetryStrategyLinear, operation).
 			WithContext("sqlite_code", code)
 
 	case sqliteTooBig:
 		// A string, BLOB or statement over a compile-time limit is a resource
 		// failure, but unlike a full disk it never clears: the same statement
 		// fails the same way every time, so it is not retried.
-		return NewQWRError(err, ErrorCategoryResource, RetryStrategyNone, operation).
+		return newClassifiedError(err, ErrorCategoryResource, RetryStrategyNone, operation).
 			WithContext("sqlite_code", code)
 
 	case sqliteInterrupt:
 		// Ambiguous outcome: an interrupted statement may already have
 		// committed, so auto-retrying it could double-apply. Not retriable.
-		return NewQWRError(err, ErrorCategoryTimeout, RetryStrategyNone, operation).
+		return newClassifiedError(err, ErrorCategoryTimeout, RetryStrategyNone, operation).
 			WithContext("sqlite_code", code)
 
 	case sqliteError:
@@ -308,15 +317,15 @@ func classifySQLiteCode(code int, err error, operation string) *QWRError {
 		// and columns, syntax errors. Classifying it as schema matches what
 		// the message fallback concludes for the same errors, so the category
 		// no longer depends on whether the driver exposes a code.
-		return NewQWRError(err, ErrorCategorySchema, RetryStrategyNone, operation).
+		return newClassifiedError(err, ErrorCategorySchema, RetryStrategyNone, operation).
 			WithContext("sqlite_code", code)
 
 	case sqliteCorrupt, sqliteNotADB:
-		return NewQWRError(err, ErrorCategorySchema, RetryStrategyNone, operation).
+		return newClassifiedError(err, ErrorCategorySchema, RetryStrategyNone, operation).
 			WithContext("sqlite_code", code)
 
 	default:
-		return NewQWRError(err, ErrorCategoryUnknown, RetryStrategyNone, operation).
+		return newClassifiedError(err, ErrorCategoryUnknown, RetryStrategyNone, operation).
 			WithContext("sqlite_code", code)
 	}
 }
@@ -324,13 +333,13 @@ func classifySQLiteCode(code int, err error, operation string) *QWRError {
 // classifyByMessage uses string matching as a fallback for drivers that don't
 // expose structured error codes. This path is less precise but ensures
 // reasonable classification regardless of the underlying driver.
-func classifyByMessage(err error, operation string) *QWRError {
+func classifyByMessage(err error, operation string) *ClassifiedError {
 	errMsg := strings.ToLower(err.Error())
 
 	// Database locking errors
 	if strings.Contains(errMsg, "database is locked") ||
 		strings.Contains(errMsg, "database locked") {
-		return NewQWRError(err, ErrorCategoryLock, RetryStrategyExponential, operation)
+		return newClassifiedError(err, ErrorCategoryLock, RetryStrategyExponential, operation)
 	}
 
 	// Context cancellation and timeout errors, for drivers that stringify the
@@ -339,24 +348,24 @@ func classifyByMessage(err error, operation string) *QWRError {
 	// double-apply. Not retriable.
 	if strings.Contains(errMsg, "context") {
 		if strings.Contains(errMsg, "canceled") || strings.Contains(errMsg, "cancelled") {
-			return NewQWRError(err, ErrorCategoryCanceled, RetryStrategyNone, operation)
+			return newClassifiedError(err, ErrorCategoryCanceled, RetryStrategyNone, operation)
 		}
 		if strings.Contains(errMsg, "deadline exceeded") || strings.Contains(errMsg, "timeout") {
-			return NewQWRError(err, ErrorCategoryTimeout, RetryStrategyNone, operation)
+			return newClassifiedError(err, ErrorCategoryTimeout, RetryStrategyNone, operation)
 		}
 	}
 
 	// File I/O errors
 	if strings.Contains(errMsg, "i/o error") ||
 		strings.Contains(errMsg, "broken pipe") {
-		return NewQWRError(err, ErrorCategoryConnection, RetryStrategyLinear, operation)
+		return newClassifiedError(err, ErrorCategoryConnection, RetryStrategyLinear, operation)
 	}
 
 	// Resource exhaustion errors
 	if strings.Contains(errMsg, "disk full") ||
 		strings.Contains(errMsg, "no space left") ||
 		strings.Contains(errMsg, "out of memory") {
-		return NewQWRError(err, ErrorCategoryResource, RetryStrategyLinear, operation)
+		return newClassifiedError(err, ErrorCategoryResource, RetryStrategyLinear, operation)
 	}
 
 	// Constraint violation errors
@@ -365,14 +374,14 @@ func classifyByMessage(err error, operation string) *QWRError {
 		strings.Contains(errMsg, "foreign key") ||
 		strings.Contains(errMsg, "not null") ||
 		strings.Contains(errMsg, "primary key") {
-		return NewQWRError(err, ErrorCategoryConstraint, RetryStrategyNone, operation)
+		return newClassifiedError(err, ErrorCategoryConstraint, RetryStrategyNone, operation)
 	}
 
 	// Schema-related errors
 	if strings.Contains(errMsg, "no such table") ||
 		strings.Contains(errMsg, "no such column") ||
 		strings.Contains(errMsg, "syntax error") {
-		return NewQWRError(err, ErrorCategorySchema, RetryStrategyNone, operation)
+		return newClassifiedError(err, ErrorCategorySchema, RetryStrategyNone, operation)
 	}
 
 	// Permission/access errors
@@ -380,8 +389,8 @@ func classifyByMessage(err error, operation string) *QWRError {
 		strings.Contains(errMsg, "access denied") ||
 		strings.Contains(errMsg, "readonly") ||
 		strings.Contains(errMsg, "read-only") {
-		return NewQWRError(err, ErrorCategoryPermission, RetryStrategyNone, operation)
+		return newClassifiedError(err, ErrorCategoryPermission, RetryStrategyNone, operation)
 	}
 
-	return NewQWRError(err, ErrorCategoryUnknown, RetryStrategyNone, operation)
+	return newClassifiedError(err, ErrorCategoryUnknown, RetryStrategyNone, operation)
 }

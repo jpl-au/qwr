@@ -437,7 +437,7 @@ Available filter constructors:
 | Filter | Matches |
 |--------|---------|
 | `JobEvents()` | `JobQueued`, `JobStarted`, `JobCompleted`, `JobFailed` |
-| `ErrorEvents()` | `JobFailed`, `DirectWriteFailed`, `ReaderQueryFailed`, `ReaderTransactionFailed`, `RetrySubmitFailed`, `ErrorStored`, `ErrorPersisted`, `ErrorQueueOverflow`, `RetryExhausted` |
+| `ErrorEvents()` | `JobFailed`, `DirectWriteFailed`, `ReaderQueryFailed`, `ReaderTransactionFailed`, `RetrySubmitFailed`, `ErrorStored`, `ErrorPersistFailed`, `ErrorQueueOverflow`, `RetryExhausted` |
 | `ReadEvents()` | `ReaderQueryCompleted`, `ReaderQueryFailed`, `ReaderTransactionCompleted`, `ReaderTransactionFailed` |
 | `CacheEvents()` | `CacheHit`, `CacheMiss`, `CacheEvicted`, `CachePrepError` |
 | `RetryEvents()` | `RetryScheduled`, `RetryStarted`, `RetryExhausted`, `RetrySubmitFailed` |
@@ -467,7 +467,7 @@ options := qwr.Options{
     UseContexts:       false,         // Default context usage
 
     // Statement caching
-    StmtCacheMaxSize:      1000,      // Max cached prepared statements (0 disables the cache)
+    StmtCacheMaxSize:      1000,      // Max cached prepared statements (negative disables the cache)
     UsePreparedStatements: false,     // Use prepared statements for all queries by default
 
     // Timeouts and backpressure
@@ -604,7 +604,7 @@ options := qwr.Options{
 Call `manager.DiscardBatch()` to drop the pending buffer before it flushes; it returns the count dropped, and each dropped query surfaces as `ErrDiscarded` in the dead-letter queue.
 
 ### Statement Caching
-Prepared statements are cached with LRU eviction. The maximum size is controlled by `StmtCacheMaxSize` (default: 1000). Set `StmtCacheMaxSize` to 0 to disable caching entirely; `.Prepared()` queries then execute directly.
+Prepared statements are cached with LRU eviction. The maximum size is controlled by `StmtCacheMaxSize` (default: 1000). Set `StmtCacheMaxSize` to a negative value to disable caching entirely; `.Prepared()` queries then execute directly.
 
 ### Inline INSERT Optimisation
 Within a batch, identically-structured INSERTs are combined into a single multi-row INSERT. This is **on by default** (`Inline: qwr.InlineOn`; set `qwr.InlineOff` to disable):
@@ -754,7 +754,7 @@ Available checkpoint modes:
 
 ### Statement Cache
 
-The prepared statement cache uses exact LRU eviction. The maximum cache size is controlled by `StmtCacheMaxSize` (default: 1000). When the cache is full, the least recently used statement is evicted; a statement still leased to an in-flight query is closed only once that query finishes with it. Set `StmtCacheMaxSize` to 0 (or negative) to disable the cache entirely, in which case `.Prepared()` falls back to direct execution.
+The prepared statement cache uses exact LRU eviction. The maximum cache size is controlled by `StmtCacheMaxSize` (default: 1000). When the cache is full, the least recently used statement is evicted; a statement still leased to an in-flight query is closed only once that query finishes with it. Set `StmtCacheMaxSize` to a negative value to disable the cache entirely, in which case `.Prepared()` falls back to direct execution.
 
 - Always use parameterised queries with `?` placeholders
 - Avoid building SQL strings with dynamic values embedded

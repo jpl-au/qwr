@@ -87,7 +87,7 @@ func newAttachment(alias, path, basePath string, p *profile.Profile) (attachment
 // validSchema checks that a schema name is a valid SQLite identifier.
 func validSchema(schema string) error {
 	if !validAlias.MatchString(schema) {
-		return fmt.Errorf("invalid schema name: %q", schema)
+		return fmt.Errorf("%w: %q", ErrInvalidSchema, schema)
 	}
 	return nil
 }

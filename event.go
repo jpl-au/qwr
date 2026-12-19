@@ -85,11 +85,11 @@ const (
 
 	// EventDirectWriteCompleted is emitted after a direct Write() or
 	// Transaction.Write() succeeds.
-	// Fields: JobID, ExecTime. Query writes also set SQL and Result.
+	// Fields: JobID, Dispatch (DispatchDirect), ExecTime. Query writes also set SQL and Result.
 	EventDirectWriteCompleted
 	// EventDirectWriteFailed is emitted after a direct Write() or
 	// Transaction.Write() fails.
-	// Fields: JobID, ExecTime, Err. Query writes also set SQL.
+	// Fields: JobID, Dispatch (DispatchDirect), ExecTime, Err. Query writes also set SQL.
 	EventDirectWriteFailed
 
 	// --- Batch lifecycle ---
@@ -262,7 +262,7 @@ const (
 // String returns the name of the event type (e.g. "EventJobCompleted").
 // This makes test failures and log output readable instead of printing raw ints.
 func (t EventType) String() string {
-	if int(t) < len(eventTypeNames) {
+	if t >= 0 && int(t) < len(eventTypeNames) {
 		return eventTypeNames[t]
 	}
 	return fmt.Sprintf("EventType(%d)", t)
@@ -391,8 +391,7 @@ type Event struct {
 	// ErrCategory is the classified category of Err (lock, constraint, schema,
 	// connection, ...). Set alongside Err by EventJobFailed and the reader
 	// failure events so consumers can build error dashboards without
-	// re-classifying. Zero-valued (ErrorCategoryConnection) when Err is nil;
-	// always read Err first.
+	// re-classifying. Zero-valued (ErrorCategoryNone) when Err is nil.
 	ErrCategory ErrorCategory
 	// EvictedCount is set by EventErrorQueueOverflow: the number of oldest
 	// entries removed to bring the queue back within its max size.

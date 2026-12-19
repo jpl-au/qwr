@@ -43,9 +43,9 @@ func (h *retryHeap) Pop() any {
 // touches it, so no lock is needed.
 type scheduler struct {
 	actor      *actor
-	events     *EventBus
-	retryQueue *ErrorQueue
-	errorQueue *ErrorQueue
+	events     *eventBus
+	retryQueue *errorQueue
+	errorQueue *errorQueue
 	config     RetryQueueConfig
 	maxStall   time.Duration // MaxSubmitStallDuration; zero means the stall is not bounded
 
@@ -56,14 +56,14 @@ type scheduler struct {
 }
 
 // newScheduler builds a scheduler. Call start to run it and stop to end it.
-func newScheduler(a *actor, events *EventBus, retryQueue, errorQueue *ErrorQueue, config RetryQueueConfig, opts Options) *scheduler {
+func newScheduler(a *actor, events *eventBus, retryQueue, errorQueue *errorQueue, config RetryQueueConfig, opts Options) *scheduler {
 	return &scheduler{
 		actor:      a,
 		events:     events,
 		retryQueue: retryQueue,
 		errorQueue: errorQueue,
 		config:     config,
-		maxStall:   opts.MaxSubmitStallDuration,
+		maxStall:   max(opts.MaxSubmitStallDuration, 0),
 		add:        make(chan *retryEntry, 64),
 		quit:       make(chan struct{}),
 	}
@@ -160,7 +160,7 @@ func (s *scheduler) resubmit(e *retryEntry) {
 	if err == nil {
 		// The job is back on the queue. If it fails again, the router stores
 		// it with the attempt number advanced.
-		s.events.Emit(Event{Type: EventRetryStarted, JobID: e.jobErr.JobID, Attempt: e.jobErr.Attempt + 1})
+		s.events.emit(Event{Type: EventRetryStarted, JobID: e.jobErr.JobID, Attempt: e.jobErr.Attempt + 1})
 		return
 	}
 
@@ -175,7 +175,7 @@ func (s *scheduler) resubmit(e *retryEntry) {
 		je := e.jobErr
 		je.Err = ErrSubmitStalled
 		s.deadLetter(je)
-		s.events.Emit(Event{Type: EventRetrySubmitFailed, JobID: je.JobID, Err: ErrSubmitStalled})
+		s.events.emit(Event{Type: EventRetrySubmitFailed, JobID: je.JobID, Err: ErrSubmitStalled})
 		return
 	}
 
@@ -184,10 +184,10 @@ func (s *scheduler) resubmit(e *retryEntry) {
 	e.jobErr.calculateNextRetry(s.config.BaseDelay)
 	e.nextRetryAt = e.jobErr.nextRetryAt
 	if s.retryQueue != nil {
-		s.retryQueue.Store(e.jobErr)
+		s.retryQueue.store(e.jobErr)
 	}
 	heap.Push(&s.h, e)
-	s.events.Emit(Event{Type: EventRetrySubmitFailed, JobID: e.jobErr.JobID, Err: err})
+	s.events.emit(Event{Type: EventRetrySubmitFailed, JobID: e.jobErr.JobID, Err: err})
 }
 
 // drain records every pending entry in the dead-letter queue during shutdown:
@@ -216,12 +216,12 @@ func (s *scheduler) drain() {
 // removal.
 func (s *scheduler) deadLetter(je JobError) {
 	if s.retryQueue != nil {
-		s.retryQueue.Remove(je.JobID)
+		s.retryQueue.remove(je.JobID)
 	}
 	// A failure in the dead-letter queue is never scheduled again. Clear the
 	// retry time so NextRetry returns zero.
 	je.nextRetryAt = time.Time{}
 	if s.errorQueue != nil {
-		s.errorQueue.Store(je)
+		s.errorQueue.store(je)
 	}
 }

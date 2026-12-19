@@ -15,8 +15,8 @@ import (
 // read lock this goroutine still holds - a permanent deadlock, and Close never
 // returns.
 func TestDepthEventHandlerMaySubmitDuringStop(t *testing.T) {
-	events := NewEventBus(nil)
-	defer events.Close()
+	events := newEventBus(nil)
+	defer events.close()
 
 	// warnAt = 1: the first enqueue crosses the warn line and emits.
 	a := newActor(nil, 4, events, nil, Options{
@@ -30,7 +30,7 @@ func TestDepthEventHandlerMaySubmitDuringStop(t *testing.T) {
 	submitDone := make(chan struct{})
 
 	var once sync.Once
-	events.Subscribe(func(e Event) {
+	events.subscribe(func(e Event) {
 		if e.Type != EventQueueDepthWarn {
 			return
 		}
@@ -47,7 +47,7 @@ func TestDepthEventHandlerMaySubmitDuringStop(t *testing.T) {
 
 			// The submit may be refused (the actor is stopping); it must not
 			// deadlock.
-			item := workItem{job: bareQuery{Query: Query{SQL: "x", id: nextJobID()}}, dispatch: DispatchAsync}
+			item := workItem{job: bareQuery{query: query{SQL: "x", id: nextJobID()}}, dispatch: DispatchAsync}
 			if err := a.enqueue(nil, item); err != nil {
 				t.Logf("handler submit refused: %v", err)
 			}
@@ -55,7 +55,7 @@ func TestDepthEventHandlerMaySubmitDuringStop(t *testing.T) {
 	})
 
 	go func() {
-		item := workItem{job: bareQuery{Query: Query{SQL: "w", id: nextJobID()}}, dispatch: DispatchAsync}
+		item := workItem{job: bareQuery{query: query{SQL: "w", id: nextJobID()}}, dispatch: DispatchAsync}
 		if err := a.enqueue(nil, item); err != nil {
 			t.Errorf("first enqueue: %v", err)
 		}

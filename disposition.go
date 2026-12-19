@@ -29,11 +29,11 @@ type disposition struct {
 	// retry is still worth making, and falls back to these originals once the
 	// failure is terminal or the retries are spent, so only rows that really
 	// fail are recorded.
-	fanOut []Query
+	fanOut []query
 }
 
 // queryDisposition builds the disposition for one failed statement.
-func queryDisposition(q Query, runErr error, elapsed time.Duration, retry job) disposition {
+func queryDisposition(q query, runErr error, elapsed time.Duration, retry job) disposition {
 	return disposition{
 		jobErr: queryJobError(q, runErr, elapsed),
 		retry:  retry,
@@ -42,11 +42,11 @@ func queryDisposition(q Query, runErr error, elapsed time.Duration, retry job) d
 }
 
 func (j bareQuery) dispositions(res jobResult, elapsed time.Duration) []disposition {
-	return []disposition{queryDisposition(j.Query, res.err, elapsed, j.retry())}
+	return []disposition{queryDisposition(j.query, res.err, elapsed, j.retry())}
 }
 
 func (j ctxQuery) dispositions(res jobResult, elapsed time.Duration) []disposition {
-	d := queryDisposition(j.Query, res.err, elapsed, j.retry())
+	d := queryDisposition(j.query, res.err, elapsed, j.retry())
 	// Record the tier so a manual RetryJob replay rebuilds the job on the path
 	// it failed on instead of silently demoting it to the bare one.
 	d.jobErr.ctxTier = true
@@ -159,7 +159,7 @@ func (j bareBatch) dispositions(res jobResult, elapsed time.Duration) []disposit
 		// on its own is safe.
 		retried := q
 		retried.retries++
-		out = append(out, queryDisposition(q, qr.Error(), elapsed, bareQuery{Query: retried}))
+		out = append(out, queryDisposition(q, qr.Error(), elapsed, bareQuery{query: retried}))
 	}
 	return out
 }

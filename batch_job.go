@@ -11,7 +11,7 @@ import (
 
 // batchJob represents a collection of queries to be executed as a batch.
 type batchJob struct {
-	Queries   []Query
+	Queries   []query
 	id        JobID
 	stmtCache *stmtCache   // optional cache for prepared statement reuse within the batch
 	logger    *slog.Logger // nil means slog.Default()

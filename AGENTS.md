@@ -189,7 +189,7 @@ if jobErr, found := manager.ErrorByID(jobID); found {
 }
 ```
 
-**Batch ignores per-query contexts.** `WithContext()` has no effect on `Batch()` operations. The auto-batcher runs flushes on its own private lifecycle context (cancelled only at shutdown), not the manager's context or yours - cancelling your context never interrupts a batch flush mid-write.
+**Batch refuses per-query contexts.** `WithContext(ctx).Batch()` returns `ErrBatchContextNotSupported` rather than silently ignoring the context. The auto-batcher runs flushes on the bare path with its own private lifecycle context (cancelled only at shutdown), so cancelling your context never interrupts a batch flush mid-write. (The manager-wide `UseContexts` option does not trigger this refusal; batch simply runs bare under it.)
 
 **Batching is best-effort, not atomic.** Each statement in a flushed batch runs in its own implicit transaction: successes commit, and a failing statement isolates to itself rather than rolling back its batch-mates. If you need N statements to be all-or-nothing, use `Transaction()` (you chose the group, so it is the unit), not `Batch()` (the library chose the grouping by size/time). To drop the pending buffer before it flushes, call `manager.DiscardBatch()`; each dropped query surfaces as `ErrDiscarded` in the dead-letter queue.
 

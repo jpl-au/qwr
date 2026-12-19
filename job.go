@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"time"
 )
 
@@ -57,6 +58,24 @@ const (
 	JobTypeOperation // maintenance, backup, attach, secure-delete
 )
 
+// String returns the name of the job type.
+func (t JobType) String() string {
+	switch t {
+	case JobTypeQuery:
+		return "query"
+	case JobTypeTransaction:
+		return "transaction"
+	case JobTypeBatch:
+		return "batch"
+	case JobTypeTransactionFunc:
+		return "transaction_func"
+	case JobTypeOperation:
+		return "operation"
+	default:
+		return "unknown"
+	}
+}
+
 // bareQuery is the zero-ctx query variant, one half of the two-path design
 // (see the package documentation's Two Execution Paths section). Its run uses
 // db.Exec / stmt.Exec and honours no per-job timeout. The distinction from the
@@ -69,28 +88,28 @@ const (
 // cancelling has an ambiguous outcome. Cancellation and timeouts live
 // exclusively on the ctx variants below.
 type bareQuery struct {
-	Query
+	query
 }
 
-func (j bareQuery) id() JobID        { return j.Query.id }
+func (j bareQuery) id() JobID        { return j.query.id }
 func (j bareQuery) jobType() JobType { return JobTypeQuery }
 
 func (j bareQuery) retry() job {
-	q := j.Query
+	q := j.query
 	q.retries++
-	return bareQuery{Query: q}
+	return bareQuery{query: q}
 }
 
 func (j bareQuery) run(e execEnv) jobResult {
 	start := time.Now()
-	res := &QueryResult{id: j.Query.id}
+	res := &QueryResult{id: j.query.id}
 
 	if j.prepared && e.writeCache != nil {
 		lease, err := e.writeCache.Get(e.db, j.SQL)
 		if err != nil {
 			res.err = err
 			res.duration = time.Since(start)
-			return jobResult{id: j.Query.id, err: err, value: res, sql: j.SQL, attempt: j.retries}
+			return jobResult{id: j.query.id, err: err, value: res, sql: j.SQL, attempt: j.retries}
 		}
 		// Deferred so a driver panic (recovered by runJob) cannot skip the
 		// release and pin the cached statement forever.
@@ -101,18 +120,18 @@ func (j bareQuery) run(e execEnv) jobResult {
 	}
 
 	res.duration = time.Since(start)
-	return jobResult{id: j.Query.id, err: res.err, value: res, sql: j.SQL, attempt: j.retries}
+	return jobResult{id: j.query.id, err: res.err, value: res, sql: j.SQL, attempt: j.retries}
 }
 
 // ctxQuery is the ctx-aware query variant. It carries the caller's ctx and the
 // JobTimeout, wrapping execution with context.WithTimeout and using ExecContext.
 type ctxQuery struct {
-	Query
+	query
 	ctx     context.Context
 	timeout time.Duration
 }
 
-func (j ctxQuery) id() JobID        { return j.Query.id }
+func (j ctxQuery) id() JobID        { return j.query.id }
 func (j ctxQuery) jobType() JobType { return JobTypeQuery }
 
 // retry stays on the context path (keeping the JobTimeout bound the caller
@@ -121,14 +140,14 @@ func (j ctxQuery) jobType() JobType { return JobTypeQuery }
 // every attempt instantly with context.Canceled, burning the retry budget
 // without a real attempt. Cancellation governs the first attempt only.
 func (j ctxQuery) retry() job {
-	q := j.Query
+	q := j.query
 	q.retries++
-	return ctxQuery{Query: q, ctx: context.Background(), timeout: j.timeout}
+	return ctxQuery{query: q, ctx: context.Background(), timeout: j.timeout}
 }
 
 func (j ctxQuery) run(e execEnv) jobResult {
 	start := time.Now()
-	res := &QueryResult{id: j.Query.id}
+	res := &QueryResult{id: j.query.id}
 
 	ctx, cancel := context.WithTimeout(j.ctx, j.timeout)
 	defer cancel()
@@ -138,7 +157,7 @@ func (j ctxQuery) run(e execEnv) jobResult {
 		if err != nil {
 			res.err = err
 			res.duration = time.Since(start)
-			return jobResult{id: j.Query.id, err: err, value: res, sql: j.SQL, attempt: j.retries}
+			return jobResult{id: j.query.id, err: err, value: res, sql: j.SQL, attempt: j.retries}
 		}
 		// Deferred so a driver panic (recovered by runJob) cannot skip the
 		// release and pin the cached statement forever.
@@ -149,7 +168,7 @@ func (j ctxQuery) run(e execEnv) jobResult {
 	}
 
 	res.duration = time.Since(start)
-	return jobResult{id: j.Query.id, err: res.err, value: res, sql: j.SQL, attempt: j.retries}
+	return jobResult{id: j.query.id, err: res.err, value: res, sql: j.SQL, attempt: j.retries}
 }
 
 // txJob is implemented by the declarative-transaction variants so the failure
@@ -164,7 +183,7 @@ type txJob interface {
 }
 
 // statementsOf converts a query slice into the JobError Statement slice.
-func statementsOf(queries []Query) []Statement {
+func statementsOf(queries []query) []Statement {
 	stmts := make([]Statement, len(queries))
 	for i, q := range queries {
 		stmts[i] = Statement{SQL: q.SQL, Args: copyArgs(q.Args)}
@@ -179,9 +198,7 @@ func copyArgs(args []any) []any {
 	if len(args) == 0 {
 		return nil
 	}
-	cp := make([]any, len(args))
-	copy(cp, args)
-	return cp
+	return slices.Clone(args)
 }
 
 // bareTx / ctxTx wrap a declarative Transaction. Both delegate to
@@ -299,7 +316,7 @@ type JobError struct {
 	// own ID, and (for a combined inlined INSERT group) the original per-row
 	// statements that the per-row fallback needs on a terminal failure.
 	// Statements alone cannot carry these. Nil for batch/transaction records.
-	source *Query
+	source *query
 
 	// ctxTier records that the failed job ran on the context path, and
 	// ctxTimeout the JobTimeout it carried (query entries only; a transaction
@@ -345,20 +362,42 @@ func (je JobError) NextRetry() time.Time {
 // how long a retriable job waits between attempts.
 const maxRetryDelay = time.Hour
 
-// calculateNextRetry sets the next retry time using exponential backoff with
-// jitter to prevent synchronised retry storms. The delay is baseDelay doubled
-// once per prior attempt (Attempt), capped at maxRetryDelay so it cannot
-// overflow regardless of the retry count. Callers read the result through
-// NextRetry.
+// calculateNextRetry sets the next retry time according to the record's retry
+// strategy, with ±25% jitter to prevent synchronised retry storms.
+//
+//   - RetryStrategyImmediate: resubmits immediately with no delay.
+//   - RetryStrategyLinear: baseDelay * (Attempt + 1), capped at maxRetryDelay.
+//   - RetryStrategyExponential (and default): baseDelay * 2^Attempt, capped at
+//     maxRetryDelay so it cannot overflow regardless of retry count.
+//
+// Callers read the result through NextRetry.
 func (je *JobError) calculateNextRetry(baseDelay time.Duration) {
-	delay := baseDelay
-	for range je.Attempt {
-		// Cap before doubling so delay*2 can never overflow.
-		if delay >= maxRetryDelay/2 {
-			delay = maxRetryDelay
-			break
+	if je.strategy == RetryStrategyImmediate {
+		je.nextRetryAt = time.Now()
+		return
+	}
+
+	delay := min(baseDelay, maxRetryDelay)
+	if delay > 0 {
+		switch je.strategy {
+		case RetryStrategyLinear:
+			// Multiply safely without overflowing time.Duration.
+			factor := max(je.Attempt+1, 1)
+			if delay >= maxRetryDelay/time.Duration(factor) {
+				delay = maxRetryDelay
+			} else {
+				delay *= time.Duration(factor)
+			}
+		default:
+			for range je.Attempt {
+				// Cap before doubling so delay*2 can never overflow.
+				if delay >= maxRetryDelay/2 {
+					delay = maxRetryDelay
+					break
+				}
+				delay *= 2
+			}
 		}
-		delay *= 2
 	}
 
 	// Add ±25% jitter. Guard against a non-positive span, which would make
@@ -376,7 +415,7 @@ func (je *JobError) calculateNextRetry(baseDelay time.Duration) {
 // path. The rebuild clones its argument storage: a JobError handed to the
 // caller must never share backing arrays with a queued resubmission (the
 // copyArgs invariant).
-func (je JobError) createRetryQuery() Query {
+func (je JobError) createRetryQuery() query {
 	if je.source != nil {
 		q := cloneQuery(*je.source)
 		q.retries = je.Attempt + 1
@@ -386,16 +425,16 @@ func (je JobError) createRetryQuery() Query {
 	if len(je.Statements) > 0 {
 		s = je.Statements[0]
 	}
-	return Query{SQL: s.SQL, Args: copyArgs(s.Args), id: je.JobID, retries: je.Attempt + 1}
+	return query{SQL: s.SQL, Args: copyArgs(s.Args), id: je.JobID, retries: je.Attempt + 1}
 }
 
 // cloneQuery returns a copy of q whose Args (and any inlined originals' Args)
 // share no backing storage with the input, upholding the copyArgs invariant
 // for queries held inside JobError records and rebuilt retry jobs.
-func cloneQuery(q Query) Query {
+func cloneQuery(q query) query {
 	q.Args = copyArgs(q.Args)
 	if len(q.inlined) > 0 {
-		cp := make([]Query, len(q.inlined))
+		cp := make([]query, len(q.inlined))
 		for i, o := range q.inlined {
 			o.Args = copyArgs(o.Args)
 			cp[i] = o

@@ -32,7 +32,7 @@ func TestStmtCachePrepareFailure(t *testing.T) {
 }
 
 // TestStmtCacheOptOut verifies the statement cache can be completely disabled
-// via StmtCacheMaxSize <= 0, and that .Prepared() queries still work in that
+// via StmtCacheMaxSize < 0, and that .Prepared() queries still work in that
 // case by falling back to direct execution.
 func TestStmtCacheOptOut(t *testing.T) {
 	// Default config keeps the cache enabled.
@@ -42,14 +42,21 @@ func TestStmtCacheOptOut(t *testing.T) {
 		t.Error("default config should have the statement cache enabled")
 	}
 
-	// Opt out: a non-positive size disables the cache entirely.
-	off, err := New(testDSN(t), Options{StmtCacheMaxSize: 0}).Open()
+	// Partial Options struct (StmtCacheMaxSize omitted / 0) keeps default cache.
+	partial := newTestMgr(t, Options{BatchSize: 50})
+	defer partial.Close()
+	if partial.writeStmtCache == nil || partial.readStmtCache == nil {
+		t.Error("omitted StmtCacheMaxSize should default to enabled cache")
+	}
+
+	// Opt out: a negative size disables the cache entirely.
+	off, err := New(testDSN(t), Options{StmtCacheMaxSize: -1}).Open()
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
 	defer off.Close()
 	if off.writeStmtCache != nil || off.readStmtCache != nil {
-		t.Fatal("StmtCacheMaxSize 0 should disable the statement cache (nil)")
+		t.Fatal("negative StmtCacheMaxSize should disable the statement cache (nil)")
 	}
 
 	setupTable(t, off)

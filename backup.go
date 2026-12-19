@@ -17,7 +17,7 @@ type backuper interface {
 	NewBackup(string) (*sqlite.Backup, error)
 }
 
-// backupOp is the fluent builder for a database backup.
+// BackupOp is the fluent builder for a database backup.
 //
 //	err     := db.Backup(dest, backup.API).Write()  // direct, blocks
 //	id, err := db.Backup(dest, backup.API).Async()  // queued, fire-and-forget
@@ -30,7 +30,7 @@ type backuper interface {
 //
 // The destination must not already exist, except as an empty file (for
 // example one pre-created to check permissions).
-type backupOp struct {
+type BackupOp struct {
 	manager *Manager
 	dest    string
 	method  backup.Method
@@ -38,15 +38,16 @@ type backupOp struct {
 }
 
 // Backup builds a backup of the database to the destination path. Run it with a
-// terminal verb: Write (direct) or Async (queued through the actor).
-func (m *Manager) Backup(dest string, method backup.Method) *backupOp {
-	return &backupOp{manager: m, dest: dest, method: method}
+// terminal verb: Write (direct), Async (queued fire-and-forget), or Submit
+// (queued with an AsyncResult handle).
+func (m *Manager) Backup(dest string, method backup.Method) *BackupOp {
+	return &BackupOp{manager: m, dest: dest, method: method}
 }
 
 // WithContext supplies a per-call context. On cancellation the API backup's
 // Step loop stops between steps and VACUUM INTO is interrupted; any partial
 // destination file is cleaned up so a retry is not blocked.
-func (b *backupOp) WithContext(ctx context.Context) *backupOp {
+func (b *BackupOp) WithContext(ctx context.Context) *BackupOp {
 	b.ctx = ctx
 	return b
 }
@@ -56,7 +57,7 @@ func (b *backupOp) WithContext(ctx context.Context) *backupOp {
 // backup.Vacuum it prefers the writer pool, falling back to the reader when
 // the writer is disabled: VACUUM INTO only needs read access to the source
 // database, so a reader-only manager can still take backups.
-func (b *backupOp) Write() error {
+func (b *BackupOp) Write() error {
 	m := b.manager
 	if m.closed.Load() {
 		return ErrManagerClosed
@@ -80,7 +81,7 @@ func (b *backupOp) Write() error {
 // Async queues the backup through the actor and returns its job ID. It runs on
 // the writer-pool connection the actor holds; for backup.API this trades the
 // reader-pool optimisation for ordering against other writes.
-func (b *backupOp) Async() (JobID, error) {
+func (b *BackupOp) Async() (JobID, error) {
 	m := b.manager
 	if err := m.checkWriter(); err != nil {
 		return "", err
@@ -95,7 +96,7 @@ func (b *backupOp) Async() (JobID, error) {
 
 // Submit queues the backup through the actor and returns a handle to observe
 // its outcome. Like Async it runs on the writer connection.
-func (b *backupOp) Submit() *AsyncResult[*OpResult] {
+func (b *BackupOp) Submit() *AsyncResult[*OpResult] {
 	m := b.manager
 	if err := m.checkWriter(); err != nil {
 		return newAsyncResult[*OpResult](resolvedResult(jobResult{err: err}))
@@ -113,7 +114,7 @@ func (b *backupOp) Submit() *AsyncResult[*OpResult] {
 
 // job builds the actor op job for the queued backup paths. It runs on the
 // writer connection the actor holds (e.db for both API and VACUUM INTO).
-func (b *backupOp) job(ctx context.Context) *opJob {
+func (b *BackupOp) job(ctx context.Context) *opJob {
 	return &opJob{
 		jobID:  nextJobID(),
 		events: b.manager.events,
@@ -127,7 +128,7 @@ func (b *backupOp) job(ctx context.Context) *opJob {
 // and vacuumDB for VACUUM INTO. On failure any partial destination file the
 // backup wrote is cleaned up, so a retry is not blocked by
 // ErrBackupDestinationExists.
-func (b *backupOp) dispatch(ctx context.Context, apiDB, vacuumDB *sql.DB) error {
+func (b *BackupOp) dispatch(ctx context.Context, apiDB, vacuumDB *sql.DB) error {
 	// Re-validate at run time: submit-time validation may be stale by the time
 	// a queued backup executes (another process, or an earlier queued backup to
 	// the same path, may own the destination by now). Failing here, before the
@@ -149,20 +150,20 @@ func (b *backupOp) dispatch(ctx context.Context, apiDB, vacuumDB *sql.DB) error 
 // cleanupPartialDest restores the destination after a failed backup: a file
 // the backup created is removed, and a pre-existing (empty, per validateDest)
 // file is truncated back to empty rather than deleted.
-func (b *backupOp) cleanupPartialDest(preExisting bool) {
+func (b *BackupOp) cleanupPartialDest(preExisting bool) {
 	if preExisting {
 		if err := os.Truncate(b.dest, 0); err != nil && !os.IsNotExist(err) {
-			loggerOrDefault(b.manager.options.Logger).Debug("failed to truncate partial backup destination", "dest", b.dest, "error", err)
+			loggerOrDefault(b.manager.options.Logger).Debug("qwr: failed to truncate partial backup destination", "dest", b.dest, "error", err)
 		}
 		return
 	}
 	if err := os.Remove(b.dest); err != nil && !os.IsNotExist(err) {
-		loggerOrDefault(b.manager.options.Logger).Debug("failed to remove partial backup destination", "dest", b.dest, "error", err)
+		loggerOrDefault(b.manager.options.Logger).Debug("qwr: failed to remove partial backup destination", "dest", b.dest, "error", err)
 	}
 }
 
 // run executes the configured backup method.
-func (b *backupOp) run(ctx context.Context, apiDB, vacuumDB *sql.DB) error {
+func (b *BackupOp) run(ctx context.Context, apiDB, vacuumDB *sql.DB) error {
 	switch b.method {
 	case backup.API:
 		return b.manager.backupAPI(ctx, b.dest, apiDB)
@@ -171,7 +172,7 @@ func (b *backupOp) run(ctx context.Context, apiDB, vacuumDB *sql.DB) error {
 	case backup.Default:
 		err := b.manager.backupAPI(ctx, b.dest, apiDB)
 		if errors.Is(err, ErrBackupDriverUnsupported) {
-			b.manager.events.Emit(Event{Type: EventBackupFallback, BackupDest: b.dest})
+			b.manager.events.emit(Event{Type: EventBackupFallback, BackupDest: b.dest})
 			return b.manager.backupVacuum(ctx, b.dest, vacuumDB)
 		}
 		return err
@@ -184,7 +185,7 @@ func (b *backupOp) run(ctx context.Context, apiDB, vacuumDB *sql.DB) error {
 // cancellable but imposes no deadline of its own, for the same reason a
 // maintenance operation does not: how long a backup takes is a property of the
 // database, not of the caller's request.
-func (b *backupOp) effectiveCtx() context.Context {
+func (b *BackupOp) effectiveCtx() context.Context {
 	return b.manager.resolveCtx(b.ctx)
 }
 
@@ -222,11 +223,13 @@ func (m *Manager) backupAPI(ctx context.Context, dest string, db *sql.DB) error 
 		ctx = context.Background()
 	}
 
-	m.events.Emit(Event{Type: EventBackupStarted, BackupMethod: "api", BackupDest: dest})
+	m.events.emit(Event{Type: EventBackupStarted, BackupMethod: "api", BackupDest: dest})
 
 	conn, err := db.Conn(ctx)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrBackupConnection, err)
+		err = fmt.Errorf("%w: %w", ErrBackupConnection, err)
+		m.events.emit(Event{Type: EventBackupFailed, BackupMethod: "api", BackupDest: dest, Err: err})
+		return err
 	}
 	defer conn.Close()
 
@@ -265,12 +268,12 @@ func (m *Manager) backupAPI(ctx context.Context, dest string, db *sql.DB) error 
 
 	if err != nil {
 		if !errors.Is(err, ErrBackupDriverUnsupported) {
-			m.events.Emit(Event{Type: EventBackupFailed, BackupMethod: "api", BackupDest: dest, Err: err})
+			m.events.emit(Event{Type: EventBackupFailed, BackupMethod: "api", BackupDest: dest, Err: err})
 		}
 		return err
 	}
 
-	m.events.Emit(Event{Type: EventBackupCompleted, BackupMethod: "api", BackupDest: dest})
+	m.events.emit(Event{Type: EventBackupCompleted, BackupMethod: "api", BackupDest: dest})
 	return nil
 }
 
@@ -280,7 +283,7 @@ func (m *Manager) backupVacuum(ctx context.Context, dest string, db *sql.DB) err
 		ctx = context.Background()
 	}
 
-	m.events.Emit(Event{Type: EventBackupStarted, BackupMethod: "vacuum", BackupDest: dest})
+	m.events.emit(Event{Type: EventBackupStarted, BackupMethod: "vacuum", BackupDest: dest})
 
 	// SQLite has no parameter binding for VACUUM INTO, so escape single quotes
 	// by doubling them to stop a quote in the path breaking out of the string
@@ -288,10 +291,10 @@ func (m *Manager) backupVacuum(ctx context.Context, dest string, db *sql.DB) err
 	escaped := strings.ReplaceAll(dest, "'", "''")
 	_, err := db.ExecContext(ctx, fmt.Sprintf("VACUUM INTO '%s'", escaped))
 	if err != nil {
-		m.events.Emit(Event{Type: EventBackupFailed, BackupMethod: "vacuum", BackupDest: dest, Err: err})
+		m.events.emit(Event{Type: EventBackupFailed, BackupMethod: "vacuum", BackupDest: dest, Err: err})
 		return fmt.Errorf("%w: %w", ErrBackupFailed, err)
 	}
 
-	m.events.Emit(Event{Type: EventBackupCompleted, BackupMethod: "vacuum", BackupDest: dest})
+	m.events.emit(Event{Type: EventBackupCompleted, BackupMethod: "vacuum", BackupDest: dest})
 	return nil
 }

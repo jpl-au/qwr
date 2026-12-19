@@ -11,6 +11,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"runtime/debug"
 	"time"
 )
 
@@ -99,16 +100,18 @@ func (tf *TransactionFunc) Write() (*TransactionFuncResult, error) {
 	execTime := time.Since(start)
 
 	if result.err != nil {
-		tf.manager.events.Emit(Event{
+		tf.manager.events.emit(Event{
 			Type:     EventDirectWriteFailed,
 			JobID:    tf.id,
+			Dispatch: DispatchDirect,
 			ExecTime: execTime,
 			Err:      result.err,
 		})
 	} else {
-		tf.manager.events.Emit(Event{
+		tf.manager.events.emit(Event{
 			Type:     EventDirectWriteCompleted,
 			JobID:    tf.id,
+			Dispatch: DispatchDirect,
 			ExecTime: execTime,
 		})
 	}
@@ -164,14 +167,17 @@ func (tf *TransactionFunc) beginTx(ctx context.Context, db *sql.DB) (*sql.Tx, er
 	return db.BeginTx(ctx, &sql.TxOptions{ReadOnly: false})
 }
 
-// callFn invokes the user callback, converting any panic into an error.
-// This protects the write serialiser worker from being killed by a
-// misbehaving callback.
+// callFn invokes the user callback, converting any panic into an error
+// wrapping ErrJobPanicked and logging the stack trace. The caller rolls back
+// the transaction when callFn returns a non-nil error.
 func (tf *TransactionFunc) callFn(tx *sql.Tx) (val any, err error) {
 	defer func() {
 		if p := recover(); p != nil {
-			rollbackTx(tx, tf.manager.options.Logger)
-			err = fmt.Errorf("transaction callback panicked: %v", p)
+			loggerOrDefault(tf.manager.options.Logger).Error("qwr: recovered panic in transaction callback",
+				"job_id", tf.id,
+				"panic", p,
+				"stack", string(debug.Stack()))
+			err = fmt.Errorf("%w: transaction callback panicked: %v", ErrJobPanicked, p)
 		}
 	}()
 	return tf.fn(tx)

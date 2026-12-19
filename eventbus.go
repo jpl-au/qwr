@@ -7,9 +7,9 @@ import (
 	"time"
 )
 
-// EventHandler is a callback that receives events from the EventBus.
+// EventHandler is a callback that receives events from the Manager.
 //
-// Handlers are called synchronously on the goroutine that called Emit. In
+// Handlers are called synchronously on the goroutine that emitted the event. In
 // practice this means handlers run on the write worker goroutine for job
 // events, or on the caller's goroutine for direct operations such as Write.
 //
@@ -22,7 +22,7 @@ import (
 // work (network I/O, disk writes, etc.), send the event to a channel and
 // process it in a separate goroutine.
 //
-// Panics in handlers are recovered by the EventBus and do not propagate.
+// Panics in handlers are recovered and do not propagate.
 type EventHandler func(Event)
 
 // EventFilter returns true if the handler should receive this event type.
@@ -36,61 +36,61 @@ type subscription struct {
 	filter  EventFilter
 }
 
-// EventBus provides synchronous, in-process event dispatch.
+// eventBus provides synchronous, in-process event dispatch.
 //
 // Delivery guarantee: each event is delivered exactly once to every subscriber
-// whose filter matches at the time of the Emit call. Events are never queued,
+// whose filter matches at the time of the emit call. Events are never queued,
 // retried, or persisted - if no subscribers are registered, the event is
-// silently discarded. After Close, all Emit calls are no-ops.
+// silently discarded. After close, all emit calls are no-ops.
 //
 // Concurrency model:
-//   - Multiple goroutines may call Emit concurrently.
+//   - Multiple goroutines may call emit concurrently.
 //   - Each handler is called on the emitting goroutine (not a background worker).
-//   - Subscribe, Unsubscribe, and Emit may all be called concurrently, including
-//     from within a handler (see Emit for details).
-//   - After Close, Emit is a no-op. Close is safe to call concurrently with Emit.
-type EventBus struct {
-	// mu serialises writers (SubscribeFiltered, Unsubscribe, Close) and guards
-	// nextID. Emit takes no lock: it reads the subscriber snapshot atomically.
+//   - subscribe, unsubscribe, and emit may all be called concurrently, including
+//     from within a handler (see emit for details).
+//   - After close, emit is a no-op. close is safe to call concurrently with emit.
+type eventBus struct {
+	// mu serialises writers (subscribeFiltered, unsubscribe, close) and guards
+	// nextID. emit takes no lock: it reads the subscriber snapshot atomically.
 	mu     sync.Mutex
 	nextID uint64
 
 	// subs holds an immutable snapshot of the subscriber list. Writers publish
-	// a brand-new slice via Store under mu (copy-on-write); Emit reads it with
+	// a brand-new slice via Store under mu (copy-on-write); emit reads it with
 	// Load and never mutates it, so dispatch needs no lock and no per-emit copy.
 	subs atomic.Pointer[[]subscription]
 
-	// closed is checked by Emit. Without it, a Subscribe racing Close could
-	// re-populate subs after Close; the flag keeps Emit a no-op regardless.
+	// closed is checked by emit. Without it, a subscribe racing close could
+	// re-populate subs after close; the flag keeps emit a no-op regardless.
 	closed atomic.Bool
 
 	logger *slog.Logger // nil means slog.Default()
 }
 
-// NewEventBus creates a ready-to-use EventBus that logs panicking and slow
+// newEventBus creates a ready-to-use eventBus that logs panicking and slow
 // handlers to logger, or to slog.Default() when logger is nil.
-func NewEventBus(logger *slog.Logger) *EventBus {
-	return &EventBus{logger: logger}
+func newEventBus(logger *slog.Logger) *eventBus {
+	return &eventBus{logger: logger}
 }
 
 // load returns the current subscriber snapshot, or nil if none. The returned
 // slice is immutable and must not be modified.
-func (eb *EventBus) load() []subscription {
+func (eb *eventBus) load() []subscription {
 	if p := eb.subs.Load(); p != nil {
 		return *p
 	}
 	return nil
 }
 
-// Subscribe registers a handler that receives all events.
-// Returns a subscription ID that can be passed to Unsubscribe.
-func (eb *EventBus) Subscribe(handler EventHandler) uint64 {
-	return eb.SubscribeFiltered(handler, nil)
+// subscribe registers a handler that receives all events.
+// Returns a subscription ID that can be passed to unsubscribe.
+func (eb *eventBus) subscribe(handler EventHandler) uint64 {
+	return eb.subscribeFiltered(handler, nil)
 }
 
-// SubscribeFiltered registers a handler that only receives events accepted by filter.
+// subscribeFiltered registers a handler that only receives events accepted by filter.
 // If filter is nil the handler receives all events.
-func (eb *EventBus) SubscribeFiltered(handler EventHandler, filter EventFilter) uint64 {
+func (eb *eventBus) subscribeFiltered(handler EventHandler, filter EventFilter) uint64 {
 	eb.mu.Lock()
 	defer eb.mu.Unlock()
 
@@ -105,8 +105,8 @@ func (eb *EventBus) SubscribeFiltered(handler EventHandler, filter EventFilter) 
 	return id
 }
 
-// Unsubscribe removes the subscription with the given ID.
-func (eb *EventBus) Unsubscribe(id uint64) {
+// unsubscribe removes the subscription with the given ID.
+func (eb *eventBus) unsubscribe(id uint64) {
 	eb.mu.Lock()
 	defer eb.mu.Unlock()
 
@@ -120,23 +120,23 @@ func (eb *EventBus) Unsubscribe(id uint64) {
 	eb.subs.Store(&next)
 }
 
-// Emit dispatches an event to all matching subscribers synchronously.
+// emit dispatches an event to all matching subscribers synchronously.
 // Safe to call concurrently. The Timestamp field is set automatically if zero.
 //
-// After Close, Emit is a no-op. Panics in handlers are recovered and do not
+// After close, emit is a no-op. Panics in handlers are recovered and do not
 // propagate to the caller.
 //
-// Handlers are called outside the lock, so it is safe to call Subscribe or
-// Unsubscribe from within a handler without deadlocking. Changes to the
-// subscriber list take effect on the next Emit call, not the current one.
-func (eb *EventBus) Emit(event Event) {
+// Handlers are called outside the lock, so it is safe to call subscribe or
+// unsubscribe from within a handler without deadlocking. Changes to the
+// subscriber list take effect on the next emit call, not the current one.
+func (eb *eventBus) emit(event Event) {
 	if eb.closed.Load() {
 		return
 	}
 
 	// Read the immutable snapshot without a lock and without copying it.
 	// Writers publish a new slice rather than mutating this one, so iterating
-	// here is safe even if a handler calls Subscribe or Unsubscribe.
+	// here is safe even if a handler calls subscribe or unsubscribe.
 	subs := eb.load()
 	if len(subs) == 0 {
 		// Fast path: with no subscribers the event is discarded anyway, so
@@ -157,17 +157,17 @@ func (eb *EventBus) Emit(event Event) {
 
 // invokeHandler calls the handler and recovers from any panics so that a
 // faulty handler cannot crash the write worker or other internal goroutines.
-func (eb *EventBus) invokeHandler(handler EventHandler, event Event) {
+func (eb *eventBus) invokeHandler(handler EventHandler, event Event) {
 	start := time.Now()
 	defer func() {
 		if r := recover(); r != nil {
-			loggerOrDefault(eb.logger).Error("event handler panicked",
+			loggerOrDefault(eb.logger).Error("qwr: event handler panicked",
 				"event_type", event.Type.String(),
 				"panic", r)
 		}
 		duration := time.Since(start)
 		if duration > 100*time.Millisecond {
-			loggerOrDefault(eb.logger).Warn("slow event handler detected",
+			loggerOrDefault(eb.logger).Warn("qwr: slow event handler detected",
 				"event_type", event.Type.String(),
 				"duration", duration,
 				"recommendation", "handlers must not block; use background goroutines for I/O")
@@ -176,10 +176,10 @@ func (eb *EventBus) invokeHandler(handler EventHandler, event Event) {
 	handler(event)
 }
 
-// Close stops all future event delivery. After Close returns, Emit is a no-op.
-// Any Emit calls already in progress will finish delivering to their snapshot
-// of subscribers, but no new Emit calls will proceed.
-func (eb *EventBus) Close() {
+// close stops all future event delivery. After close returns, emit is a no-op.
+// Any emit calls already in progress will finish delivering to their snapshot
+// of subscribers, but no new emit calls will proceed.
+func (eb *eventBus) close() {
 	eb.mu.Lock()
 	defer eb.mu.Unlock()
 	eb.closed.Store(true)

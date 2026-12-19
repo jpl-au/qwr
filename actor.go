@@ -30,7 +30,7 @@ type actor struct {
 	quit         chan struct{}
 	abandon      chan struct{}
 	workerWg     sync.WaitGroup
-	events       *EventBus
+	events       *eventBus
 	writeCache   *stmtCache
 	logger       *slog.Logger // nil means slog.Default()
 	shutdownOnce sync.Once
@@ -125,7 +125,7 @@ func (item workItem) resolve(res jobResult) {
 }
 
 // newActor creates an actor bound to the writer pool and its statement cache.
-func newActor(db *sql.DB, queueDepth int, events *EventBus, writeCache *stmtCache, options Options) *actor {
+func newActor(db *sql.DB, queueDepth int, events *eventBus, writeCache *stmtCache, options Options) *actor {
 	return &actor{
 		db:                 db,
 		queue:              make(chan workItem, queueDepth),
@@ -156,7 +156,7 @@ func (a *actor) Start() {
 	a.workerWg.Go(func() {
 		a.run()
 	})
-	a.events.Emit(Event{Type: EventWorkerStarted})
+	a.events.emit(Event{Type: EventWorkerStarted})
 }
 
 // shutdownDrainTick is how often EventShutdownDraining fires while the actor's
@@ -203,11 +203,11 @@ func (a *actor) drainAndStop(drainCtx context.Context, abort bool) []workItem {
 			<-waited
 			draining = false
 		case <-ticker.C:
-			a.events.Emit(Event{Type: EventShutdownDraining, PendingCount: len(a.queue)})
+			a.events.emit(Event{Type: EventShutdownDraining, PendingCount: len(a.queue)})
 		}
 	}
 
-	a.events.Emit(Event{Type: EventWorkerStopped})
+	a.events.emit(Event{Type: EventWorkerStopped})
 
 	// The worker has exited. Bar further sends before collecting: in-flight
 	// enqueues (holding the read lock) finish first, so every accepted job is
@@ -318,7 +318,7 @@ func (a *actor) depthCrossing() func() {
 
 // emitDepth emits a backpressure event carrying the current depth and capacity.
 func (a *actor) emitDepth(t EventType, depth int) {
-	a.events.Emit(Event{Type: t, Depth: depth, Capacity: cap(a.queue)})
+	a.events.emit(Event{Type: t, Depth: depth, Capacity: cap(a.queue)})
 }
 
 // running reports whether the actor is still accepting work; it returns false
@@ -404,7 +404,7 @@ func (a *actor) enqueueGated(ctx context.Context, item workItem) (emit func(), e
 // the job entered the queue. Operations emit their own
 // event family, so callers skip this for them.
 func (a *actor) emitQueued(j job, dispatch DispatchMode) {
-	a.events.Emit(Event{
+	a.events.emit(Event{
 		Type:               EventJobQueued,
 		JobID:              j.id(),
 		JobType:            j.jobType(),
@@ -592,7 +592,7 @@ func (a *actor) processJob(item workItem) {
 	_, isOp := item.job.(operation)
 
 	if !isOp {
-		a.events.Emit(Event{
+		a.events.emit(Event{
 			Type:      EventJobStarted,
 			JobID:     item.job.id(),
 			JobType:   item.job.jobType(),
@@ -611,7 +611,7 @@ func (a *actor) processJob(item workItem) {
 		// Operation lifecycle events were emitted inside the job's run.
 	} else if result.err != nil {
 		qwrErr := ClassifyError(result.err, "job")
-		a.events.Emit(Event{
+		a.events.emit(Event{
 			Type:          EventJobFailed,
 			JobID:         item.job.id(),
 			JobType:       item.job.jobType(),
@@ -625,7 +625,7 @@ func (a *actor) processJob(item workItem) {
 			Attempt:       result.attempt,
 		})
 	} else {
-		a.events.Emit(Event{
+		a.events.emit(Event{
 			Type:      EventJobCompleted,
 			JobID:     item.job.id(),
 			JobType:   item.job.jobType(),

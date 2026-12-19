@@ -44,9 +44,9 @@ func TestInlineFallbackOnTerminalFailure(t *testing.T) {
 		if err := row.Scan(&n); err != nil {
 			return false
 		}
-		return n == 2 && mgr.errorQueue.Count() == 1
+		return n == 2 && mgr.errorQueue.count() == 1
 	}) {
-		t.Fatalf("fallback did not land rows 1,3 and dead-letter id=2 (rows committed differ; DLQ count=%d)", mgr.errorQueue.Count())
+		t.Fatalf("fallback did not land rows 1,3 and dead-letter id=2 (rows committed differ; DLQ count=%d)", mgr.errorQueue.count())
 	}
 
 	if !hasEventType(getEvents(), EventBatchInlineFallback) {
@@ -54,7 +54,7 @@ func TestInlineFallbackOnTerminalFailure(t *testing.T) {
 	}
 
 	// The single dead-letter entry is the conflicting row, resubmitted alone.
-	all := mgr.errorQueue.GetAll()
+	all := mgr.errorQueue.all()
 	if len(all) != 1 {
 		t.Fatalf("dead-letter count = %d, want 1", len(all))
 	}
@@ -74,15 +74,15 @@ func TestRetriableInlinedFailureNotFannedOutByDefault(t *testing.T) {
 	getEvents := collectEvents(mgr)
 	setupTable(t, mgr)
 
-	row1 := Query{id: nextJobID(), SQL: "INSERT INTO users (id, name) VALUES (?, ?)", Args: []any{5, "a"}}
-	row2 := Query{id: nextJobID(), SQL: "INSERT INTO users (id, name) VALUES (?, ?)", Args: []any{6, "b"}}
-	combined := Query{
+	row1 := query{id: nextJobID(), SQL: "INSERT INTO users (id, name) VALUES (?, ?)", Args: []any{5, "a"}}
+	row2 := query{id: nextJobID(), SQL: "INSERT INTO users (id, name) VALUES (?, ?)", Args: []any{6, "b"}}
+	combined := query{
 		id:      nextJobID(),
 		SQL:     "INSERT INTO users (id, name) VALUES (?, ?), (?, ?)",
 		Args:    []any{5, "a", 6, "b"},
-		inlined: []Query{row1, row2},
+		inlined: []query{row1, row2},
 	}
-	injectCompletion(mgr, bareQuery{Query: combined},
+	injectCompletion(mgr, bareQuery{query: combined},
 		jobResult{id: combined.id, err: codedError{code: 5, msg: "database is locked"}}, DispatchAsync)
 
 	// With AutoRetry off the group must still be captured as one unit for
