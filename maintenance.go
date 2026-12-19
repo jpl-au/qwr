@@ -164,13 +164,7 @@ func (op *maintenanceOp) precheck() error {
 	if op.buildErr != nil {
 		return op.buildErr
 	}
-	if op.manager.closed.Load() {
-		return ErrManagerClosed
-	}
-	if op.manager.writer == nil || op.manager.actor == nil {
-		return ErrWriterDisabled
-	}
-	return nil
+	return op.manager.checkWriter()
 }
 
 // effectiveCtx resolves the operation context. A non-nil result makes the

@@ -6,16 +6,17 @@ import (
 	"time"
 )
 
-// retryEntry is one pending retry on the scheduler's min-heap.
+// retryEntry is one retry waiting on the scheduler's heap.
 type retryEntry struct {
-	job                  job      // the retry job (attempt already incremented)
-	jobErr               JobError // for backlog removal and DLQ routing
-	nextRetryAt          time.Time
-	firstSubmitFailureAt time.Time // zero until a submit fails; bounds the stall
-	index                int       // heap index, maintained by container/heap
+	job                  job       // the job to resubmit; its attempt count is already advanced
+	jobErr               JobError  // the backlog record; used to claim the entry and to record it in the dead-letter queue
+	nextRetryAt          time.Time // when the entry comes due
+	firstSubmitFailureAt time.Time // zero until a resubmit fails to get onto the queue; from then on it bounds how long the entry may stall
+	index                int       // position in the heap, kept up to date by container/heap
 }
 
-// retryHeap is a min-heap of retry entries keyed by nextRetryAt.
+// retryHeap is a min-heap of retry entries ordered by nextRetryAt, so the
+// entry due soonest is always at the front.
 type retryHeap []*retryEntry
 
 func (h retryHeap) Len() int           { return len(h) }
@@ -37,16 +38,16 @@ func (h *retryHeap) Pop() any {
 	return e
 }
 
-// scheduler owns the retry min-heap and resubmits entries to the actor when
-// they come due. One goroutine, one heap: it is the sole owner of pending
-// retries, replacing the old per-failure time.AfterFunc timers.
+// scheduler holds every pending retry on one heap and resubmits each one to
+// the actor when it comes due. One goroutine owns the heap. Nothing else
+// touches it, so no lock is needed.
 type scheduler struct {
 	actor      *actor
 	events     *EventBus
 	retryQueue *ErrorQueue
 	errorQueue *ErrorQueue
 	config     RetryQueueConfig
-	maxStall   time.Duration // MaxSubmitStallDuration; 0 disables the bound
+	maxStall   time.Duration // MaxSubmitStallDuration; zero means the stall is not bounded
 
 	add  chan *retryEntry
 	quit chan struct{}
@@ -54,8 +55,7 @@ type scheduler struct {
 	h    retryHeap
 }
 
-// newScheduler builds a retry scheduler. It is started with start and stopped
-// with stop.
+// newScheduler builds a scheduler. Call start to run it and stop to end it.
 func newScheduler(a *actor, events *EventBus, retryQueue, errorQueue *ErrorQueue, config RetryQueueConfig, opts Options) *scheduler {
 	return &scheduler{
 		actor:      a,
@@ -69,21 +69,24 @@ func newScheduler(a *actor, events *EventBus, retryQueue, errorQueue *ErrorQueue
 	}
 }
 
+// start runs the scheduler loop in its own goroutine.
 func (s *scheduler) start() {
 	s.wg.Add(1)
 	go s.run()
 }
 
-// stop ends the scheduler and routes any pending heap entries to the DLQ,
-// matching how shutdown routes the rest of the remaining work.
+// stop ends the scheduler loop and records every retry still pending in the
+// dead-letter queue, which matches how shutdown treats the rest of the work
+// that never ran.
 func (s *scheduler) stop() {
 	close(s.quit)
 	s.wg.Wait()
 }
 
-// schedule hands an entry to the scheduler. The scheduler owns the heap, so the
-// entry crosses goroutines via the add channel. If the scheduler is already
-// shutting down, the entry routes straight to the DLQ rather than being dropped.
+// schedule hands an entry to the scheduler. The scheduler goroutine owns the
+// heap, so the entry crosses to it through the add channel. If the scheduler
+// is already shutting down, the entry is recorded in the dead-letter queue
+// rather than dropped.
 func (s *scheduler) schedule(e *retryEntry) {
 	select {
 	case s.add <- e:
@@ -92,8 +95,8 @@ func (s *scheduler) schedule(e *retryEntry) {
 	}
 }
 
-// run is the scheduler loop. It waits for the earliest entry to come due, the
-// arrival of a new entry, or shutdown.
+// run is the scheduler loop. It waits for whichever comes first: the earliest
+// entry coming due, a new entry arriving, or shutdown.
 func (s *scheduler) run() {
 	defer s.wg.Done()
 
@@ -130,35 +133,40 @@ func (s *scheduler) run() {
 	}
 }
 
-// resubmit hands a due entry back to the actor. Claiming the backlog entry
-// first - by JobID and failure generation (Attempt) - is what makes the heap
-// entry single-use: a manual RetryJob may have claimed and resubmitted this
-// job already, and if its resubmission failed again the router re-stored the
-// job under the same ID one attempt later, a generation this entry was never
-// armed for. Running it here as well would execute the write twice. A submit
-// failure restores the backlog entry and re-arms (without burning a retry
-// attempt) until MaxSubmitStallDuration is exceeded, at which point it routes
-// to the DLQ with ErrSubmitStalled.
+// resubmit hands an entry that has come due back to the actor.
+//
+// The entry is claimed first, by job ID and by attempt number, and a claim
+// that fails means this entry is stale and must not run. A manual RetryJob may
+// already have claimed and resubmitted this job. If that resubmission failed
+// again, the router stored the job under the same ID with the attempt number
+// advanced by one. This heap entry was armed for the earlier attempt, and
+// running it too would execute the same write twice.
+//
+// When the resubmit cannot get onto the queue, the backlog entry is restored
+// and the entry is armed again without using up a retry attempt. That repeats
+// until the entry has been stalled for MaxSubmitStallDuration, at which point
+// it is recorded in the dead-letter queue with ErrSubmitStalled.
 func (s *scheduler) resubmit(e *retryEntry) {
 	if s.retryQueue != nil && !s.retryQueue.claim(e.jobErr.JobID, e.jobErr.Attempt) {
 		return
 	}
 
-	// Never wait for queue space here: a scheduler camped in a blocking
-	// submit stops draining the add channel, so the failure router blocks
-	// behind it while the actor blocks behind the router. A full queue flows
-	// into the re-arm policy below instead, which already paces and bounds
-	// the wait.
+	// Never wait for queue space here. A scheduler blocked in a submit stops
+	// draining the add channel, so the failure router blocks behind it, and
+	// the actor blocks behind the router. When the queue is full, the re-arm
+	// logic below handles it, and that logic already paces the retries and
+	// bounds how long they may stall.
 	_, err := s.actor.trySubmit(e.job, DispatchAsync)
 	if err == nil {
-		// Resubmitted; if the retry fails again the router re-stores it with
-		// the incremented attempt.
+		// The job is back on the queue. If it fails again, the router stores
+		// it with the attempt number advanced.
 		s.events.Emit(Event{Type: EventRetryStarted, JobID: e.jobErr.JobID, Attempt: e.jobErr.Attempt + 1})
 		return
 	}
 
-	// Submit failed (queue saturated). Re-arm without incrementing the attempt:
-	// queue pressure is a different signal and must not burn the retry budget.
+	// The queue was full. Arm the entry again without advancing the attempt
+	// number. Queue pressure is a different problem from the failure being
+	// retried, and it must not use up the retry budget.
 	if e.firstSubmitFailureAt.IsZero() {
 		e.firstSubmitFailureAt = time.Now()
 	}
@@ -171,18 +179,19 @@ func (s *scheduler) resubmit(e *retryEntry) {
 		return
 	}
 
-	// Restore the claimed entry so the job stays inspectable while it waits.
+	// Calculate the new retry time before restoring the entry, so the restored
+	// backlog entry carries it and NextRetry can report it.
+	e.jobErr.calculateNextRetry(s.config.BaseDelay)
+	e.nextRetryAt = e.jobErr.nextRetryAt
 	if s.retryQueue != nil {
 		s.retryQueue.Store(e.jobErr)
 	}
-	e.jobErr.CalculateNextRetry(s.config.BaseDelay)
-	e.nextRetryAt = e.jobErr.nextRetryAt
 	heap.Push(&s.h, e)
 	s.events.Emit(Event{Type: EventRetrySubmitFailed, JobID: e.jobErr.JobID, Err: err})
 }
 
-// drain routes every pending entry to the DLQ on shutdown: those on the heap
-// and any still buffered in the add channel.
+// drain records every pending entry in the dead-letter queue during shutdown:
+// the entries on the heap, and any still waiting in the add channel.
 func (s *scheduler) drain() {
 	for _, e := range s.h {
 		s.deadLetter(e.jobErr)
@@ -199,15 +208,19 @@ func (s *scheduler) drain() {
 	}
 }
 
-// deadLetter routes a terminal failure to the dead-letter queue when one is
-// configured. When it is not, the failure has already surfaced via events.
-// The retry-backlog entry is removed first so the job is never recorded in
-// both queues (a stalled resubmit already claimed its entry, so the removal
-// is a no-op there; shutdown's drain paths rely on it).
+// deadLetter records a failure in the dead-letter queue, when one is
+// configured. When there is none, the failure was already reported through
+// events. The retry backlog entry is removed first, so the job is never
+// recorded in both queues. For a stalled resubmit the entry was already
+// claimed and the removal does nothing. The shutdown drain relies on the
+// removal.
 func (s *scheduler) deadLetter(je JobError) {
 	if s.retryQueue != nil {
 		s.retryQueue.Remove(je.JobID)
 	}
+	// A failure in the dead-letter queue is never scheduled again. Clear the
+	// retry time so NextRetry returns zero.
+	je.nextRetryAt = time.Time{}
 	if s.errorQueue != nil {
 		s.errorQueue.Store(je)
 	}

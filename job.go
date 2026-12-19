@@ -57,16 +57,6 @@ const (
 	JobTypeOperation // maintenance, backup, attach, secure-delete
 )
 
-// queryJob is implemented by the single-statement query variants (bare and
-// ctx). The failure router uses it to extract the failed query and rebuild a
-// retry job carrying an incremented attempt count, without caring which ctx
-// variant produced it.
-type queryJob interface {
-	job
-	query() Query
-	retry() job
-}
-
 // bareQuery is the zero-ctx query variant, one half of the two-path design
 // (see the package documentation's Two Execution Paths section). Its run uses
 // db.Exec / stmt.Exec and honours no per-job timeout. The distinction from the
@@ -84,7 +74,6 @@ type bareQuery struct {
 
 func (j bareQuery) id() JobID        { return j.Query.id }
 func (j bareQuery) jobType() JobType { return JobTypeQuery }
-func (j bareQuery) query() Query     { return j.Query }
 
 func (j bareQuery) retry() job {
 	q := j.Query
@@ -125,7 +114,6 @@ type ctxQuery struct {
 
 func (j ctxQuery) id() JobID        { return j.Query.id }
 func (j ctxQuery) jobType() JobType { return JobTypeQuery }
-func (j ctxQuery) query() Query     { return j.Query }
 
 // retry stays on the context path (keeping the JobTimeout bound the caller
 // opted into) but detaches from the submitting request's context: that ctx is
@@ -266,19 +254,11 @@ func (j ctxTxFunc) run(e execEnv) jobResult {
 	return jobResult{id: r.id, err: r.err, value: r}
 }
 
-// batchOp is implemented by the batch job so the failure router can route
-// each failed member statement individually (best-effort).
-type batchOp interface {
-	batchQueries() []Query
-}
-
 // bareBatch wraps an auto-batcher batchJob. Batch has no ctx variant: a flush
 // runs after the submitting contexts may already be dead, so it always
 // executes on the bare path and cannot be cancelled or time-bounded (see the
 // package documentation's Two Execution Paths section).
 type bareBatch struct{ batch batchJob }
-
-func (j bareBatch) batchQueries() []Query { return j.batch.Queries }
 
 func (j bareBatch) id() JobID        { return j.batch.id }
 func (j bareBatch) jobType() JobType { return JobTypeBatch }
@@ -352,16 +332,25 @@ func (je JobError) Strategy() RetryStrategy {
 	return je.strategy
 }
 
+// NextRetry returns when the scheduler will next resubmit the job, or the zero
+// time when no retry is scheduled: auto-retry is off, the entry is in the
+// dead-letter queue, or shutdown began before it could be armed. An entry
+// awaiting a manual RetryJob therefore reports the zero time.
+func (je JobError) NextRetry() time.Time {
+	return je.nextRetryAt
+}
+
 // maxRetryDelay caps the exponential backoff. It stops the computed delay from
 // overflowing time.Duration (int64 nanoseconds) at high retry counts and bounds
 // how long a retriable job waits between attempts.
 const maxRetryDelay = time.Hour
 
-// CalculateNextRetry sets the next retry time using exponential backoff with
+// calculateNextRetry sets the next retry time using exponential backoff with
 // jitter to prevent synchronised retry storms. The delay is baseDelay doubled
 // once per prior attempt (Attempt), capped at maxRetryDelay so it cannot
-// overflow regardless of the retry count.
-func (je *JobError) CalculateNextRetry(baseDelay time.Duration) {
+// overflow regardless of the retry count. Callers read the result through
+// NextRetry.
+func (je *JobError) calculateNextRetry(baseDelay time.Duration) {
 	delay := baseDelay
 	for range je.Attempt {
 		// Cap before doubling so delay*2 can never overflow.
@@ -381,13 +370,13 @@ func (je *JobError) CalculateNextRetry(baseDelay time.Duration) {
 	je.nextRetryAt = time.Now().Add(delay)
 }
 
-// CreateRetryQuery rebuilds a single-statement query for manual resubmission
-// via RetryJob, with the attempt count advanced. Transaction entries carry
+// createRetryQuery rebuilds a single-statement query for resubmission by
+// RetryJob, with the attempt count advanced. Transaction entries carry
 // multiple statements and RetryJob rebuilds them whole, never through this
 // path. The rebuild clones its argument storage: a JobError handed to the
 // caller must never share backing arrays with a queued resubmission (the
 // copyArgs invariant).
-func (je JobError) CreateRetryQuery() Query {
+func (je JobError) createRetryQuery() Query {
 	if je.source != nil {
 		q := cloneQuery(*je.source)
 		q.retries = je.Attempt + 1

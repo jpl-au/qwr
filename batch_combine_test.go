@@ -8,7 +8,7 @@ import (
 
 // testBatchCollector creates a minimal batchCollector for combineInsertGroup tests.
 func testBatchCollector() *batchCollector {
-	return &batchCollector{events: NewEventBus()}
+	return &batchCollector{events: NewEventBus(nil)}
 }
 
 func TestCombineInsertGroup(t *testing.T) {

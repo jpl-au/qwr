@@ -244,24 +244,22 @@ func (p *Profile) SchemaStatements(schema string) []string {
 	return stmts
 }
 
-// String returns a string representation of the profile
+// String returns a string representation of the profile. Pragmas are listed
+// in apply order, so the output is stable across calls.
 func (p *Profile) String() string {
 	var b strings.Builder
-	b.WriteString(fmt.Sprintf("MaxOpenConns: %d, MaxIdleConns: %d",
-		p.MaxOpenConns, p.MaxIdleConns))
+	fmt.Fprintf(&b, "MaxOpenConns: %d, MaxIdleConns: %d", p.MaxOpenConns, p.MaxIdleConns)
 
 	if p.ConnMaxLifetime > 0 {
-		b.WriteString(fmt.Sprintf(", ConnMaxLifetime: %v", p.ConnMaxLifetime))
+		fmt.Fprintf(&b, ", ConnMaxLifetime: %v", p.ConnMaxLifetime)
 	}
 
 	b.WriteString(", Pragmas: {")
-	i := 0
-	for name, value := range p.pragmas {
+	for i, name := range p.orderedPragmaNames() {
 		if i > 0 {
 			b.WriteString(", ")
 		}
-		b.WriteString(fmt.Sprintf("%s: %v", name, value))
-		i++
+		fmt.Fprintf(&b, "%s: %v", name, p.pragmas[name])
 	}
 	b.WriteString("}")
 	return b.String()

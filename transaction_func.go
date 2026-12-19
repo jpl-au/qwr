@@ -51,8 +51,8 @@ func (tf *TransactionFunc) ID() JobID {
 // Exec runs the transaction through the actor queue. Blocks until the callback
 // completes and the transaction is committed or rolled back.
 func (tf *TransactionFunc) Exec() (*TransactionFuncResult, error) {
-	if tf.manager.writer == nil || tf.manager.actor == nil {
-		return nil, ErrWriterDisabled
+	if err := tf.manager.checkWriter(); err != nil {
+		return nil, err
 	}
 
 	ctx := tf.effectiveCtx()
@@ -89,8 +89,8 @@ func (tf *TransactionFunc) effectiveCtx() context.Context {
 // Write executes the transaction directly on the writer connection,
 // bypassing the queue. The callback still runs within a real transaction.
 func (tf *TransactionFunc) Write() (*TransactionFuncResult, error) {
-	if tf.manager.writer == nil {
-		return nil, ErrWriterDisabled
+	if err := tf.manager.checkWriter(); err != nil {
+		return nil, err
 	}
 
 	start := time.Now()
@@ -138,7 +138,7 @@ func (tf *TransactionFunc) execute(ctx context.Context, db *sql.DB) *Transaction
 
 	val, err := tf.callFn(tx)
 	if err != nil {
-		rollbackTx(tx)
+		rollbackTx(tx, tf.manager.options.Logger)
 		result.err = err
 		result.duration = time.Since(start)
 		return result
@@ -170,7 +170,7 @@ func (tf *TransactionFunc) beginTx(ctx context.Context, db *sql.DB) (*sql.Tx, er
 func (tf *TransactionFunc) callFn(tx *sql.Tx) (val any, err error) {
 	defer func() {
 		if p := recover(); p != nil {
-			rollbackTx(tx)
+			rollbackTx(tx, tf.manager.options.Logger)
 			err = fmt.Errorf("transaction callback panicked: %v", p)
 		}
 	}()

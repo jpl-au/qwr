@@ -11,7 +11,7 @@ import (
 //
 // Handlers are called synchronously on the goroutine that called Emit. In
 // practice this means handlers run on the write worker goroutine for job
-// events, or on the caller's goroutine for direct operations like RunVacuum.
+// events, or on the caller's goroutine for direct operations such as Write.
 //
 // When multiple handlers are registered, they are called sequentially in
 // subscription order for each event. A slow handler delays all handlers
@@ -63,11 +63,14 @@ type EventBus struct {
 	// closed is checked by Emit. Without it, a Subscribe racing Close could
 	// re-populate subs after Close; the flag keeps Emit a no-op regardless.
 	closed atomic.Bool
+
+	logger *slog.Logger // nil means slog.Default()
 }
 
-// NewEventBus creates a ready-to-use EventBus.
-func NewEventBus() *EventBus {
-	return &EventBus{}
+// NewEventBus creates a ready-to-use EventBus that logs panicking and slow
+// handlers to logger, or to slog.Default() when logger is nil.
+func NewEventBus(logger *slog.Logger) *EventBus {
+	return &EventBus{logger: logger}
 }
 
 // load returns the current subscriber snapshot, or nil if none. The returned
@@ -158,13 +161,13 @@ func (eb *EventBus) invokeHandler(handler EventHandler, event Event) {
 	start := time.Now()
 	defer func() {
 		if r := recover(); r != nil {
-			slog.Error("event handler panicked",
+			loggerOrDefault(eb.logger).Error("event handler panicked",
 				"event_type", event.Type.String(),
 				"panic", r)
 		}
 		duration := time.Since(start)
 		if duration > 100*time.Millisecond {
-			slog.Warn("slow event handler detected",
+			loggerOrDefault(eb.logger).Warn("slow event handler detected",
 				"event_type", event.Type.String(),
 				"duration", duration,
 				"recommendation", "handlers must not block; use background goroutines for I/O")

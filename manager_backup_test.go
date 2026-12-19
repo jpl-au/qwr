@@ -346,7 +346,7 @@ func (d noBackupDriver) Open(dsn string) (driver.Conn, error) {
 }
 
 func init() {
-	if drv, err := sqliteDriver(); err == nil {
+	if drv, err := sqliteDriver(nil); err == nil {
 		sql.Register("qwr-nobackup", noBackupDriver{real: drv})
 	}
 }

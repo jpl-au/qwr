@@ -100,14 +100,14 @@ func (c *connInit) hasAlias(alias string) bool {
 // directly, so we extract it via a temporary in-memory connection.
 // db.Driver() returns the shared instance; the temporary database
 // is closed immediately.
-func sqliteDriver() (driver.Driver, error) {
+func sqliteDriver(logger *slog.Logger) (driver.Driver, error) {
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
 		return nil, fmt.Errorf("qwr: failed to open sqlite driver: %w", err)
 	}
 	drv := db.Driver()
 	if err := db.Close(); err != nil {
-		slog.Debug("failed to close temporary driver database", "error", err)
+		loggerOrDefault(logger).Debug("failed to close temporary driver database", "error", err)
 	}
 	return drv, nil
 }

@@ -19,7 +19,7 @@ func TestWatchdogDetection(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(&buf, nil))
 	slog.SetDefault(logger)
 
-	eb := NewEventBus()
+	eb := NewEventBus(nil)
 	defer eb.Close()
 
 	// Register a slow handler (150ms)
@@ -50,7 +50,7 @@ func TestHandlerPanicLogging(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(&buf, nil))
 	slog.SetDefault(logger)
 
-	eb := NewEventBus()
+	eb := NewEventBus(nil)
 	defer eb.Close()
 
 	// Register a panicking handler

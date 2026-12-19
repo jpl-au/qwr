@@ -1,7 +1,7 @@
-// manager_conn.go owns the database connections themselves: the reader and
-// writer pools, their statement caches, runtime attachment, and the PRAGMAs
-// that must be ordered against in-flight writes. Nothing here decides what work
-// runs, only what it runs against.
+// manager_conn.go owns the database connections: the reader pool, the writer,
+// their statement caches, attaching a database at runtime, and the PRAGMAs
+// that must run in order with the queued writes. Nothing here decides what
+// work runs, only what it runs against.
 
 package qwr
 
@@ -10,14 +10,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strings"
 
 	"github.com/jpl-au/qwr/profile"
 )
 
-// ResetCaches clears all cached prepared statements, freeing memory.
-// The cache remains usable - new statements will be prepared on demand.
+// ResetCaches removes every cached prepared statement from both caches and
+// frees the memory they held. The caches stay in use, and a statement is
+// prepared again the next time it is needed.
 func (m *Manager) ResetCaches() {
 	if _, cache := m.readerPool(); cache != nil {
 		cache.Clear()
@@ -27,15 +27,20 @@ func (m *Manager) ResetCaches() {
 	}
 }
 
-// Attach attaches a database at runtime. The ATTACH statement runs immediately
-// on the writer connection. The reader connector is updated so new reader
-// connections get the attachment automatically as the pool recycles them.
-// Call ResetReaderPool to force immediate reader access to the attached database.
+// Attach attaches a database at runtime under the given alias. The ATTACH
+// statement runs straight away on the writer, after the writes already queued.
+// The reader connector is also updated, so each new reader connection attaches
+// the database as the pool opens it. Existing reader connections do not see
+// the new database until the pool recycles them. Call ResetReaderPool to
+// replace them all at once.
 //
-// An optional profile configures per-schema PRAGMAs for the attached database.
-// Only PRAGMA settings are used - pool parameters are ignored.
+// The optional profile sets PRAGMAs on the attached schema. Only its PRAGMA
+// settings are used. Its pool settings are ignored, because an attached
+// database shares the main connection pools.
 //
-// Not supported for managers created with NewSQL.
+// Attach returns ErrManagerClosed after Close, ErrAttachNotSupported for a
+// manager created with NewSQL, and ErrAttachDuplicateAlias when the alias is
+// already in use.
 func (m *Manager) Attach(alias, path string, p ...*profile.Profile) error {
 	if m.closed.Load() {
 		return ErrManagerClosed
@@ -57,9 +62,9 @@ func (m *Manager) Attach(alias, path string, p ...*profile.Profile) error {
 	m.attachMu.Lock()
 	defer m.attachMu.Unlock()
 
-	// Check for duplicate alias across existing attachments. SQLite schema
-	// names are case-insensitive, so compare case-folded, matching the
-	// builder's Open-time check.
+	// Reject an alias that is already attached. SQLite compares schema names
+	// without regard to case, so the comparison here ignores case too,
+	// matching the check Open performs.
 	for _, existing := range m.attachments {
 		if strings.EqualFold(existing.alias, alias) {
 			return fmt.Errorf("%w: %q", ErrAttachDuplicateAlias, alias)
@@ -69,16 +74,17 @@ func (m *Manager) Attach(alias, path string, p ...*profile.Profile) error {
 		return fmt.Errorf("%w: %q", ErrAttachDuplicateAlias, alias)
 	}
 
-	// Run ATTACH + PRAGMAs on the writer using a single raw connection.
-	// This prevents the write worker from interleaving between the ATTACH
-	// and its per-schema PRAGMAs.
+	// Run the ATTACH and its PRAGMAs on the writer through the actor, on one
+	// connection, so that no queued write can run between the ATTACH and the
+	// PRAGMAs that follow it.
 	if m.writer != nil {
 		if err := m.attachOnWriter(att); err != nil {
 			return err
 		}
 	}
 
-	// Update connectors so new connections get the attachment
+	// Update the connectors, so that every new connection attaches the
+	// database.
 	if m.readerConnector != nil {
 		m.readerConnector.addAttachment(att)
 	}
@@ -86,29 +92,30 @@ func (m *Manager) Attach(alias, path string, p ...*profile.Profile) error {
 		m.writerConnector.addAttachment(att)
 	}
 
-	// Store for close-time checkpoint
+	// Record the attachment, so the close-time checkpoint includes it.
 	m.attachments = append(m.attachments, att)
 	return nil
 }
 
-// attachOnWriter runs ATTACH + per-schema PRAGMAs through the actor so the
-// runtime attachment is ordered against in-flight writes. The
-// job pins a single writer connection for the duration so the worker cannot
-// interleave between the ATTACH and its per-schema PRAGMAs.
+// attachOnWriter runs the ATTACH statement and its PRAGMAs through the actor,
+// so the attachment runs after the writes already queued. The job holds one
+// writer connection for its whole duration, so the worker cannot run another
+// statement between the ATTACH and its PRAGMAs.
 func (m *Manager) attachOnWriter(att attachment) error {
-	// Attach takes the context path when the manager opted into contexts, so a
-	// wedged ATTACH can be interrupted. The *sql.Conn API requires a context
-	// either way, so the bare path normalises to Background rather than
-	// branching on nil: its Done channel is nil, which makes it exactly as
-	// uncancellable as passing no context at all.
+	// The ATTACH runs on the context path when the manager has opted into
+	// contexts, so a stuck ATTACH can be interrupted. The *sql.Conn methods
+	// need a context in every case, so the bare path uses a background context
+	// instead of branching on nil. A background context has a nil Done
+	// channel, which makes it exactly as impossible to cancel as passing no
+	// context at all.
 	//
-	// The context governs execution only, never the wait below. Attach is the
-	// one shape whose outcome the manager records: abandoning the wait while the
-	// job runs on would let the ATTACH commit on the pooled writer connection
-	// while m.attachments never learns of it, which is precisely the phantom
-	// attachment the rollback further down exists to prevent. Waiting on the
-	// job's own resolution instead means a cancellation surfaces as a failed
-	// driver call and the caller always learns the true outcome.
+	// That context governs the ATTACH only, never the wait below. Attach is
+	// the one shape whose outcome the manager records. If the wait were
+	// abandoned while the job ran on, the ATTACH could commit on the writer
+	// connection without m.attachments ever learning of it. That is exactly
+	// the phantom attachment the rollback further down exists to prevent.
+	// Waiting for the job itself to finish means a cancellation shows up as a
+	// failed driver call, and the caller always learns what really happened.
 	ctx := m.resolveCtx(nil)
 	if ctx == nil {
 		ctx = context.Background()
@@ -130,16 +137,17 @@ func (m *Manager) attachOnWriter(att attachment) error {
 
 			for _, stmt := range att.schemaStatements {
 				if _, err := conn.ExecContext(ctx, stmt); err != nil {
-					// Roll back the ATTACH to avoid a phantom attachment. The
-					// rollback keeps its own background context: a cancellation
-					// is one of the ways the PRAGMA above fails, and a DETACH
-					// issued on the dead context would fail too, leaving exactly
-					// the phantom attachment this is here to prevent. A failed
-					// DETACH leaves the schema attached on the single writer
-					// connection while m.attachments never records it, so this
-					// log line is the only trace.
+					// Detach again, so the schema is not left attached without
+					// the manager knowing. The DETACH uses its own background
+					// context. A cancelled context is one of the ways the PRAGMA
+					// above can fail, and a DETACH run on that same cancelled
+					// context would fail too, leaving exactly the phantom
+					// attachment this code exists to prevent. If the DETACH
+					// fails anyway, the schema stays attached on the writer
+					// connection while m.attachments never records it, and this
+					// log line is the only trace of that.
 					if _, derr := conn.ExecContext(context.Background(), fmt.Sprintf("DETACH DATABASE %s", att.alias)); derr != nil {
-						slog.Warn("qwr: failed to detach after pragma failure; the writer connection may keep a phantom attachment",
+						loggerOrDefault(m.options.Logger).Warn("qwr: failed to detach after pragma failure; the writer connection may keep a phantom attachment",
 							"alias", att.alias, "error", derr)
 					}
 					return fmt.Errorf("failed to apply pragma for %q on writer: %w", att.alias, err)
@@ -156,23 +164,25 @@ func (m *Manager) attachOnWriter(att attachment) error {
 	return res.err
 }
 
-// readerPool returns the current reader pool and its statement cache as a
-// consistent pair. ResetReaderPool can swap both at runtime, so callers must
-// fetch them together under readerMu rather than reading the fields directly.
+// readerPool returns the reader pool and its statement cache as a matching
+// pair. ResetReaderPool can replace both at runtime, so callers must fetch
+// them together under readerMu rather than reading the two fields directly.
 func (m *Manager) readerPool() (*sql.DB, *stmtCache) {
 	m.readerMu.RLock()
 	defer m.readerMu.RUnlock()
 	return m.reader, m.readStmtCache
 }
 
-// Ping reports whether each pool can produce a working connection right now,
-// returning one error per pool because the writer and reader are independent and
-// callers often treat them differently (a down writer is usually critical, a down
-// reader only degraded). Each error is the driver's *sql.DB.Ping result.
+// Ping reports whether each pool can produce a working connection right now.
+// It returns one error per pool, because the writer and the reader are
+// independent and callers often treat them differently: a writer that is down
+// is usually critical, while a reader that is down only degrades the service.
+// Each error is the result of the pool's own *sql.DB.Ping.
 //
-// readerErr is ErrNoReaderConfigured when no reader pool exists. Both errors are
-// ErrManagerClosed once the manager is closed. Ping checks reachability only;
-// for pool saturation use ReaderStats / WriterStats.
+// writerErr is ErrWriterDisabled when the manager has no writer, and readerErr
+// is ErrReaderDisabled when it has no reader pool. Both are ErrManagerClosed
+// once the manager is closed. Ping checks reachability only. Use ReaderStats
+// and WriterStats to see whether a pool is saturated.
 func (m *Manager) Ping() (writerErr, readerErr error) {
 	if m.closed.Load() {
 		return ErrManagerClosed, ErrManagerClosed
@@ -187,15 +197,15 @@ func (m *Manager) Ping() (writerErr, readerErr error) {
 	if reader, _ := m.readerPool(); reader != nil {
 		readerErr = reader.Ping()
 	} else {
-		readerErr = ErrNoReaderConfigured
+		readerErr = ErrReaderDisabled
 	}
 
 	return writerErr, readerErr
 }
 
-// ReaderStats returns the reader pool's sql.DBStats (connection counts, wait
-// counts and durations) for saturation monitoring. It returns the zero value
-// when no reader pool is configured.
+// ReaderStats returns the reader pool's sql.DBStats: connection counts, wait
+// counts and wait durations, which show whether the pool is saturated. It
+// returns the zero value when the manager has no reader pool.
 func (m *Manager) ReaderStats() sql.DBStats {
 	reader, _ := m.readerPool()
 	if reader == nil {
@@ -204,9 +214,10 @@ func (m *Manager) ReaderStats() sql.DBStats {
 	return reader.Stats()
 }
 
-// WriterStats returns the writer pool's sql.DBStats. WaitCount and WaitDuration
-// reveal when callers are blocked at the writer pool behind the worker or an
-// in-flight Write(). It returns the zero value when the writer is disabled.
+// WriterStats returns the writer pool's sql.DBStats. Its WaitCount and
+// WaitDuration show when callers are blocked waiting for the single writer
+// connection, either behind the worker or behind a direct Write. It returns
+// the zero value when the manager has no writer.
 func (m *Manager) WriterStats() sql.DBStats {
 	if m.writer == nil {
 		return sql.DBStats{}
@@ -214,28 +225,24 @@ func (m *Manager) WriterStats() sql.DBStats {
 	return m.writer.Stats()
 }
 
-// ResetReaderPool creates a new reader pool using the same connector,
-// then drains and closes the old one. New connections will include any
-// attachments added via Manager.Attach since the pool was last created.
+// ResetReaderPool opens a new reader pool with the same connector, swaps it
+// in, then drains and closes the old one. Every connection in the new pool
+// attaches the databases added with Attach since the old pool was opened.
 //
-// In-flight queries that have already started (rows being iterated) will
-// complete before the old resources are released. However, a read that
-// grabs the old pool pointer just before the swap may see a transient
-// "database is closed" error. This is benign and safe to retry.
+// A read that has already started, such as rows being iterated, finishes
+// before the old pool is closed. A read that fetched the old pool just before
+// the swap may fail with a "database is closed" error from the driver. That
+// read did no harm and can be retried.
 func (m *Manager) ResetReaderPool() error {
-	if m.closed.Load() {
-		return ErrManagerClosed
-	}
-	reader, _ := m.readerPool()
-	if reader == nil {
-		return ErrReaderDisabled
+	if _, _, err := m.checkReader(); err != nil {
+		return err
 	}
 	if m.readerConnector == nil {
 		return errors.New("reader pool reset requires a qwr-managed connector (not available with NewSQL)")
 	}
 
-	// Build new resources before touching the old ones. This ensures we
-	// don't leave the manager in a broken state if creation fails.
+	// Build the new pool and cache before touching the old ones, so a failure
+	// here leaves the manager exactly as it was.
 	newReader := sql.OpenDB(m.readerConnector)
 	m.readerProfile.ApplyPool(newReader)
 
@@ -248,18 +255,19 @@ func (m *Manager) ResetReaderPool() error {
 		return errors.Join(fmt.Errorf("failed to create reader statement cache: %w", err), newReader.Close())
 	}
 
-	// Swap under the lock so concurrent reads observe a consistent pair. The
-	// closed flag is re-checked under the same lock: Close fetches the pair it
-	// will tear down under readerMu too, so without this check a reset racing
-	// Close could install a fresh pool after Close had already fetched (and
-	// would only ever close) the old one, leaking the new pool for the process
-	// lifetime. That interleaving cannot be produced deterministically in a
-	// test, so this ordering argument is the proof.
+	// Swap under the lock, so a concurrent read always sees a matching pool
+	// and cache. The closed flag is checked again under the same lock. Close
+	// fetches the pair it will close under readerMu too. Without this second
+	// check, a reset racing Close could install a new pool after Close had
+	// already fetched the old one. Close would close only the old pool, and
+	// the new one would leak for the life of the process. That interleaving
+	// cannot be reproduced reliably in a test, so this ordering argument
+	// stands in for one.
 	m.readerMu.Lock()
 	if m.closed.Load() {
 		m.readerMu.Unlock()
-		// newCache is nil when the statement cache is disabled, exactly as
-		// the swap below and Close treat it.
+		// newCache is nil when the statement cache is disabled. The swap
+		// below and Close treat a nil cache the same way.
 		if newCache != nil {
 			newCache.Close()
 		}
@@ -271,12 +279,12 @@ func (m *Manager) ResetReaderPool() error {
 	m.readStmtCache = newCache
 	m.readerMu.Unlock()
 
-	// Close the old pool first - sql.DB.Close() waits for in-flight
-	// queries to finish. Only then close the cache, so no statements
-	// are pulled out from under active readers. The reset has already
-	// succeeded, so a close failure here is logged rather than returned.
+	// Close the old pool first. sql.DB.Close waits for in-flight queries to
+	// finish. Only then close the old cache, so no statement is closed while
+	// a reader is still using it. The reset has already succeeded, so a
+	// failure to close the old pool is logged rather than returned.
 	if err := oldReader.Close(); err != nil {
-		slog.Warn("failed to close old reader pool after reset", "error", err)
+		loggerOrDefault(m.options.Logger).Warn("failed to close old reader pool after reset", "error", err)
 	}
 	if oldCache != nil {
 		oldCache.Close()
@@ -285,14 +293,13 @@ func (m *Manager) ResetReaderPool() error {
 	return nil
 }
 
-// SetSecureDelete enables or disables secure_delete. It runs through the actor
-// so it is ordered against in-flight writes.
+// SetSecureDelete turns the secure_delete PRAGMA on or off. The PRAGMA runs
+// through the actor, so it takes effect after the writes already queued. It
+// returns ErrManagerClosed after Close and ErrWriterDisabled when the manager
+// has no writer.
 func (m *Manager) SetSecureDelete(enabled bool) error {
-	if m.closed.Load() {
-		return ErrManagerClosed
-	}
-	if m.writer == nil || m.actor == nil {
-		return ErrWriterDisabled
+	if err := m.checkWriter(); err != nil {
+		return err
 	}
 	val := "OFF"
 	if enabled {

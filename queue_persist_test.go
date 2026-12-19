@@ -68,6 +68,47 @@ func TestErrorQueueOverflowPersists(t *testing.T) {
 	})
 }
 
+// TestQueueDBOpenedLikeMainDatabase verifies the audit log is opened the way
+// the main database is: its parent directory is created, a fresh file takes
+// the write profile's page size, and timestamps are written in a format
+// SQLite's date functions can read back.
+func TestQueueDBOpenedLikeMainDatabase(t *testing.T) {
+	queueDB := filepath.Join(t.TempDir(), "nested", "errors.db")
+
+	mgr, err := New(testDSN(t)).
+		ErrorQueue(QueueConfig{MaxSize: 10, DBPath: queueDB}).
+		Open()
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	injectFailure(mgr, "1", DispatchAsync, codedError{code: 19, msg: "constraint failed"})
+	if err := mgr.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	db, err := sql.Open("sqlite", queueDB)
+	if err != nil {
+		t.Fatalf("open queue db: %v", err)
+	}
+	defer db.Close()
+
+	var pageSize int
+	if err := db.QueryRow("PRAGMA page_size").Scan(&pageSize); err != nil {
+		t.Fatalf("page_size: %v", err)
+	}
+	if pageSize != 8192 {
+		t.Errorf("page_size = %d, want 8192 from profile.WriteBalanced", pageSize)
+	}
+
+	var readable int
+	if err := db.QueryRow("SELECT COUNT(*) FROM error_log WHERE datetime(first_error_at) IS NOT NULL AND datetime(last_error_at) IS NOT NULL").Scan(&readable); err != nil {
+		t.Fatalf("count readable timestamps: %v", err)
+	}
+	if readable != 1 {
+		t.Errorf("rows with timestamps datetime() can parse = %d, want 1", readable)
+	}
+}
+
 // TestQueueDBUnwritableDegrades verifies a queue whose DBPath is unwritable
 // still opens and captures failures in memory, rather than failing the manager.
 func TestQueueDBUnwritableDegrades(t *testing.T) {

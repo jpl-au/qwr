@@ -124,7 +124,7 @@ func TestDiscardBatch(t *testing.T) {
 // its batch on a saturated queue, the queries route to the dead-letter queue
 // rather than being silently dropped.
 func TestBatchFlushSaturationRoutesToDLQ(t *testing.T) {
-	events := NewEventBus()
+	events := NewEventBus(nil)
 	defer events.Close()
 
 	// An actor with a zero-capacity queue and no running loop: every submit

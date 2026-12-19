@@ -14,10 +14,10 @@ import (
 // MaxSubmitStallDuration, it routes the entry to the dead-letter queue with
 // ErrSubmitStalled instead of re-arming forever.
 func TestSchedulerStallRoutesToDLQ(t *testing.T) {
-	events := NewEventBus()
+	events := NewEventBus(nil)
 	defer events.Close()
 
-	errorQueue := NewErrorQueue(events, "error", 100, "")
+	errorQueue := NewErrorQueue(events, nil, "error", 100, "")
 
 	// An actor whose queue has no capacity and no running loop: every submit
 	// times out, simulating sustained saturation.
@@ -82,15 +82,70 @@ func TestCloseCancelsPendingRetry(t *testing.T) {
 func TestCalculateNextRetryCaps(t *testing.T) {
 	je := JobError{Attempt: 100}
 
-	je.CalculateNextRetry(30 * time.Second) // must not panic
+	je.calculateNextRetry(30 * time.Second) // must not panic
 
-	delay := time.Until(je.nextRetryAt)
+	delay := time.Until(je.NextRetry())
 	if delay <= 0 {
 		t.Fatalf("delay overflowed to non-positive: %v", delay)
 	}
 	if delay > 2*maxRetryDelay {
 		t.Fatalf("delay not capped: %v (cap ~%v)", delay, maxRetryDelay)
 	}
+}
+
+// TestNextRetryReportsSchedule verifies a backlog entry carries the time the
+// scheduler will resubmit it, and that an entry with no scheduled retry
+// (auto-retry off, or dead-lettered) reports the zero time.
+func TestNextRetryReportsSchedule(t *testing.T) {
+	busy := codedError{code: 5, msg: "database is locked"}
+	constraint := codedError{code: 19, msg: "constraint failed"}
+
+	t.Run("scheduled", func(t *testing.T) {
+		mgr, err := New(testDSN(t)).
+			RetryQueue(RetryQueueConfig{MaxSize: 10, AutoRetry: true, MaxRetries: 3, BaseDelay: time.Hour}).
+			Open()
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		defer mgr.Close()
+
+		injectFailure(mgr, "1", DispatchAsync, busy)
+		injectFailure(mgr, "2", DispatchAsync, constraint)
+
+		var je JobError
+		found := false
+		if !eventually(func() bool { je, found = mgr.RetryByID("1"); return found }) {
+			t.Fatal("retriable failure not captured in the backlog")
+		}
+		// An hour's base delay with 25% jitter puts the first retry at least
+		// 45 minutes out.
+		if until := time.Until(je.NextRetry()); until < 30*time.Minute {
+			t.Errorf("NextRetry = %v from now, want at least 30m for a 1h base delay", until)
+		}
+
+		if !eventually(func() bool { je, found = mgr.ErrorByID("2"); return found }) {
+			t.Fatal("terminal failure not captured in the dead-letter queue")
+		}
+		if !je.NextRetry().IsZero() {
+			t.Errorf("dead-lettered NextRetry = %v, want zero", je.NextRetry())
+		}
+	})
+
+	t.Run("auto-retry off", func(t *testing.T) {
+		mgr := newTestMgr(t, DefaultOptions) // the default backlog captures without scheduling
+		defer mgr.Close()
+
+		injectFailure(mgr, "1", DispatchAsync, busy)
+
+		var je JobError
+		found := false
+		if !eventually(func() bool { je, found = mgr.RetryByID("1"); return found }) {
+			t.Fatal("retriable failure not captured in the backlog")
+		}
+		if !je.NextRetry().IsZero() {
+			t.Errorf("NextRetry = %v with auto-retry off, want zero", je.NextRetry())
+		}
+	})
 }
 
 // TestSchedulerCloseRemovesBacklogEntry verifies a retriable failure still

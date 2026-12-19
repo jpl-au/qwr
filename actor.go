@@ -32,6 +32,7 @@ type actor struct {
 	workerWg     sync.WaitGroup
 	events       *EventBus
 	writeCache   *stmtCache
+	logger       *slog.Logger // nil means slog.Default()
 	shutdownOnce sync.Once
 	abandonOnce  sync.Once
 
@@ -134,6 +135,7 @@ func newActor(db *sql.DB, queueDepth int, events *EventBus, writeCache *stmtCach
 		done:               make(chan completion, queueDepth*2),
 		events:             events,
 		writeCache:         writeCache,
+		logger:             options.Logger,
 		queueSubmitTimeout: options.QueueSubmitTimeout,
 		warnAt:             depthThreshold(queueDepth, options.WarnQueueDepthPct),
 		criticalAt:         depthThreshold(queueDepth, options.CriticalQueueDepthPct),
@@ -663,7 +665,7 @@ func (a *actor) processJob(item workItem) {
 func (a *actor) runJob(item workItem) (result jobResult) {
 	defer func() {
 		if r := recover(); r != nil {
-			slog.Error("qwr: recovered panic in write actor",
+			loggerOrDefault(a.logger).Error("qwr: recovered panic in write actor",
 				"job_id", item.job.id(),
 				"job_type", item.job.jobType(),
 				"panic", r,

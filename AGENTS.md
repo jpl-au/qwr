@@ -144,7 +144,7 @@ err := manager.ReadTransaction(func(tx *sql.Tx) error {
 }).Run()
 ```
 
-`ReadTransaction` runs on the reader pool, so it never queues and runs concurrently with writes. It has a single verb, `Run()` (reads are not jobs, so there is no `Exec`/`Async`/`Submit`), and returns `ErrNoReaderConfigured` when no reader pool exists.
+`ReadTransaction` runs on the reader pool, so it never queues and runs concurrently with writes. It has a single verb, `Run()` (reads are not jobs, so there is no `Exec`/`Async`/`Submit`), and returns `ErrReaderDisabled` when no reader pool exists.
 
 ## Common Mistakes
 

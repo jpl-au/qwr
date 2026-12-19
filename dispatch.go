@@ -12,8 +12,8 @@ const (
 	DispatchSync DispatchMode = iota
 
 	// DispatchAsync is a fire-and-forget submission (Async). The caller gets no
-	// error back, so failures are captured in the error queue and retried when
-	// EnableAutoRetry is set.
+	// error back, so failures are captured in the failure queues and retried
+	// when RetryQueueConfig.AutoRetry is set.
 	DispatchAsync
 
 	// DispatchDirect is a direct write (Write) that bypasses the queue. The

@@ -274,7 +274,7 @@
 // retry queue (resubmitted automatically when AutoRetry is set, or replayed
 // manually via RetryJob) and terminal failures in the dead-letter queue.
 // Configure them with RetryQueue and ErrorQueue; both are in-memory and bounded
-// by default, with optional per-queue persistence via DBPath.
+// by default, with an optional per-queue audit log on disk via DBPath.
 //
 // Inspect a specific job with [Manager.ErrorByID] or [Manager.RetryByID], query
 // its state with [Manager.JobStatus] ("retrying", "failed", or "unknown"), and

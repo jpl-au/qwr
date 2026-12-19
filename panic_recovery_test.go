@@ -99,11 +99,10 @@ func TestWorkerSurvivesPanic(t *testing.T) {
 }
 
 // TestPanickedBatchRoutesMembersToFailureQueues: a panic recovered by runJob
-// produces a completion whose value is nil, and route's batchOp case silently
-// returns when the *batchResult assertion fails. AGENTS.md's backstop says
-// async failures are always captured; the members must be findable under the
-// job IDs the caller was given, as the shutdown abandonment path already
-// guarantees.
+// produces a completion whose value is nil, so the batch's dispositions have
+// no *batchResult to read. AGENTS.md's backstop says async failures are
+// always captured; the members must be findable under the job IDs the caller
+// was given, as the shutdown abandonment path already guarantees.
 func TestPanickedBatchRoutesMembersToFailureQueues(t *testing.T) {
 	mgr := newTestMgr(t, Options{})
 	defer mgr.Close()

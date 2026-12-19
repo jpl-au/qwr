@@ -19,7 +19,7 @@ import (
 // This is the read-side counterpart to TransactionFunc. It has a single verb,
 // Run: reads are not jobs, so there is no Exec/Async/Submit and no retry or
 // dead-lettering. If no reader pool is configured it returns
-// ErrNoReaderConfigured rather than falling back to the writer, since holding
+// ErrReaderDisabled rather than falling back to the writer, since holding
 // the single writer connection for arbitrary callback code would block the
 // worker.
 func (m *Manager) ReadTransaction(fn func(*sql.Tx) error) *ReadTransaction {
@@ -45,17 +45,13 @@ func (rt *ReadTransaction) WithContext(ctx context.Context) *ReadTransaction {
 // On a callback error or panic the transaction rolls back; otherwise it commits.
 // Errors propagate to the caller and are never retried or dead-lettered.
 func (rt *ReadTransaction) Run() error {
-	if rt.manager.closed.Load() {
-		return ErrManagerClosed
-	}
-
-	reader, _ := rt.manager.readerPool()
-	if reader == nil {
-		return ErrNoReaderConfigured
+	reader, _, err := rt.manager.checkReader()
+	if err != nil {
+		return err
 	}
 
 	start := time.Now()
-	err := rt.run(rt.effectiveCtx(), reader)
+	err = rt.run(rt.effectiveCtx(), reader)
 	execTime := time.Since(start)
 
 	if err != nil {
@@ -101,13 +97,13 @@ func (rt *ReadTransaction) run(ctx context.Context, reader *sql.DB) (err error) 
 
 	defer func() {
 		if p := recover(); p != nil {
-			rollbackTx(tx)
+			rollbackTx(tx, rt.manager.options.Logger)
 			err = fmt.Errorf("read transaction callback panicked: %v", p)
 		}
 	}()
 
 	if cbErr := rt.fn(tx); cbErr != nil {
-		rollbackTx(tx)
+		rollbackTx(tx, rt.manager.options.Logger)
 		return cbErr
 	}
 

@@ -1,7 +1,7 @@
-// manager_shutdown.go holds the three ways a manager stops - Close,
-// CloseContext and Abort - and the ordering they share: stop accepting work,
-// flush the batcher, checkpoint, drain or abandon the queue, then close the
-// resources. Work the drain never ran is routed from here.
+// manager_shutdown.go holds the three ways a manager stops (Close,
+// CloseContext and Abort) and the steps they share: stop accepting work, flush
+// the batcher, run the checkpoint, drain or abandon the queue, then close the
+// connections. Work that the drain never ran is recorded from here.
 
 package qwr
 
@@ -13,12 +13,13 @@ import (
 	"github.com/jpl-au/qwr/checkpoint"
 )
 
-// Close drains the actor's queue and closes all connections. The drain is
-// bounded by the configured CloseDeadline (default 30s); jobs still queued when
-// it expires are routed to the dead-letter queue rather than run. A job already
-// executing always runs to completion. Safe to call multiple times - subsequent
-// calls return the same result. Close, CloseContext, and Abort share one
-// sync.Once: whichever is called first drives the shutdown.
+// Close stops the manager and closes every connection. It first waits for the
+// queued writes to finish, for at most CloseDeadline (30 seconds by default).
+// Any job still queued when that time runs out is recorded in the dead-letter
+// queue instead of being run. A job that is already running always runs to
+// completion. Close is safe to call more than once; every call after the first
+// returns the same result. Close, CloseContext and Abort share one sync.Once,
+// so whichever is called first performs the shutdown.
 func (m *Manager) Close() error {
 	m.closeOnce.Do(func() {
 		var drainCtx context.Context
@@ -32,10 +33,11 @@ func (m *Manager) Close() error {
 	return m.closeErr
 }
 
-// CloseContext drains and closes like Close, but bounds the drain wait by ctx
-// instead of CloseDeadline. When ctx is cancelled, the jobs still queued route
-// to the dead-letter queue; a job already mid-statement still runs to
-// completion (ctx never interrupts a running job, only the drain wait).
+// CloseContext stops the manager like Close, but waits for the queue to drain
+// only until ctx is cancelled, instead of until CloseDeadline expires. When ctx
+// is cancelled, the jobs still queued are recorded in the dead-letter queue. A
+// job that is already running still runs to completion. The context bounds the
+// wait only; it never interrupts a running job.
 func (m *Manager) CloseContext(ctx context.Context) error {
 	m.closeOnce.Do(func() {
 		m.closeErr = m.doClose(ctx, false)
@@ -43,10 +45,11 @@ func (m *Manager) CloseContext(ctx context.Context) error {
 	return m.closeErr
 }
 
-// Abort closes the manager without draining: every queued job (and every
-// pending retry) routes straight to the dead-letter queue. A job already
-// executing still runs to completion, since interrupting mid-statement risks a
-// partial write. Use it when a clean drain is not worth the wait.
+// Abort stops the manager without waiting for the queue to drain. Every queued
+// job, and every pending retry, is recorded in the dead-letter queue. A job
+// that is already running still runs to completion, because interrupting it
+// part way through a statement could leave a partial write. Use Abort when a
+// clean drain is not worth waiting for.
 func (m *Manager) Abort() error {
 	m.closeOnce.Do(func() {
 		m.closeErr = m.doClose(nil, true)
@@ -54,71 +57,73 @@ func (m *Manager) Abort() error {
 	return m.closeErr
 }
 
-// runCloseCheckpoint runs the configured WAL checkpoint (main database and each
-// attached database) through the actor, so it is ordered after all queued
-// writes. The wait is bounded by ctx (the close drain deadline): the checkpoint
-// queues behind every pending write, and an unbounded wait here would let a
-// deep or wedged queue hold Close past its deadline before the drain ever ran.
-// It returns the joined checkpoint errors.
+// runCloseCheckpoint runs the configured WAL checkpoint on the main database
+// and then on each attached database. Each checkpoint goes through the actor,
+// so it runs after every write that was queued before it. Each checkpoint is
+// built by the Checkpoint builder and submitted to the actor directly. The
+// public verbs cannot be used here because they refuse work once the closed
+// flag is set. The checkpoint job runs on the bare path, so when the drain
+// deadline expires a checkpoint that is still queued is abandoned, but one
+// that is already running is never interrupted. The wait for each checkpoint
+// is bounded by ctx, which is the drain deadline, because the checkpoint
+// queues behind every pending write. Without that bound, a deep or stuck queue
+// could hold Close past its deadline before the drain even started. It returns
+// every checkpoint error, joined.
 func (m *Manager) runCloseCheckpoint(ctx context.Context) error {
-	mode := m.checkpoint
-
 	m.attachMu.Lock()
 	atts := m.attachments
 	m.attachMu.Unlock()
 
-	j := &opJob{
-		jobID:  nextJobID(),
-		events: m.events,
-		exec: func(e execEnv) error {
-			var errs []error
-
-			m.events.Emit(Event{Type: EventCheckpointStarted, CheckpointMode: string(mode)})
-			if _, err := e.db.Exec(fmt.Sprintf("PRAGMA wal_checkpoint(%s)", mode)); err != nil {
-				m.events.Emit(Event{Type: EventCheckpointFailed, CheckpointMode: string(mode), Err: err})
-				errs = append(errs, err)
-			} else {
-				m.events.Emit(Event{Type: EventCheckpointCompleted, CheckpointMode: string(mode)})
-			}
-
-			for _, att := range atts {
-				stmt := fmt.Sprintf("PRAGMA %s.wal_checkpoint(%s)", att.alias, mode)
-				if _, err := e.db.Exec(stmt); err != nil {
-					errs = append(errs, fmt.Errorf("checkpoint %s: %w", att.alias, err))
-				}
-			}
-			return errors.Join(errs...)
-		},
+	schemas := []string{""}
+	for _, att := range atts {
+		schemas = append(schemas, att.alias)
 	}
 
-	res, err := m.actor.submitWait(ctx, j, DispatchSync)
-	if err != nil {
-		return err
+	var errs []error
+	for _, schema := range schemas {
+		res, err := m.actor.submitWait(ctx, m.Checkpoint(m.checkpoint, schema).job(nil), DispatchSync)
+		if err != nil {
+			// The wait was abandoned, or the actor refused the job. The
+			// remaining checkpoints would get the same answer, so stop here.
+			errs = append(errs, err)
+			break
+		}
+		if res.err != nil {
+			if schema != "" {
+				res.err = fmt.Errorf("checkpoint %s: %w", schema, res.err)
+			}
+			errs = append(errs, res.err)
+		}
 	}
-	return res.err
+	return errors.Join(errs...)
 }
 
+// doClose performs the shutdown for Close, CloseContext and Abort. drainCtx
+// bounds the wait for the queue to drain, and nil means wait without limit.
+// When abort is true the queue is not drained at all.
 func (m *Manager) doClose(drainCtx context.Context, abort bool) error {
 	var errs []error
 
 	m.events.Emit(Event{Type: EventShutdownStarted})
 
-	// Reject new external submissions and stop the retry scheduler from
-	// scheduling fresh work.
+	// Reject new submissions from callers, and stop the failure router from
+	// scheduling new retries.
 	m.closed.Store(true)
 
-	// Final batch flush so the pending buffer makes it onto the queue.
+	// Flush the batcher one last time, so the queries in its buffer reach the
+	// queue.
 	if m.batcher != nil {
 		if err := m.batcher.Close(); err != nil {
 			errs = append(errs, err)
 		}
 	}
 
-	// Run the close-time checkpoint through the actor while it is still alive,
-	// so it is ordered after every queued write. Abort skips it:
-	// an emergency close does not wait on a checkpoint. The wait shares the
-	// drain deadline; on expiry the checkpoint is abandoned with everything
-	// else still queued and drainAndStop below routes the remainder.
+	// Run the close-time checkpoint while the actor is still running, so it
+	// runs after every queued write. Abort skips it, because an emergency
+	// close does not wait for a checkpoint. The wait shares the drain
+	// deadline. If the deadline expires, the checkpoint is abandoned along
+	// with everything else still queued, and drainAndStop below hands the
+	// remainder back for recording.
 	if !abort && m.actor != nil && m.checkpoint != checkpoint.None {
 		if err := m.runCloseCheckpoint(drainCtx); err != nil {
 			errs = append(errs, err)
@@ -126,49 +131,56 @@ func (m *Manager) doClose(drainCtx context.Context, abort bool) error {
 	}
 
 	if m.actor != nil {
-		// Drain the queue (bounded by drainCtx, or immediately on abort). Jobs
-		// that did not run route to the dead-letter queue.
+		// Drain the queue, waiting for at most drainCtx, or not at all on
+		// abort. Jobs that did not run are recorded in the dead-letter queue.
 		remaining := m.actor.drainAndStop(drainCtx, abort)
 		if len(remaining) > 0 {
 			m.routeAbandoned(remaining)
 			m.events.Emit(Event{Type: EventShutdownItemsRouted, RoutedCount: len(remaining)})
 		}
 
-		// The actor has stopped sending; close its done channel so the router
-		// drains the remainder and exits (actor first, router second).
+		// The actor has stopped and will send no more completions. Close its
+		// done channel so the router finishes what is left and exits. The
+		// actor must stop first and the router second.
 		close(m.actor.done)
 		m.routerWg.Wait()
 	}
 
-	// Dead-letter anything still in the batcher's buffer. A query accepted in
-	// the instant before the closed flag was set can land after the final
-	// flush took the buffer; nothing would ever flush it again, so capture it
-	// here while the failure queues are still open to persist it.
+	// Record anything still in the batcher's buffer. A query accepted in the
+	// instant before the closed flag was set can land in the buffer after the
+	// final flush emptied it. Nothing would ever flush it again, so record it
+	// here while the failure queues are still open.
 	if m.batcher != nil {
 		for _, q := range m.batcher.Discard() {
 			m.deadLetter(queryJobError(q, ErrManagerClosed, 0))
 		}
 	}
 
-	// Stop the scheduler last among the write components: it routes any pending
-	// heap entries to the DLQ.
+	// Stop the scheduler after the router, because it records every retry
+	// still pending in the dead-letter queue.
 	if m.scheduler != nil {
 		m.scheduler.stop()
 	}
 
-	// Close async-failure queues (flushes to disk when persistence is on)
+	// Close the failure queues. When a queue has an audit log, this appends
+	// every entry it still holds.
 	if m.retryQueue != nil {
-		m.retryQueue.Close()
+		if err := m.retryQueue.Close(); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	if m.errorQueue != nil {
-		m.errorQueue.Close()
+		if err := m.errorQueue.Close(); err != nil {
+			errs = append(errs, err)
+		}
 	}
 
-	// Fetch the swappable reader pair once under the lock; another goroutine
-	// may be mid-swap in ResetReaderPool.
+	// Fetch the reader pool and its statement cache together under the lock.
+	// Another goroutine may be in the middle of swapping them in
+	// ResetReaderPool.
 	reader, readCache := m.readerPool()
 
-	// Close statement caches
+	// Close the statement caches.
 	if readCache != nil {
 		readCache.Close()
 	}
@@ -177,14 +189,14 @@ func (m *Manager) doClose(drainCtx context.Context, abort bool) error {
 		m.writeStmtCache.Close()
 	}
 
-	// Close writer
+	// Close the writer.
 	if m.writer != nil {
 		if err := m.writer.Close(); err != nil {
 			errs = append(errs, err)
 		}
 	}
 
-	// Close reader
+	// Close the reader.
 	if reader != nil {
 		if err := reader.Close(); err != nil {
 			errs = append(errs, err)
@@ -201,29 +213,31 @@ func (m *Manager) doClose(drainCtx context.Context, abort bool) error {
 	return errors.Join(errs...)
 }
 
-// routeAbandoned resolves every job still queued at shutdown with
-// ErrManagerClosed (so a blocked Exec/Submit caller does not wait forever) and
-// dead-letters the async ones. Sync jobs are never dead-lettered: their caller
-// receives the error through the resolved sink and owns it, matching route()'s
-// async-only routing. Each abandoned job never ran. Query and batch jobs
-// record their statements; callback transactions have no statements to record
-// (consistent with the current multi-statement DLQ limitation) and surface
-// only through their handle.
+// routeAbandoned handles every job that was still queued when shutdown ended
+// the drain. Each job is resolved with ErrManagerClosed, so a caller blocked in
+// Exec or waiting on a Submit handle does not wait forever. Async jobs are also
+// recorded in the dead-letter queue. Sync jobs are not, because their caller
+// receives the error directly and owns it, which matches how route treats a
+// sync failure. None of these jobs ran. Query and batch jobs record their
+// statements. A callback transaction has no statements to record and is
+// reported only through its handle.
 func (m *Manager) routeAbandoned(items []workItem) {
 	for _, item := range items {
-		// Resolve the caller's handle first. AsyncResult.Done documents that
-		// resolution precedes routing, so a handle that has resolved may still
-		// find nothing in the failure queues for a moment; recording first would
-		// quietly reverse that.
+		// Resolve the caller's handle before recording the failure.
+		// AsyncResult.Done promises that the handle resolves before the failure
+		// is recorded, so a caller who reads the failure queues the moment Done
+		// closes may find nothing yet. Recording first would silently reverse
+		// that promise.
 		item.resolve(jobResult{id: item.job.id(), err: ErrManagerClosed})
 
 		if item.dispatch == DispatchAsync {
 			m.deadLetterAbandoned(item.job)
 		}
 
-		// Balance the acquire taken when the item was enqueued; the release
-		// normally happens in processJob, which abandoned items never reach.
-		// Without it inFlight never returns to zero and WaitForIdle hangs.
+		// Release the in-flight hold that was taken when the item was queued.
+		// The release normally happens in processJob, which an abandoned item
+		// never reaches. Without it the in-flight count never returns to zero
+		// and WaitForIdle blocks forever.
 		m.actor.release()
 	}
 }

@@ -15,7 +15,6 @@ type batchCollector struct {
 	actor   *actor          // Actor for async job execution
 	events  *EventBus       // Event bus for notifications
 	options Options         // Configuration options for batch behavior
-	dbPath  string          // Database path for logging context
 	ctx     context.Context // Bounds the flush submit step only; execution is bare (never nil)
 
 	// dropToDLQ routes a flush's queries to the dead-letter queue when the
@@ -25,7 +24,7 @@ type batchCollector struct {
 }
 
 // newBatchCollector creates a new batch collector with pre-allocated capacity and context.
-func newBatchCollector(ctx context.Context, a *actor, events *EventBus, options Options, dbPath string) *batchCollector {
+func newBatchCollector(ctx context.Context, a *actor, events *EventBus, options Options) *batchCollector {
 	if ctx == nil {
 		panic("batchCollector requires a non-nil context")
 	}
@@ -35,7 +34,6 @@ func newBatchCollector(ctx context.Context, a *actor, events *EventBus, options 
 		actor:   a,
 		events:  events,
 		options: options,
-		dbPath:  dbPath,
 		ctx:     ctx,
 	}
 }
@@ -69,6 +67,13 @@ func (bc *batchCollector) Add(q Query) error {
 		return bc.dispatchBatch(bj, "size_limit")
 	}
 	return nil
+}
+
+// pending reports how many queries are buffered awaiting a flush.
+func (bc *batchCollector) pending() int {
+	bc.mutex.Lock()
+	defer bc.mutex.Unlock()
+	return len(bc.queries)
 }
 
 // startBatchTimer starts the timeout timer for batch flushing.
@@ -112,6 +117,7 @@ func (bc *batchCollector) takeBatch() (batchJob, bool) {
 		Queries:   make([]Query, len(bc.queries)),
 		id:        nextJobID(),
 		stmtCache: bc.actor.writeCache,
+		logger:    bc.actor.logger,
 	}
 	copy(bj.Queries, bc.queries)
 

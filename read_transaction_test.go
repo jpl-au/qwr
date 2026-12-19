@@ -51,8 +51,8 @@ func TestReadTransaction(t *testing.T) {
 		defer mgr.Close()
 
 		err = mgr.ReadTransaction(func(tx *sql.Tx) error { return nil }).Run()
-		if !errors.Is(err, ErrNoReaderConfigured) {
-			t.Errorf("got %v, want ErrNoReaderConfigured", err)
+		if !errors.Is(err, ErrReaderDisabled) {
+			t.Errorf("got %v, want ErrReaderDisabled", err)
 		}
 	})
 

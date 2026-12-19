@@ -9,8 +9,9 @@ type QueueConfig struct {
 	// failures surface via EventJobFailed and are not retained.
 	MaxSize int
 
-	// DBPath persists the queue to a SQLite file at this path. Empty keeps the
-	// queue in-memory only. Overflow and shutdown entries are written to it.
+	// DBPath names a SQLite file used as the queue's audit log. Entries evicted
+	// on overflow and entries still held at shutdown are appended to it; qwr
+	// never reads it back. Empty keeps the queue in-memory only.
 	DBPath string
 }
 
@@ -21,7 +22,8 @@ type RetryQueueConfig struct {
 	// failures surface via EventJobFailed but are neither retained nor retried.
 	MaxSize int
 
-	// DBPath persists the retry backlog to a SQLite file. Empty = in-memory.
+	// DBPath names a SQLite file used as the backlog's audit log, as for
+	// QueueConfig.DBPath. Empty keeps the backlog in-memory only.
 	DBPath string
 
 	// AutoRetry resubmits retriable failures automatically with exponential

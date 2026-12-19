@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -49,17 +50,12 @@ type qwrBuilder struct {
 // To change options, you must stop the application, create a new manager with
 // different options, and restart.
 func New(path string, opts ...Options) *qwrBuilder {
-	// Create a manager with base configuration
 	manager := &Manager{
-		options: DefaultOptions, // Always start with defaults
-		path:    path,           // Store database path for logging context
+		options: DefaultOptions,
+		path:    path,
 	}
-
-	// Override with user options if provided
 	if len(opts) > 0 {
 		manager.options = opts[0]
-	} else {
-		manager.options = DefaultOptions
 	}
 
 	// Validate and set defaults for options
@@ -109,18 +105,13 @@ func New(path string, opts ...Options) *qwrBuilder {
 //	    ErrorQueue(qwr.QueueConfig{DBPath: "errors.db"}). // optional: persist failures
 //	    Open()
 func NewSQL(reader, writer *sql.DB, opts ...Options) *qwrBuilder {
-	// Create a manager with base configuration
 	manager := &Manager{
 		options: DefaultOptions,
 		reader:  reader,
 		writer:  writer,
 	}
-
-	// Override with user options if provided
 	if len(opts) > 0 {
 		manager.options = opts[0]
-	} else {
-		manager.options = DefaultOptions
 	}
 
 	// Validate and set defaults for options
@@ -229,8 +220,10 @@ func (mb *qwrBuilder) Inline(mode InlineMode) *qwrBuilder {
 	return mb
 }
 
-// UseContexts toggles using context-aware database methods by default. Setting a
-// manager-level context via Context/WithContext enables this implicitly.
+// UseContexts puts work that supplies no context of its own onto the context
+// path, with a background context, so the shape's timeout still applies. It is
+// independent of WithContext: a context supplied there, or per call, is used
+// whether or not this is set (see Manager.resolveCtx).
 func (mb *qwrBuilder) UseContexts(enable bool) *qwrBuilder {
 	mb.m.options.UseContexts = enable
 	return mb
@@ -299,6 +292,12 @@ func (mb *qwrBuilder) CloseDeadline(d time.Duration) *qwrBuilder {
 // by default.
 func (mb *qwrBuilder) UsePreparedStatements(enable bool) *qwrBuilder {
 	mb.m.options.UsePreparedStatements = enable
+	return mb
+}
+
+// Logger sets the logger qwr logs to. See Options.Logger.
+func (mb *qwrBuilder) Logger(l *slog.Logger) *qwrBuilder {
+	mb.m.options.Logger = l
 	return mb
 }
 
@@ -480,10 +479,10 @@ func (mb *qwrBuilder) initFailureQueues() {
 	}
 
 	if retry.MaxSize > 0 {
-		mb.m.retryQueue = NewErrorQueue(mb.m.events, "retry", retry.MaxSize, retry.DBPath)
+		mb.m.retryQueue = NewErrorQueue(mb.m.events, mb.m.options.Logger, "retry", retry.MaxSize, retry.DBPath)
 	}
 	if errQ.MaxSize > 0 {
-		mb.m.errorQueue = NewErrorQueue(mb.m.events, "error", errQ.MaxSize, errQ.DBPath)
+		mb.m.errorQueue = NewErrorQueue(mb.m.events, mb.m.options.Logger, "error", errQ.MaxSize, errQ.DBPath)
 	}
 
 	// An entry evicted from the retry backlog on overflow must not vanish: its
@@ -548,13 +547,17 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 			mb.m.readStmtCache.Close()
 		}
 		if mb.m.reader != nil {
-			_ = mb.m.reader.Close()
+			if err := mb.m.reader.Close(); err != nil {
+				loggerOrDefault(mb.m.options.Logger).Warn("qwr: failed to close the reader pool after a failed Open", "error", err)
+			}
 		}
 		if mb.m.writeStmtCache != nil {
 			mb.m.writeStmtCache.Close()
 		}
 		if mb.m.writer != nil {
-			_ = mb.m.writer.Close()
+			if err := mb.m.writer.Close(); err != nil {
+				loggerOrDefault(mb.m.options.Logger).Warn("qwr: failed to close the writer pool after a failed Open", "error", err)
+			}
 		}
 		if mb.m.events != nil {
 			mb.m.events.Close()
@@ -665,19 +668,14 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 		mb.m.internalCtx = context.Background()
 	}
 
-	// Create the directory for the database file if it doesn't exist (only for
-	// the file-based constructor). file: URIs are resolved to their filesystem
-	// path first: treating the URI itself as a path would create a junk
-	// directory named after the scheme and miss the real parent.
-	if dir := databaseDir(mb.path, params); dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0700); err != nil {
-			cleanup()
-			return nil, fmt.Errorf("failed to create directory for database: %w", err)
-		}
+	// Only the file-based constructor has a directory to create.
+	if err := createDatabaseDir(mb.path, params); err != nil {
+		cleanup()
+		return nil, err
 	}
 
 	// Create EventBus early so it's available for all components
-	mb.m.events = NewEventBus()
+	mb.m.events = NewEventBus(mb.m.options.Logger)
 
 	// Register any pending observers from the builder's Subscribe()
 	for _, handler := range mb.pendingObservers {
@@ -705,7 +703,7 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 				cleanup()
 				return nil, fmt.Errorf("failed to initialise database: %w", err)
 			}
-			mb.m.writer, mb.m.writerConnector, err = openWithConnector(mb.path, mb.m.writerProfile, params, mb.attachments)
+			mb.m.writer, mb.m.writerConnector, err = openWithConnector(mb.path, mb.m.writerProfile, params, mb.attachments, mb.m.options.Logger)
 			if err != nil {
 				cleanup()
 				return nil, err
@@ -740,7 +738,7 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 					return nil, fmt.Errorf("failed to initialise database: %w", err)
 				}
 			}
-			mb.m.reader, mb.m.readerConnector, err = openWithConnector(mb.path, mb.m.readerProfile, params, mb.attachments)
+			mb.m.reader, mb.m.readerConnector, err = openWithConnector(mb.path, mb.m.readerProfile, params, mb.attachments, mb.m.options.Logger)
 			if err != nil {
 				cleanup()
 				return nil, err
@@ -834,7 +832,6 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 			mb.m.actor,
 			mb.m.events,
 			mb.m.options,
-			mb.path,
 		)
 
 		// A flush that cannot reach a saturated queue routes its queries to the
@@ -849,8 +846,8 @@ func (mb *qwrBuilder) Open() (*Manager, error) {
 // openWithConnector opens a database using a custom connector that handles
 // per-connection PRAGMA application via DSN parameters and ATTACH statements.
 // Returns the *sql.DB and the connector for later runtime attachment updates.
-func openWithConnector(path string, p *profile.Profile, params []dsnParam, attachments []attachment) (*sql.DB, *connInit, error) {
-	drv, err := sqliteDriver()
+func openWithConnector(path string, p *profile.Profile, params []dsnParam, attachments []attachment, logger *slog.Logger) (*sql.DB, *connInit, error) {
+	drv, err := sqliteDriver(logger)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -898,6 +895,21 @@ func memoryDSN(path string, params []dsnParam) bool {
 	return path == ":memory:" ||
 		strings.HasPrefix(path, "file::memory:") ||
 		strings.Contains(path, "mode=memory")
+}
+
+// createDatabaseDir creates the directory the database at path lives in, when
+// there is one to create. file: URIs are resolved to their filesystem path
+// first: treating the URI itself as a path would create a junk directory named
+// after the scheme and miss the real parent.
+func createDatabaseDir(path string, params []dsnParam) error {
+	dir := databaseDir(path, params)
+	if dir == "" || dir == "." {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return fmt.Errorf("failed to create directory for database: %w", err)
+	}
+	return nil
 }
 
 // databaseDir returns the directory that must exist for the database at path,

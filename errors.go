@@ -9,46 +9,37 @@ import (
 
 // Error constants
 var (
-	ErrManagerClosed             = errors.New("manager is closed")
-	ErrReaderDisabled            = errors.New("reader is disabled")
-	ErrWriterDisabled            = errors.New("writer is disabled")
-	ErrResultNotFound            = errors.New("result not found")
-	ErrInvalidResult             = errors.New("invalid result type")
-	ErrQueryTooLarge             = errors.New("query exceeds maximum allowed size")
-	ErrStatementCacheFull        = errors.New("statement cache is full")
-	ErrHashCollision             = errors.New("statement hash collision")
-	ErrErrorQueueDisabled        = errors.New("error queue is disabled")
-	ErrJobNotFound               = errors.New("job not found in error queue")
-	ErrWorkerNotRunning          = errors.New("worker pool is not running")
-	ErrQueueTimeout              = errors.New("timeout waiting for queue to accept submission")
-	ErrRetrySubmissionFailed     = errors.New("failed to resubmit job for retry")
-	ErrInvalidQuery              = errors.New("query is invalid")
-	ErrJobPanicked               = errors.New("job panicked during execution")
-	ErrNilPreparedStatement      = errors.New("internal error: prepared statement is nil before execution")
-	ErrNilPreparedStatementCache = errors.New("internal error: global prepared statement cache returned nil statement without error")
-	ErrFailedToPrepareStatement  = errors.New("failed to prepare statement")
-	ErrPreparedCacheRequired     = errors.New("prepared statement cache is required when using prepared queries")
-	ErrCacheClosed               = errors.New("statement cache is closed")
-	ErrConnectionUnhealthy       = errors.New("database connection is unhealthy")
-	ErrBackupDestinationExists   = errors.New("backup destination already exists")
-	ErrBackupDriverUnsupported   = errors.New("driver does not support backup API")
-	ErrBackupFailed              = errors.New("backup failed")
-	ErrBackupInit                = errors.New("failed to initialize backup")
-	ErrBackupStep                = errors.New("backup step failed")
-	ErrBackupConnection          = errors.New("failed to get connection for backup")
-	ErrBackupInvalidMethod       = errors.New("unknown backup method")
-	ErrQueueFull                 = errors.New("worker queue is full")
-	ErrNoReaderConfigured        = errors.New("no reader pool is configured")
-	ErrSubmitStalled             = errors.New("retry submission stalled: queue saturated past the stall deadline")
-	ErrDiscarded                 = errors.New("batch entry discarded before flush")
-	ErrMemoryPath                = errors.New(":memory: databases are per-connection and cannot be shared across the pool - use file::memory:?cache=shared instead")
-	ErrBuilderConsumed           = errors.New("builder already used: create a new one with New or NewSQL")
-	ErrSharedConnection          = errors.New("NewSQL requires distinct reader and writer connections; pass one *sql.DB and nil the other side to disable it")
-	ErrBatchContextNotSupported  = errors.New("batch does not support a per-query context: batch execution runs on the bare path and cannot be cancelled; use Exec, Async, or Submit for context control")
-	ErrDSNParamKeyEmpty          = errors.New("DSN parameter key cannot be empty")
-	ErrDSNParamConflict          = errors.New("DSN parameter is set both on the builder and in the database path's own query string: qwr will not guess which one you meant, so remove one of them")
-	ErrDSNParamsNotSupported     = errors.New("NewSQL builds no connection string: TxLock, Immutable, VFS and Param have no DSN to apply to; set these parameters on the *sql.DB you pass in")
-	ErrDSNPathFragment           = errors.New("database path contains '#', which SQLite reads as a URI fragment: it would truncate the filename and discard every parameter after it")
+	ErrManagerClosed            = errors.New("manager is closed")
+	ErrReaderDisabled           = errors.New("reader is disabled")
+	ErrWriterDisabled           = errors.New("writer is disabled")
+	ErrInvalidResult            = errors.New("invalid result type")
+	ErrErrorQueueDisabled       = errors.New("error queue is disabled")
+	ErrJobNotFound              = errors.New("job not found in error queue")
+	ErrWorkerNotRunning         = errors.New("worker pool is not running")
+	ErrQueueTimeout             = errors.New("timeout waiting for queue to accept submission")
+	ErrRetrySubmissionFailed    = errors.New("failed to resubmit job for retry")
+	ErrInvalidQuery             = errors.New("query is invalid")
+	ErrJobPanicked              = errors.New("job panicked during execution")
+	ErrFailedToPrepareStatement = errors.New("failed to prepare statement")
+	ErrCacheClosed              = errors.New("statement cache is closed")
+	ErrBackupDestinationExists  = errors.New("backup destination already exists")
+	ErrBackupDriverUnsupported  = errors.New("driver does not support backup API")
+	ErrBackupFailed             = errors.New("backup failed")
+	ErrBackupInit               = errors.New("failed to initialize backup")
+	ErrBackupStep               = errors.New("backup step failed")
+	ErrBackupConnection         = errors.New("failed to get connection for backup")
+	ErrBackupInvalidMethod      = errors.New("unknown backup method")
+	ErrQueueFull                = errors.New("worker queue is full")
+	ErrSubmitStalled            = errors.New("retry submission stalled: queue saturated past the stall deadline")
+	ErrDiscarded                = errors.New("batch entry discarded before flush")
+	ErrMemoryPath               = errors.New(":memory: databases are per-connection and cannot be shared across the pool - use file::memory:?cache=shared instead")
+	ErrBuilderConsumed          = errors.New("builder already used: create a new one with New or NewSQL")
+	ErrSharedConnection         = errors.New("NewSQL requires distinct reader and writer connections; pass one *sql.DB and nil the other side to disable it")
+	ErrBatchContextNotSupported = errors.New("batch does not support a per-query context: batch execution runs on the bare path and cannot be cancelled; use Exec, Async, or Submit for context control")
+	ErrDSNParamKeyEmpty         = errors.New("DSN parameter key cannot be empty")
+	ErrDSNParamConflict         = errors.New("DSN parameter is set both on the builder and in the database path's own query string: qwr will not guess which one you meant, so remove one of them")
+	ErrDSNParamsNotSupported    = errors.New("NewSQL builds no connection string: TxLock, Immutable, VFS and Param have no DSN to apply to; set these parameters on the *sql.DB you pass in")
+	ErrDSNPathFragment          = errors.New("database path contains '#', which SQLite reads as a URI fragment: it would truncate the filename and discard every parameter after it")
 )
 
 // ErrorCategory provides granular error classification for better handling
@@ -212,6 +203,7 @@ const (
 	sqliteCorrupt    = 11 // SQLITE_CORRUPT - database disk image is malformed
 	sqliteFull       = 13 // SQLITE_FULL - database is full
 	sqliteCantOpen   = 14 // SQLITE_CANTOPEN - unable to open the database file
+	sqliteTooBig     = 18 // SQLITE_TOOBIG - string or BLOB exceeds size limit
 	sqliteConstraint = 19 // SQLITE_CONSTRAINT - constraint violation
 	sqliteAuth       = 23 // SQLITE_AUTH - authorisation denied
 	sqliteNotADB     = 26 // SQLITE_NOTADB - not a database file
@@ -234,7 +226,6 @@ func ClassifyError(err error, operation string) *QWRError {
 		ErrReaderDisabled, ErrWriterDisabled, ErrWorkerNotRunning,
 		ErrErrorQueueDisabled, ErrManagerClosed, ErrQueueTimeout,
 		ErrQueueFull, ErrSubmitStalled, ErrDiscarded,
-		ErrConnectionUnhealthy, ErrQueryTooLarge,
 	} {
 		if errors.Is(err, qwrErr) {
 			return NewQWRError(err, ErrorCategoryInternal, RetryStrategyNone, operation).
@@ -297,6 +288,13 @@ func classifySQLiteCode(code int, err error, operation string) *QWRError {
 
 	case sqliteFull, sqliteNoMem:
 		return NewQWRError(err, ErrorCategoryResource, RetryStrategyLinear, operation).
+			WithContext("sqlite_code", code)
+
+	case sqliteTooBig:
+		// A string, BLOB or statement over a compile-time limit is a resource
+		// failure, but unlike a full disk it never clears: the same statement
+		// fails the same way every time, so it is not retried.
+		return NewQWRError(err, ErrorCategoryResource, RetryStrategyNone, operation).
 			WithContext("sqlite_code", code)
 
 	case sqliteInterrupt:

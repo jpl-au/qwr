@@ -13,7 +13,8 @@ import (
 type batchJob struct {
 	Queries   []Query
 	id        JobID
-	stmtCache *stmtCache // optional cache for prepared statement reuse within the batch
+	stmtCache *stmtCache   // optional cache for prepared statement reuse within the batch
+	logger    *slog.Logger // nil means slog.Default()
 }
 
 // execute runs each query in the batch on a best-effort basis:
@@ -37,7 +38,7 @@ func (b batchJob) execute(ctx context.Context, db *sql.DB) (result *batchResult)
 	statement := -1
 	defer func() {
 		if r := recover(); r != nil {
-			slog.Error("qwr: recovered panic in batch execution",
+			loggerOrDefault(b.logger).Error("qwr: recovered panic in batch execution",
 				"job_id", b.id,
 				"statement", statement,
 				"panic", r,
@@ -98,9 +99,4 @@ func (b batchJob) execute(ctx context.Context, db *sql.DB) (result *batchResult)
 
 	result.duration = time.Since(start)
 	return result
-}
-
-// ID returns the unique identifier for this batch
-func (b batchJob) ID() JobID {
-	return b.id
 }

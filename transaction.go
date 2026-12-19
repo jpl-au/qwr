@@ -19,13 +19,13 @@ type Transaction struct {
 
 // Transaction creates a new transaction
 func (m *Manager) Transaction(capacity ...int) *Transaction {
-	cap := 2 // default capacity
+	size := 2 // default capacity
 	if len(capacity) > 0 && capacity[0] > 0 {
-		cap = capacity[0]
+		size = capacity[0]
 	}
 
 	return &Transaction{
-		queries: make([]Query, 0, cap),
+		queries: make([]Query, 0, size),
 		id:      nextJobID(),
 		ctx:     nil,
 		manager: m,
@@ -64,8 +64,8 @@ func (t *Transaction) AddPrepared(sql string, args ...any) *Transaction {
 
 // Write executes the transaction directly
 func (t *Transaction) Write() (*TransactionResult, error) {
-	if t.manager.writer == nil {
-		return nil, ErrWriterDisabled
+	if err := t.manager.checkWriter(); err != nil {
+		return nil, err
 	}
 
 	start := time.Now()
@@ -93,8 +93,8 @@ func (t *Transaction) Write() (*TransactionResult, error) {
 
 // Exec runs the transaction through the actor queue
 func (t *Transaction) Exec() (*TransactionResult, error) {
-	if t.manager.writer == nil || t.manager.actor == nil {
-		return nil, ErrWriterDisabled
+	if err := t.manager.checkWriter(); err != nil {
+		return nil, err
 	}
 
 	ctx := t.effectiveCtx()
@@ -126,8 +126,8 @@ func (t *Transaction) Exec() (*TransactionResult, error) {
 // is dispatched async; the handle resolves with the transaction's result or
 // error.
 func (t *Transaction) Submit() *AsyncResult[*TransactionResult] {
-	if t.manager.writer == nil || t.manager.actor == nil {
-		return newAsyncResult[*TransactionResult](resolvedResult(jobResult{err: ErrWriterDisabled}))
+	if err := t.manager.checkWriter(); err != nil {
+		return newAsyncResult[*TransactionResult](resolvedResult(jobResult{err: err}))
 	}
 
 	ctx := t.effectiveCtx()
@@ -175,9 +175,9 @@ func (t *Transaction) ID() JobID {
 // state, and this log line is the only trace. sql.ErrTxDone is skipped - the
 // transaction already resolved (a failed commit force-rolls-back in the
 // driver, and a second rollback after a recovered panic is harmless).
-func rollbackTx(tx *sql.Tx) {
+func rollbackTx(tx *sql.Tx, logger *slog.Logger) {
 	if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
-		slog.Warn("qwr: transaction rollback failed", "error", err)
+		loggerOrDefault(logger).Warn("qwr: transaction rollback failed", "error", err)
 	}
 }
 
@@ -222,7 +222,7 @@ func (t *Transaction) execute(ctx context.Context, db *sql.DB) *TransactionResul
 
 	defer func() {
 		if p := recover(); p != nil {
-			rollbackTx(tx)
+			rollbackTx(tx, t.manager.options.Logger)
 			panic(p)
 		}
 	}()
@@ -236,7 +236,7 @@ func (t *Transaction) execute(ctx context.Context, db *sql.DB) *TransactionResul
 
 		sqlResult, err := t.execQuery(ctx, tx, query, preparedStmts)
 		if err != nil {
-			rollbackTx(tx)
+			rollbackTx(tx, t.manager.options.Logger)
 			qr.err = err
 			result.Results = append(result.Results, qr)
 			result.err = err

@@ -1,11 +1,35 @@
 package qwr
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
 )
+
+// TestStmtCachePrepareFailure verifies a statement that cannot be compiled
+// surfaces ErrFailedToPrepareStatement from both caches, with the driver's
+// error still underneath so classification sees the SQLite code.
+func TestStmtCachePrepareFailure(t *testing.T) {
+	mgr := newTestMgr(t, DefaultOptions)
+	defer mgr.Close()
+
+	const missing = "INSERT INTO no_such_table (v) VALUES (?)"
+
+	_, err := mgr.Query(missing, 1).Prepared().Exec()
+	if !errors.Is(err, ErrFailedToPrepareStatement) {
+		t.Errorf("prepared Exec on a missing table = %v, want ErrFailedToPrepareStatement", err)
+	}
+	if got := ClassifyError(err, "test").Category; got != ErrorCategorySchema {
+		t.Errorf("category = %s, want schema (the driver error must stay wrapped)", got)
+	}
+
+	_, err = mgr.Query("SELECT v FROM no_such_table").Prepared().Read()
+	if !errors.Is(err, ErrFailedToPrepareStatement) {
+		t.Errorf("prepared Read on a missing table = %v, want ErrFailedToPrepareStatement", err)
+	}
+}
 
 // TestStmtCacheOptOut verifies the statement cache can be completely disabled
 // via StmtCacheMaxSize <= 0, and that .Prepared() queries still work in that

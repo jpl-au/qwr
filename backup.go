@@ -3,8 +3,8 @@ package qwr
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"strings"
 
@@ -82,11 +82,8 @@ func (b *backupOp) Write() error {
 // reader-pool optimisation for ordering against other writes.
 func (b *backupOp) Async() (JobID, error) {
 	m := b.manager
-	if m.closed.Load() {
-		return "", ErrManagerClosed
-	}
-	if m.writer == nil || m.actor == nil {
-		return "", ErrWriterDisabled
+	if err := m.checkWriter(); err != nil {
+		return "", err
 	}
 	if err := m.validateDest(b.dest); err != nil {
 		return "", err
@@ -100,11 +97,8 @@ func (b *backupOp) Async() (JobID, error) {
 // its outcome. Like Async it runs on the writer connection.
 func (b *backupOp) Submit() *AsyncResult[*OpResult] {
 	m := b.manager
-	if m.closed.Load() {
-		return newAsyncResult[*OpResult](resolvedResult(jobResult{err: ErrManagerClosed}))
-	}
-	if m.writer == nil || m.actor == nil {
-		return newAsyncResult[*OpResult](resolvedResult(jobResult{err: ErrWriterDisabled}))
+	if err := m.checkWriter(); err != nil {
+		return newAsyncResult[*OpResult](resolvedResult(jobResult{err: err}))
 	}
 	if err := m.validateDest(b.dest); err != nil {
 		return newAsyncResult[*OpResult](resolvedResult(jobResult{err: err}))
@@ -158,12 +152,12 @@ func (b *backupOp) dispatch(ctx context.Context, apiDB, vacuumDB *sql.DB) error 
 func (b *backupOp) cleanupPartialDest(preExisting bool) {
 	if preExisting {
 		if err := os.Truncate(b.dest, 0); err != nil && !os.IsNotExist(err) {
-			slog.Debug("failed to truncate partial backup destination", "dest", b.dest, "error", err)
+			loggerOrDefault(b.manager.options.Logger).Debug("failed to truncate partial backup destination", "dest", b.dest, "error", err)
 		}
 		return
 	}
 	if err := os.Remove(b.dest); err != nil && !os.IsNotExist(err) {
-		slog.Debug("failed to remove partial backup destination", "dest", b.dest, "error", err)
+		loggerOrDefault(b.manager.options.Logger).Debug("failed to remove partial backup destination", "dest", b.dest, "error", err)
 	}
 }
 
@@ -176,7 +170,7 @@ func (b *backupOp) run(ctx context.Context, apiDB, vacuumDB *sql.DB) error {
 		return b.manager.backupVacuum(ctx, b.dest, vacuumDB)
 	case backup.Default:
 		err := b.manager.backupAPI(ctx, b.dest, apiDB)
-		if err == ErrBackupDriverUnsupported {
+		if errors.Is(err, ErrBackupDriverUnsupported) {
 			b.manager.events.Emit(Event{Type: EventBackupFallback, BackupDest: b.dest})
 			return b.manager.backupVacuum(ctx, b.dest, vacuumDB)
 		}
@@ -253,14 +247,14 @@ func (m *Manager) backupAPI(ctx context.Context, dest string, db *sql.DB) error 
 				// error exit the log line is the only trace of a destination
 				// left inconsistent.
 				if ferr := bck.Finish(); ferr != nil {
-					slog.Warn("qwr: backup finish failed after cancellation", "dest", dest, "error", ferr)
+					loggerOrDefault(m.options.Logger).Warn("qwr: backup finish failed after cancellation", "dest", dest, "error", ferr)
 				}
 				return err
 			}
 			more, err = bck.Step(pagesPerStep)
 			if err != nil {
 				if ferr := bck.Finish(); ferr != nil {
-					slog.Warn("qwr: backup finish failed after step error", "dest", dest, "error", ferr)
+					loggerOrDefault(m.options.Logger).Warn("qwr: backup finish failed after step error", "dest", dest, "error", ferr)
 				}
 				return fmt.Errorf("%w: %w", ErrBackupStep, err)
 			}
@@ -270,7 +264,7 @@ func (m *Manager) backupAPI(ctx context.Context, dest string, db *sql.DB) error 
 	})
 
 	if err != nil {
-		if err != ErrBackupDriverUnsupported {
+		if !errors.Is(err, ErrBackupDriverUnsupported) {
 			m.events.Emit(Event{Type: EventBackupFailed, BackupMethod: "api", BackupDest: dest, Err: err})
 		}
 		return err

@@ -38,7 +38,7 @@ func enqueueN(t *testing.T, a *actor, n int) {
 // warn line. The actor's loop is not started, so the queue fills
 // deterministically and stays filled until the test drains it by hand.
 func TestQueueDepthBackpressureEvents(t *testing.T) {
-	events := NewEventBus()
+	events := NewEventBus(nil)
 	defer events.Close()
 
 	// queueDepth 10 -> warnAt 7, criticalAt 9.
@@ -91,7 +91,7 @@ func TestQueueDepthBackpressureEvents(t *testing.T) {
 // TestQueueFullEvent verifies that a submission rejected because the queue is at
 // capacity emits EventQueueFull and returns ErrQueueTimeout.
 func TestQueueFullEvent(t *testing.T) {
-	events := NewEventBus()
+	events := NewEventBus(nil)
 	defer events.Close()
 
 	// Zero-capacity queue, no running loop: every submit times out at once.
@@ -113,7 +113,7 @@ func TestQueueFullEvent(t *testing.T) {
 // TestBackpressureDisabled verifies that a negative threshold percentage
 // disables the corresponding event.
 func TestBackpressureDisabled(t *testing.T) {
-	events := NewEventBus()
+	events := NewEventBus(nil)
 	defer events.Close()
 
 	a := newActor(nil, 10, events, nil, Options{

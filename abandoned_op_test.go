@@ -10,7 +10,7 @@ import (
 // not vanish - it never ran, so it emits no failure event of its own and the
 // DLQ entry is its only trace.
 func TestAbandonedOperationIsDeadLettered(t *testing.T) {
-	events := NewEventBus()
+	events := NewEventBus(nil)
 	defer events.Close()
 
 	// routeAbandoned balances the in-flight acquire each enqueued item holds,
@@ -18,7 +18,7 @@ func TestAbandonedOperationIsDeadLettered(t *testing.T) {
 	m := &Manager{
 		events:     events,
 		actor:      newActor(nil, 1, events, nil, Options{}),
-		errorQueue: NewErrorQueue(events, "dead_letter", 10, ""),
+		errorQueue: NewErrorQueue(events, nil, "dead_letter", 10, ""),
 	}
 	m.actor.acquire()
 

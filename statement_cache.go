@@ -3,35 +3,37 @@ package qwr
 import (
 	"container/list"
 	"database/sql"
+	"fmt"
 	"sync"
 	"time"
 )
 
-// stmtCache is a prepared statement cache with exact LRU eviction, keyed by the
-// query string. Entries are handed out as refcounted leases: an evicted
-// statement is closed only after its last lease is released, so a caller can
-// never be handed a statement that eviction then closes under it. The mutex is
-// never held across a database call or an event emit.
+// stmtCache caches prepared statements, keyed by the query text, and evicts
+// the least recently used statement when it is full. Each statement is handed
+// out as a lease with a reference count. An evicted statement is closed only
+// after its last lease is released, so a caller is never handed a statement
+// that eviction then closes underneath it. The mutex is never held during a
+// database call or while an event is emitted.
 type stmtCache struct {
 	events  *EventBus
 	maxSize int
 
 	mu      sync.Mutex
-	entries map[string]*list.Element // query -> element; element value is *cacheEntry
-	lru     *list.List               // front = least recently used, back = most recent
+	entries map[string]*list.Element // query text to list element; the element's value is a *cacheEntry
+	lru     *list.List               // least recently used at the front, most recently used at the back
 	closed  bool
 }
 
-// cacheEntry is the LRU element payload: the key is carried so eviction can
-// delete the map entry from the list element alone.
+// cacheEntry is what each list element holds. It carries the key so that
+// eviction can delete the map entry using the list element alone.
 type cacheEntry struct {
 	key string
 	cs  *cachedStmt
 }
 
-// cachedStmt wraps a prepared statement with the refcount that defers closing
-// until the last lease is released. evict marks the statement for closing;
-// whichever of evict and the final release happens second performs the Close.
+// cachedStmt is a prepared statement with a reference count. The statement is
+// closed only when it has been evicted and its last lease has been released.
+// Whichever of those two happens second performs the close.
 type cachedStmt struct {
 	mu      sync.Mutex
 	stmt    *sql.Stmt
@@ -39,15 +41,15 @@ type cachedStmt struct {
 	evicted bool
 }
 
-// acquire records one more lease holder.
+// acquire records one more lease on the statement.
 func (cs *cachedStmt) acquire() {
 	cs.mu.Lock()
 	cs.refs++
 	cs.mu.Unlock()
 }
 
-// release drops one lease holder, closing the statement if it was evicted
-// while leased.
+// release records that one lease has ended. If the statement was evicted
+// while leased, and this was the last lease, the statement is closed.
 func (cs *cachedStmt) release() {
 	cs.mu.Lock()
 	cs.refs--
@@ -58,8 +60,9 @@ func (cs *cachedStmt) release() {
 	}
 }
 
-// evict marks the statement as removed from the cache, closing it immediately
-// only when no lease is outstanding. Idempotent.
+// evict marks the statement as removed from the cache. If no lease is held,
+// the statement is closed at once. Otherwise the last release closes it.
+// Calling evict more than once has no further effect.
 func (cs *cachedStmt) evict() {
 	cs.mu.Lock()
 	if cs.evicted {
@@ -74,21 +77,22 @@ func (cs *cachedStmt) evict() {
 	}
 }
 
-// stmtLease is a checked-out cached statement. Release it when done with the
-// statement (safe immediately after the Exec/Query call: database/sql keeps
-// the driver statement alive while rows are open or an execution is in
-// flight). Release is idempotent and nil-safe.
+// stmtLease is a cached statement checked out by one caller. Release it when
+// the statement is no longer needed. Releasing straight after the Exec or
+// Query call is safe, because database/sql keeps the driver statement alive
+// while rows are open or an execution is in progress. Release may be called
+// more than once, and on a nil lease.
 type stmtLease struct {
 	cs       *cachedStmt
 	released bool
 }
 
-// Stmt returns the leased prepared statement.
+// Stmt returns the prepared statement.
 func (l *stmtLease) Stmt() *sql.Stmt {
 	return l.cs.stmt
 }
 
-// Release returns the lease; the statement is closed once it has also been
+// Release ends the lease. The statement is closed once it has also been
 // evicted from the cache.
 func (l *stmtLease) Release() {
 	if l == nil || l.released {
@@ -98,13 +102,12 @@ func (l *stmtLease) Release() {
 	l.cs.release()
 }
 
-// newStmtCache creates a prepared statement cache holding up to
-// options.StmtCacheMaxSize statements. A non-positive size disables caching
-// entirely: it returns a nil cache, and callers fall back to direct
-// (uncached) execution.
+// newStmtCache creates a cache that holds up to options.StmtCacheMaxSize
+// statements. A size of zero or less disables caching: it returns a nil
+// cache, and callers then execute statements directly without caching.
 func newStmtCache(events *EventBus, options Options) (*stmtCache, error) {
 	if options.StmtCacheMaxSize <= 0 {
-		return nil, nil // caching disabled
+		return nil, nil // caching is disabled
 	}
 
 	return &stmtCache{
@@ -115,8 +118,11 @@ func newStmtCache(events *EventBus, options Options) (*stmtCache, error) {
 	}, nil
 }
 
-// Get returns a lease on the cached prepared statement for query, preparing
-// and caching it on a miss. The caller must Release the lease when done.
+// Get returns a lease on the cached statement for query. On a miss it prepares
+// the statement and adds it to the cache. The caller must call Release on the
+// lease when finished. Get returns ErrCacheClosed after Close, and
+// ErrFailedToPrepareStatement wrapping the driver's error when the statement
+// cannot be prepared.
 func (c *stmtCache) Get(db *sql.DB, query string) (*stmtLease, error) {
 	c.mu.Lock()
 	if c.closed {
@@ -133,12 +139,16 @@ func (c *stmtCache) Get(db *sql.DB, query string) (*stmtLease, error) {
 	}
 	c.mu.Unlock()
 
-	// Miss: prepare outside the lock so a slow prepare never blocks hits.
+	// Miss. Prepare outside the lock, so a slow prepare never blocks hits.
 	start := time.Now()
 	stmt, err := db.Prepare(query)
 	prepDuration := time.Since(start)
 
 	if err != nil {
+		// Wrap the error so a caller can tell a statement that failed to
+		// compile from one that failed to run. The driver's error stays
+		// underneath, so classification and errors.As still reach it.
+		err = fmt.Errorf("%w: %w", ErrFailedToPrepareStatement, err)
 		c.events.Emit(Event{Type: EventCachePrepError, CacheQuery: query, Err: err})
 		return nil, err
 	}
@@ -150,8 +160,9 @@ func (c *stmtCache) Get(db *sql.DB, query string) (*stmtLease, error) {
 		return nil, ErrCacheClosed
 	}
 
-	// A concurrent miss for the same query may have inserted while we were
-	// preparing; lease that entry and discard our never-shared duplicate.
+	// Another goroutine may have prepared and inserted the same query while
+	// this one was preparing. If so, lease that entry and close the
+	// duplicate, which nothing else has seen.
 	if elem, found := c.entries[query]; found {
 		c.lru.MoveToBack(elem)
 		cs := elem.Value.(*cacheEntry).cs
@@ -162,13 +173,14 @@ func (c *stmtCache) Get(db *sql.DB, query string) (*stmtLease, error) {
 		return &stmtLease{cs: cs}, nil
 	}
 
-	// Insert born-leased (refs 1), so even an immediate eviction cannot close
-	// the statement before this caller has used it.
+	// Insert the entry with one lease already held, so that even an immediate
+	// eviction cannot close the statement before this caller has used it.
 	cs := &cachedStmt{stmt: stmt, refs: 1}
 	c.entries[query] = c.lru.PushBack(&cacheEntry{key: query, cs: cs})
 
-	// Evict least recently used entries beyond capacity. The just-inserted
-	// entry is at the back and maxSize >= 1, so it is never its own victim.
+	// Evict the least recently used entries beyond the maximum size. The
+	// entry just inserted is at the back and maxSize is at least one, so it
+	// is never its own victim.
 	var victims []*cachedStmt
 	for len(c.entries) > c.maxSize {
 		front := c.lru.Front()
@@ -188,9 +200,9 @@ func (c *stmtCache) Get(db *sql.DB, query string) (*stmtLease, error) {
 	return &stmtLease{cs: cs}, nil
 }
 
-// Clear evicts every cached statement. Statements checked out on a lease close
-// when that lease is released; the rest close immediately. The cache remains
-// usable - new statements are prepared on demand.
+// Clear evicts every cached statement. A statement that is currently leased is
+// closed when its lease is released. The rest are closed at once. The cache
+// stays in use, and a statement is prepared again the next time it is needed.
 func (c *stmtCache) Clear() {
 	c.mu.Lock()
 	victims := make([]*cachedStmt, 0, len(c.entries))
@@ -207,8 +219,8 @@ func (c *stmtCache) Clear() {
 	}
 }
 
-// Close shuts the cache down: every cached statement is evicted and Get
-// returns ErrCacheClosed from then on.
+// Close evicts every cached statement and makes every later Get return
+// ErrCacheClosed.
 func (c *stmtCache) Close() {
 	c.mu.Lock()
 	c.closed = true

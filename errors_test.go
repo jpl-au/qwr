@@ -35,6 +35,9 @@ func TestClassifyError_SQLiteCode(t *testing.T) {
 		{"AUTH", 23, ErrorCategoryPermission, RetryStrategyNone},
 		{"FULL", 13, ErrorCategoryResource, RetryStrategyLinear},
 		{"NOMEM", 7, ErrorCategoryResource, RetryStrategyLinear},
+		// TOOBIG is a compile-time limit, not a transient shortage: the same
+		// statement fails the same way every time, so it is never retried.
+		{"TOOBIG", 18, ErrorCategoryResource, RetryStrategyNone},
 		{"INTERRUPT", 9, ErrorCategoryTimeout, RetryStrategyNone},
 		{"CORRUPT", 11, ErrorCategorySchema, RetryStrategyNone},
 		{"NOTADB", 26, ErrorCategorySchema, RetryStrategyNone},
@@ -139,7 +142,6 @@ func TestClassifyError_InternalErrors(t *testing.T) {
 		ErrReaderDisabled, ErrWriterDisabled, ErrWorkerNotRunning,
 		ErrErrorQueueDisabled, ErrManagerClosed, ErrQueueTimeout,
 		ErrQueueFull, ErrSubmitStalled, ErrDiscarded,
-		ErrConnectionUnhealthy, ErrQueryTooLarge,
 	} {
 		result := ClassifyError(err, "test")
 		if result.Category != ErrorCategoryInternal {

@@ -18,13 +18,10 @@ var queryBuilderPool = sync.Pool{
 	},
 }
 
-// getQueryBuilder gets a pre-allocated QueryBuilder object from pool
+// getQueryBuilder gets a pre-allocated QueryBuilder object from pool. The pool
+// only ever holds *QueryBuilder values, so the assertion cannot fail.
 func getQueryBuilder() *QueryBuilder {
-	qb, ok := queryBuilderPool.Get().(*QueryBuilder)
-	if !ok {
-		panic("qwr: pool corruption detected - object in queryBuilderPool is not a *QueryBuilder")
-	}
-	return qb
+	return queryBuilderPool.Get().(*QueryBuilder)
 }
 
 // releaseQueryBuilder returns a QueryBuilder to the pool after cleaning it.
@@ -127,9 +124,9 @@ func (qb *QueryBuilder) Write() (*QueryResult, error) {
 		return nil, err
 	}
 
-	if qb.manager.writer == nil {
+	if err := qb.manager.checkWriter(); err != nil {
 		releaseQueryBuilder(qb)
-		return nil, ErrWriterDisabled
+		return nil, err
 	}
 
 	qb.ensureID()
@@ -262,18 +259,14 @@ func (qb *QueryBuilder) Submit() *AsyncResult[*QueryResult] {
 // and is worth reporting even when the writer is unavailable as well.
 //
 // Write and Batch keep their own checks: Write skips the actor entirely, and
-// Batch additionally needs the batcher and refuses a per-call context. The
-// builder is not released here, so each verb keeps its pool boundary visible at
-// the point it returns.
+// Batch refuses a per-call context. The builder is not released here, so each
+// verb keeps its pool boundary visible at the point it returns.
 func (qb *QueryBuilder) queued() (job, context.Context, error) {
 	if err := qb.validate(); err != nil {
 		return nil, nil, err
 	}
-	if qb.manager.writer == nil || qb.manager.actor == nil {
-		return nil, nil, ErrWriterDisabled
-	}
-	if !qb.manager.actor.running() {
-		return nil, nil, ErrWorkerNotRunning
+	if err := qb.manager.checkWriter(); err != nil {
+		return nil, nil, err
 	}
 
 	qb.ensureID()
@@ -328,22 +321,13 @@ func (qb *QueryBuilder) Batch() (JobID, error) {
 		return "", ErrBatchContextNotSupported
 	}
 
-	if qb.manager.writer == nil || qb.manager.actor == nil || qb.manager.batcher == nil {
+	// The closed check inside checkWriter matters more here than for the
+	// queued verbs: the actor keeps running through the whole close-time
+	// drain, and a query buffered in that window would sit in a batch nobody
+	// will ever flush again.
+	if err := qb.manager.checkWriter(); err != nil {
 		releaseQueryBuilder(qb)
-		return "", ErrWriterDisabled
-	}
-
-	// Gate on the closed flag, not just the actor: the actor keeps running
-	// through the whole close-time drain, and a query buffered in that window
-	// would sit in a batch nobody will ever flush again.
-	if qb.manager.closed.Load() {
-		releaseQueryBuilder(qb)
-		return "", ErrManagerClosed
-	}
-
-	if !qb.manager.actor.running() {
-		releaseQueryBuilder(qb)
-		return "", ErrWorkerNotRunning
+		return "", err
 	}
 
 	qb.ensureID()
@@ -368,10 +352,10 @@ func (qb *QueryBuilder) Batch() (JobID, error) {
 // Uses concurrent reader connections for better read performance. Remember to call
 // rows.Close() when finished to prevent connection leaks.
 func (qb *QueryBuilder) Read() (*sql.Rows, error) {
-	reader, cache := qb.manager.readerPool()
-	if reader == nil {
+	reader, cache, err := qb.manager.checkReader()
+	if err != nil {
 		releaseQueryBuilder(qb)
-		return nil, ErrReaderDisabled
+		return nil, err
 	}
 
 	if qb.query.SQL == "" {
@@ -381,7 +365,6 @@ func (qb *QueryBuilder) Read() (*sql.Rows, error) {
 
 	start := time.Now()
 	var rows *sql.Rows
-	var err error
 	ctx := qb.effectiveCtx()
 
 	// Execute read query
@@ -480,10 +463,10 @@ func (qb *QueryBuilder) ReadClose(fn func(*sql.Rows) error) error {
 // Convenient for queries expected to return exactly one row. Use row.Scan() to extract
 // values. sql.ErrNoRows is returned when no rows match the query.
 func (qb *QueryBuilder) ReadRow() (*sql.Row, error) {
-	reader, cache := qb.manager.readerPool()
-	if reader == nil {
+	reader, cache, err := qb.manager.checkReader()
+	if err != nil {
 		releaseQueryBuilder(qb)
-		return nil, ErrReaderDisabled
+		return nil, err
 	}
 
 	if qb.query.SQL == "" {
@@ -493,7 +476,6 @@ func (qb *QueryBuilder) ReadRow() (*sql.Row, error) {
 
 	start := time.Now()
 	var row *sql.Row
-	var err error
 	ctx := qb.effectiveCtx()
 
 	// Execute read query

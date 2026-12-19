@@ -15,7 +15,7 @@ import (
 )
 
 func TestEventBusSubscribeEmit(t *testing.T) {
-	eb := NewEventBus()
+	eb := NewEventBus(nil)
 	defer eb.Close()
 
 	var received []Event
@@ -38,7 +38,7 @@ func TestEventBusSubscribeEmit(t *testing.T) {
 }
 
 func TestEventBusFiltered(t *testing.T) {
-	eb := NewEventBus()
+	eb := NewEventBus(nil)
 	defer eb.Close()
 
 	var received []Event
@@ -62,7 +62,7 @@ func TestEventBusFiltered(t *testing.T) {
 }
 
 func TestEventBusUnsubscribe(t *testing.T) {
-	eb := NewEventBus()
+	eb := NewEventBus(nil)
 	defer eb.Close()
 
 	var count int
@@ -83,7 +83,7 @@ func TestEventBusUnsubscribe(t *testing.T) {
 }
 
 func TestEventBusTimestamp(t *testing.T) {
-	eb := NewEventBus()
+	eb := NewEventBus(nil)
 	defer eb.Close()
 
 	var received Event
@@ -101,7 +101,7 @@ func TestEventBusTimestamp(t *testing.T) {
 }
 
 func TestEventBusPreserveExplicitTimestamp(t *testing.T) {
-	eb := NewEventBus()
+	eb := NewEventBus(nil)
 	defer eb.Close()
 
 	var received Event
@@ -118,7 +118,7 @@ func TestEventBusPreserveExplicitTimestamp(t *testing.T) {
 }
 
 func TestEventBusConcurrentEmit(t *testing.T) {
-	eb := NewEventBus()
+	eb := NewEventBus(nil)
 	defer eb.Close()
 
 	var count atomic.Int64
@@ -142,7 +142,7 @@ func TestEventBusConcurrentEmit(t *testing.T) {
 }
 
 func TestEventBusZeroSubscribers(t *testing.T) {
-	eb := NewEventBus()
+	eb := NewEventBus(nil)
 	defer eb.Close()
 
 	// Should not panic with no subscribers
@@ -151,7 +151,7 @@ func TestEventBusZeroSubscribers(t *testing.T) {
 }
 
 func TestEventBusClose(t *testing.T) {
-	eb := NewEventBus()
+	eb := NewEventBus(nil)
 
 	var count int
 	eb.Subscribe(func(e Event) {
@@ -173,7 +173,7 @@ func TestEventBusClose(t *testing.T) {
 }
 
 func TestEventBusMultipleSubscribers(t *testing.T) {
-	eb := NewEventBus()
+	eb := NewEventBus(nil)
 	defer eb.Close()
 
 	var count1, count2 int
@@ -188,7 +188,7 @@ func TestEventBusMultipleSubscribers(t *testing.T) {
 }
 
 func TestEventBusPanicRecovery(t *testing.T) {
-	eb := NewEventBus()
+	eb := NewEventBus(nil)
 	defer eb.Close()
 
 	// First handler panics
@@ -211,7 +211,7 @@ func TestEventBusPanicRecovery(t *testing.T) {
 }
 
 func TestEventBusSubscribeFromHandler(t *testing.T) {
-	eb := NewEventBus()
+	eb := NewEventBus(nil)
 	defer eb.Close()
 
 	var dynamicCount int
@@ -236,7 +236,7 @@ func TestEventBusSubscribeFromHandler(t *testing.T) {
 }
 
 func TestEventBusUnsubscribeFromHandler(t *testing.T) {
-	eb := NewEventBus()
+	eb := NewEventBus(nil)
 	defer eb.Close()
 
 	var count int
@@ -265,7 +265,7 @@ func TestEventBusUnsubscribeFromHandler(t *testing.T) {
 }
 
 func TestEventBusConcurrentEmitAndClose(t *testing.T) {
-	eb := NewEventBus()
+	eb := NewEventBus(nil)
 
 	var count atomic.Int64
 	eb.Subscribe(func(e Event) {
@@ -299,7 +299,7 @@ func TestEventBusConcurrentEmitAndClose(t *testing.T) {
 }
 
 func BenchmarkEventBusEmitZeroSubscribers(b *testing.B) {
-	eb := NewEventBus()
+	eb := NewEventBus(nil)
 	defer eb.Close()
 	event := Event{Type: EventJobQueued}
 
@@ -309,7 +309,7 @@ func BenchmarkEventBusEmitZeroSubscribers(b *testing.B) {
 }
 
 func BenchmarkEventBusEmitOneSubscriber(b *testing.B) {
-	eb := NewEventBus()
+	eb := NewEventBus(nil)
 	defer eb.Close()
 	eb.Subscribe(func(e Event) {})
 	event := Event{Type: EventJobQueued}
@@ -320,7 +320,7 @@ func BenchmarkEventBusEmitOneSubscriber(b *testing.B) {
 }
 
 func BenchmarkEventBusEmitFilteredSubscriber(b *testing.B) {
-	eb := NewEventBus()
+	eb := NewEventBus(nil)
 	defer eb.Close()
 	eb.SubscribeFiltered(func(e Event) {}, JobEvents())
 	event := Event{Type: EventCacheHit} // won't match filter

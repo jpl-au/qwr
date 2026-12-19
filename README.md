@@ -480,7 +480,16 @@ options := qwr.Options{
 
     // Shutdown
     CloseDeadline: 30*time.Second, // Drain bound for Close() (negative waits indefinitely)
+
+    // Logging
+    Logger: nil, // Logger for recovered panics and failed clean-ups (nil logs to slog.Default())
 }
+```
+
+The builder's `Logger()` method sets the same option:
+
+```go
+manager, err := qwr.New("app.db").Logger(appLogger).Open()
 ```
 
 Async failure handling (capture, retry, and persistence) is configured separately on the builder via `RetryQueue()` and `ErrorQueue()`. See [Async Failure Queues](#async-failure-queues).
@@ -529,9 +538,9 @@ manager, err := qwr.New("test.db").
 
 When a config is omitted, the queue defaults to on, in-memory, bounded at 1000; auto-retry is off.
 
-**Persistence is opt-in, per queue.** Set `DBPath` to persist a queue to a SQLite file: entries evicted on overflow and any still held at shutdown are written there, so failures survive a restart. Leave `DBPath` empty to keep a queue in-memory only (discarded on close), the explicit opt-out from disk. An unwritable `DBPath` degrades to in-memory rather than failing the manager. `:memory:` is rejected to prevent unbounded growth.
+**Persistence is opt-in, per queue.** Set `DBPath` to give a queue an audit log in a SQLite file: entries evicted on overflow and any still held at shutdown are appended there, so a failure that leaves memory is still on disk. The log is write-only. qwr never reads it back, so what to do with its rows (inspect, replay, archive) is the application's decision. Leave `DBPath` empty to keep a queue in-memory only (discarded on close), the explicit opt-out from disk. An unwritable `DBPath` degrades to in-memory rather than failing the manager. `:memory:` is rejected to prevent unbounded growth.
 
-When persisted, each failure records its SQL, parameters (CBOR-encoded), error type and message, attempt count, timestamps, and a reason.
+Each logged failure records its SQL, parameters (CBOR-encoded), error type and message, attempt count, timestamps, and a reason.
 
 **Retry is opt-in.** With `AutoRetry: true`, each retriable failure schedules its own resubmission using exponential backoff with jitter; no polling is needed. Without it, retriable failures are still captured for manual replay via `RetryJob`. When a failure exhausts its retries, it moves from the retry queue to the dead-letter queue.
 
@@ -542,8 +551,8 @@ Only async failures enter these queues: synchronous `Exec()` and direct `Write()
 ### Inspecting the Queues
 ```go
 // Terminal failures (dead-letter queue). JobError is a flat record with
-// exported fields (refactor §2.7): JobID, JobType, Statements, Err, Category,
-// Attempt; plus Age(), Retriable(), and Strategy() helpers.
+// exported fields: JobID, JobType, Statements, Err, Category, Attempt; plus
+// Age(), Retriable(), Strategy(), and NextRetry() helpers.
 for _, jobErr := range manager.Errors() {
     for _, s := range jobErr.Statements { // one per statement (batch/tx may hold many)
         fmt.Printf("job %s failed: %s %v (category=%s, %s ago)\n",
@@ -752,13 +761,13 @@ The prepared statement cache uses exact LRU eviction. The maximum cache size is 
 
 ### Queue Overflow Behaviour
 
-Each failure queue is bounded by its `MaxSize`. When a queue fills, the oldest entries are evicted to make room; if that queue has a `DBPath`, evicted entries are written there first.
+Each failure queue is bounded by its `MaxSize`. When a queue fills, the oldest entries are evicted to make room; if that queue has a `DBPath`, evicted entries are appended to its audit log first.
 
 1. The in-memory queue fills to `MaxSize` (default: 1,000).
 2. A new entry triggers eviction of the oldest.
-3. If the queue is persisted, the evicted entry is written to its DB before removal.
+3. If the queue has an audit log, the evicted entry is appended to it before removal.
 4. An entry evicted from the retry backlog also moves to the dead-letter queue, so a scheduled retry is never silently cancelled by overflow.
-5. An entry evicted from the dead-letter queue itself is lost unless it was persisted.
+5. An entry evicted from the dead-letter queue itself is gone unless the queue has an audit log.
 
 ## Using Custom SQLite Drivers
 

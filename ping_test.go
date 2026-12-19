@@ -38,8 +38,8 @@ func TestPing(t *testing.T) {
 		if writerErr != nil {
 			t.Errorf("writerErr: got %v, want nil", writerErr)
 		}
-		if !errors.Is(readerErr, ErrNoReaderConfigured) {
-			t.Errorf("readerErr: got %v, want ErrNoReaderConfigured", readerErr)
+		if !errors.Is(readerErr, ErrReaderDisabled) {
+			t.Errorf("readerErr: got %v, want ErrReaderDisabled", readerErr)
 		}
 	})
 

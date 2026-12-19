@@ -13,10 +13,10 @@ import (
 // armed for the earlier generation must not claim it, or the same write
 // executes twice, concurrently with the newer generation's own retry.
 func TestStaleSchedulerEntryCannotReclaimRestoredJob(t *testing.T) {
-	events := NewEventBus()
+	events := NewEventBus(nil)
 	defer events.Close()
 
-	backlog := NewErrorQueue(events, "retry", 10, "")
+	backlog := NewErrorQueue(events, nil, "retry", 10, "")
 	a := newActor(nil, 4, events, nil, Options{})
 	s := newScheduler(a, events, backlog, nil, RetryQueueConfig{AutoRetry: true, MaxRetries: 3, BaseDelay: time.Second}, Options{})
 

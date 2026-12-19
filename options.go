@@ -2,6 +2,7 @@ package qwr
 
 import (
 	"fmt"
+	"log/slog"
 	"time"
 )
 
@@ -136,19 +137,27 @@ type Options struct {
 	// the same queries execute repeatedly with different parameters.
 	// Default: false.
 	UsePreparedStatements bool
+
+	// Logger receives the lines qwr logs: recovered panics, failed rollbacks,
+	// failed clean-ups, an audit log that cannot be opened, and slow or
+	// panicking event handlers. When it is nil, qwr logs to slog.Default(),
+	// looked up each time it logs, so a program that sets its default logger
+	// after opening the manager is still followed.
+	// Default: nil.
+	Logger *slog.Logger
 }
 
-// Validate validates and sets defaults for all options.
+// loggerOrDefault returns l, or slog.Default() when l is nil.
+func loggerOrDefault(l *slog.Logger) *slog.Logger {
+	if l == nil {
+		return slog.Default()
+	}
+	return l
+}
+
+// Validate checks that the options are within valid ranges and sets any missing defaults.
 func (o *Options) Validate() error {
 	o.SetDefaults()
-
-	if o.WorkerQueueDepth < 0 {
-		o.WorkerQueueDepth = 1000
-	}
-
-	if o.BatchSize < 0 {
-		o.BatchSize = 200
-	}
 
 	// Queue-depth thresholds are percentages of WorkerQueueDepth. A value above
 	// 100 places the threshold beyond the queue's capacity so its event can
@@ -170,7 +179,7 @@ func (o *Options) Validate() error {
 	return nil
 }
 
-// SetDefaults applies default values for any option left at its zero value.
+// SetDefaults fills in any zero-value options with their default values.
 func (o *Options) SetDefaults() {
 	if o.WorkerQueueDepth <= 0 {
 		o.WorkerQueueDepth = 1000
@@ -229,9 +238,7 @@ func (o *Options) SetDefaults() {
 	// construction time rather than here.
 }
 
-// DefaultOptions provides sensible defaults suitable for most applications.
-// WorkerQueueDepth is set conservatively at 1000 to avoid excessive memory use
-// by default; raise it for high-throughput workloads.
+// DefaultOptions provides a default set of options that works well for most applications.
 var DefaultOptions = Options{
 	WorkerQueueDepth:       1000,
 	EnableReader:           true,

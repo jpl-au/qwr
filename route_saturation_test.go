@@ -19,14 +19,14 @@ import (
 // group's rows must not block on a saturated queue; a row that cannot be
 // placed immediately is recorded in the DLQ instead.
 func TestFanOutInlinedNeverWaitsOnFullQueue(t *testing.T) {
-	events := NewEventBus()
+	events := NewEventBus(nil)
 	defer events.Close()
 
 	opts := Options{QueueSubmitTimeout: time.Second}
 	m := &Manager{
 		actor:      newActor(nil, 0, events, nil, opts),
 		events:     events,
-		errorQueue: NewErrorQueue(events, "dead_letter", 100, ""),
+		errorQueue: NewErrorQueue(events, nil, "dead_letter", 100, ""),
 		options:    opts,
 	}
 
@@ -57,11 +57,11 @@ func TestFanOutInlinedNeverWaitsOnFullQueue(t *testing.T) {
 // (the entry is uninspectable and unretryable meanwhile) and stops draining
 // the add channel, which is what lets the failure router block behind it.
 func TestSchedulerResubmitNeverWaitsOnFullQueue(t *testing.T) {
-	events := NewEventBus()
+	events := NewEventBus(nil)
 	defer events.Close()
 
-	backlog := NewErrorQueue(events, "retry", 100, "")
-	dlq := NewErrorQueue(events, "dead_letter", 100, "")
+	backlog := NewErrorQueue(events, nil, "retry", 100, "")
+	dlq := NewErrorQueue(events, nil, "dead_letter", 100, "")
 	opts := Options{QueueSubmitTimeout: 5 * time.Second}
 	config := RetryQueueConfig{AutoRetry: true, MaxRetries: 3, BaseDelay: 10 * time.Millisecond}
 

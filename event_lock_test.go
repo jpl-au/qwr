@@ -15,7 +15,7 @@ import (
 // read lock this goroutine still holds - a permanent deadlock, and Close never
 // returns.
 func TestDepthEventHandlerMaySubmitDuringStop(t *testing.T) {
-	events := NewEventBus()
+	events := NewEventBus(nil)
 	defer events.Close()
 
 	// warnAt = 1: the first enqueue crosses the warn line and emits.

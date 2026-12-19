@@ -343,9 +343,8 @@ func TestSubmitDuringCloseNeverStrandsJob(t *testing.T) {
 }
 
 // TestAbortRoutesDeclarativeTransactionToDLQ verifies an abandoned declarative
-// transaction Submit is dead-lettered as one grouped entry. Regression test:
-// routeAbandoned handled only queryJob and batchOp, so a queued transaction
-// resolved its handle with ErrManagerClosed but never reached the DLQ.
+// transaction Submit is dead-lettered as one grouped entry, not only resolved
+// on its handle with ErrManagerClosed.
 func TestAbortRoutesDeclarativeTransactionToDLQ(t *testing.T) {
 	mgr := newTestMgr(t, Options{})
 	setupTable(t, mgr)
