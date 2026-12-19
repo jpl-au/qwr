@@ -70,26 +70,7 @@ func (t *Transaction) Write() (*TransactionResult, error) {
 
 	start := time.Now()
 	result := t.execute(t.effectiveCtx(), t.manager.writer)
-
-	execTime := time.Since(start)
-
-	if result.err != nil {
-		t.manager.events.emit(Event{
-			Type:     EventDirectWriteFailed,
-			JobID:    t.id,
-			Dispatch: DispatchDirect,
-			ExecTime: execTime,
-			Err:      result.err,
-		})
-	} else {
-		t.manager.events.emit(Event{
-			Type:     EventDirectWriteCompleted,
-			JobID:    t.id,
-			Dispatch: DispatchDirect,
-			ExecTime: execTime,
-		})
-	}
-
+	t.manager.emitDirectWrite(t.id, "", time.Since(start), nil, result.err)
 	return result, result.err
 }
 

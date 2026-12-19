@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/jpl-au/qwr/checkpoint"
 	"github.com/jpl-au/qwr/profile"
@@ -166,6 +167,25 @@ func (m *Manager) checkWriter() error {
 		return ErrWriterDisabled
 	}
 	return nil
+}
+
+// emitDirectWrite emits EventDirectWriteCompleted or EventDirectWriteFailed
+// for a direct (non-queued) write operation.
+func (m *Manager) emitDirectWrite(jobID JobID, sqlText string, execTime time.Duration, sqlResult sql.Result, err error) {
+	ev := Event{
+		Type:     EventDirectWriteCompleted,
+		JobID:    jobID,
+		Dispatch: DispatchDirect,
+		SQL:      sqlText,
+		ExecTime: execTime,
+		Result:   sqlResult,
+	}
+	if err != nil {
+		ev.Type = EventDirectWriteFailed
+		ev.Result = nil
+		ev.Err = err
+	}
+	m.events.emit(ev)
 }
 
 // checkReader reports whether reads can run. It returns ErrManagerClosed once

@@ -96,26 +96,7 @@ func (tf *TransactionFunc) Write() (*TransactionFuncResult, error) {
 
 	start := time.Now()
 	result := tf.execute(tf.effectiveCtx(), tf.manager.writer)
-
-	execTime := time.Since(start)
-
-	if result.err != nil {
-		tf.manager.events.emit(Event{
-			Type:     EventDirectWriteFailed,
-			JobID:    tf.id,
-			Dispatch: DispatchDirect,
-			ExecTime: execTime,
-			Err:      result.err,
-		})
-	} else {
-		tf.manager.events.emit(Event{
-			Type:     EventDirectWriteCompleted,
-			JobID:    tf.id,
-			Dispatch: DispatchDirect,
-			ExecTime: execTime,
-		})
-	}
-
+	tf.manager.emitDirectWrite(tf.id, "", time.Since(start), nil, result.err)
 	return result, result.err
 }
 

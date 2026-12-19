@@ -163,26 +163,7 @@ func (qb *QueryBuilder) Write() (*QueryResult, error) {
 	}
 
 	result.duration = time.Since(start)
-
-	if result.err != nil {
-		qb.manager.events.emit(Event{
-			Type:     EventDirectWriteFailed,
-			JobID:    qb.query.id,
-			Dispatch: DispatchDirect,
-			SQL:      qb.query.SQL,
-			ExecTime: result.duration,
-			Err:      result.err,
-		})
-	} else {
-		qb.manager.events.emit(Event{
-			Type:     EventDirectWriteCompleted,
-			JobID:    qb.query.id,
-			Dispatch: DispatchDirect,
-			SQL:      qb.query.SQL,
-			ExecTime: result.duration,
-			Result:   result.SQLResult,
-		})
-	}
+	qb.manager.emitDirectWrite(qb.query.id, qb.query.SQL, result.duration, result.SQLResult, result.err)
 
 	releaseQueryBuilder(qb)
 	return result, result.err
