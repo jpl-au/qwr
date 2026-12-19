@@ -244,8 +244,8 @@ func TestNewSQL(t *testing.T) {
 					t.Fatalf("open writer: %v", err)
 				}
 
-				if _, err := NewSQL(reader, writer, Options{WarnQueueDepthPct: 150}).Open(); err == nil {
-					t.Fatal("expected Open to fail for an out-of-range WarnQueueDepthPct")
+				if _, err := NewSQL(reader, writer, Options{WarnQueueDepthPercent: 150}).Open(); err == nil {
+					t.Fatal("expected Open to fail for an out-of-range WarnQueueDepthPercent")
 				}
 
 				if pingErr := reader.Ping(); pingErr == nil {

@@ -101,20 +101,20 @@ type Options struct {
 	// Default: 10s.
 	QueueSubmitTimeout time.Duration
 
-	// WarnQueueDepthPct is the percentage of WorkerQueueDepth at which the
+	// WarnQueueDepthPercent is the percentage of WorkerQueueDepth at which the
 	// actor emits EventQueueDepthWarn (and EventQueueDrained when depth falls
 	// back below it). It is a state-edge event, emitted once per crossing rather
 	// than per submission. Set to a negative value to disable the
 	// warn / drained events.
 	// Default: 75.
-	WarnQueueDepthPct int
+	WarnQueueDepthPercent int
 
-	// CriticalQueueDepthPct is the percentage of WorkerQueueDepth at which the
+	// CriticalQueueDepthPercent is the percentage of WorkerQueueDepth at which the
 	// actor emits EventQueueDepthCritical. Like the warn threshold it is emitted
 	// once per crossing. Set to a negative value to disable the
 	// critical event.
 	// Default: 95.
-	CriticalQueueDepthPct int
+	CriticalQueueDepthPercent int
 
 	// MaxSubmitStallDuration bounds how long the retry scheduler keeps
 	// re-arming an entry whose resubmission cannot get onto a saturated
@@ -166,14 +166,14 @@ func (o *Options) Validate() error {
 	// both so the misconfiguration surfaces at Open instead of silently
 	// disabling backpressure monitoring. (Negative means "disabled" and is
 	// preserved, so guard the ordering check on positive values.)
-	if o.WarnQueueDepthPct > 100 {
-		return fmt.Errorf("WarnQueueDepthPct %d exceeds 100", o.WarnQueueDepthPct)
+	if o.WarnQueueDepthPercent > 100 {
+		return fmt.Errorf("WarnQueueDepthPercent %d exceeds 100", o.WarnQueueDepthPercent)
 	}
-	if o.CriticalQueueDepthPct > 100 {
-		return fmt.Errorf("CriticalQueueDepthPct %d exceeds 100", o.CriticalQueueDepthPct)
+	if o.CriticalQueueDepthPercent > 100 {
+		return fmt.Errorf("CriticalQueueDepthPercent %d exceeds 100", o.CriticalQueueDepthPercent)
 	}
-	if o.WarnQueueDepthPct > 0 && o.CriticalQueueDepthPct > 0 && o.WarnQueueDepthPct > o.CriticalQueueDepthPct {
-		return fmt.Errorf("WarnQueueDepthPct %d exceeds CriticalQueueDepthPct %d", o.WarnQueueDepthPct, o.CriticalQueueDepthPct)
+	if o.WarnQueueDepthPercent > 0 && o.CriticalQueueDepthPercent > 0 && o.WarnQueueDepthPercent > o.CriticalQueueDepthPercent {
+		return fmt.Errorf("WarnQueueDepthPercent %d exceeds CriticalQueueDepthPercent %d", o.WarnQueueDepthPercent, o.CriticalQueueDepthPercent)
 	}
 
 	return nil
@@ -228,11 +228,11 @@ func (o *Options) SetDefaults() {
 
 	// Queue-depth thresholds: the zero value is unset, so apply the default; a
 	// negative value means "disabled" and is preserved.
-	if o.WarnQueueDepthPct == 0 {
-		o.WarnQueueDepthPct = 75
+	if o.WarnQueueDepthPercent == 0 {
+		o.WarnQueueDepthPercent = 75
 	}
-	if o.CriticalQueueDepthPct == 0 {
-		o.CriticalQueueDepthPct = 95
+	if o.CriticalQueueDepthPercent == 0 {
+		o.CriticalQueueDepthPercent = 95
 	}
 
 	// Boolean defaults (UseContexts, etc.) cannot be distinguished from
@@ -242,19 +242,19 @@ func (o *Options) SetDefaults() {
 
 // DefaultOptions provides a default set of options that works well for most applications.
 var DefaultOptions = Options{
-	WorkerQueueDepth:       1000,
-	EnableReader:           true,
-	EnableWriter:           true,
-	BatchSize:              200,
-	BatchTimeout:           1 * time.Second,
-	Inline:                 InlineOn,
-	UseContexts:            false,
-	StmtCacheMaxSize:       1000,
-	JobTimeout:             30 * time.Second,
-	TransactionTimeout:     30 * time.Second,
-	QueueSubmitTimeout:     10 * time.Second,
-	WarnQueueDepthPct:      75,
-	CriticalQueueDepthPct:  95,
-	MaxSubmitStallDuration: 5 * time.Minute,
-	CloseDeadline:          30 * time.Second,
+	WorkerQueueDepth:          1000,
+	EnableReader:              true,
+	EnableWriter:              true,
+	BatchSize:                 200,
+	BatchTimeout:              1 * time.Second,
+	Inline:                    InlineOn,
+	UseContexts:               false,
+	StmtCacheMaxSize:          1000,
+	JobTimeout:                30 * time.Second,
+	TransactionTimeout:        30 * time.Second,
+	QueueSubmitTimeout:        10 * time.Second,
+	WarnQueueDepthPercent:     75,
+	CriticalQueueDepthPercent: 95,
+	MaxSubmitStallDuration:    5 * time.Minute,
+	CloseDeadline:             30 * time.Second,
 }

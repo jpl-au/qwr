@@ -48,9 +48,9 @@ func TestCheckDepth(t *testing.T) {
 				defer events.close()
 
 				a := newActor(nil, 10, events, nil, Options{
-					QueueSubmitTimeout:    time.Second,
-					WarnQueueDepthPct:     70,
-					CriticalQueueDepthPct: 90,
+					QueueSubmitTimeout:        time.Second,
+					WarnQueueDepthPercent:     70,
+					CriticalQueueDepthPercent: 90,
 				})
 
 				captured, mu := captureQueueEvents(events)
@@ -117,9 +117,9 @@ func TestCheckDepth(t *testing.T) {
 				defer events.close()
 
 				a := newActor(nil, 10, events, nil, Options{
-					QueueSubmitTimeout:    time.Second,
-					WarnQueueDepthPct:     -1,
-					CriticalQueueDepthPct: -1,
+					QueueSubmitTimeout:        time.Second,
+					WarnQueueDepthPercent:     -1,
+					CriticalQueueDepthPercent: -1,
 				})
 				captured, mu := captureQueueEvents(events)
 

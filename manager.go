@@ -53,7 +53,7 @@ type Manager struct {
 	readerMu sync.RWMutex
 
 	// Failure routing.
-	scheduler *scheduler     // resubmits retriable failures when they come due; nil unless auto-retry is on
+	scheduler *scheduler     // resubmits retryable failures when they come due; nil unless auto-retry is on
 	routerWg  sync.WaitGroup // waits for the failure-routing goroutine to exit
 
 	// Shutdown.

@@ -59,7 +59,7 @@ func (m *Manager) apply(d disposition) {
 	// really fail are recorded.
 	if len(d.fanOut) > 0 {
 		exhausted := m.retryConfig.AutoRetry && m.scheduler != nil && d.jobErr.Attempt >= m.retryConfig.MaxRetries
-		if !d.jobErr.Retriable() || exhausted {
+		if !d.jobErr.Retryable() || exhausted {
 			m.fanOutInlined(d)
 			return
 		}
@@ -74,7 +74,7 @@ func (m *Manager) apply(d disposition) {
 // handed to the scheduler, which resubmits retryJob when the backoff expires.
 func (m *Manager) routeClassified(jobErr JobError, retryJob job) {
 	// A failure that cannot be retried goes straight to the dead-letter queue.
-	if !jobErr.Retriable() {
+	if !jobErr.Retryable() {
 		m.deadLetter(jobErr)
 		return
 	}

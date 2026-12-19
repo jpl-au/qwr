@@ -52,31 +52,31 @@ func TestOptions(t *testing.T) {
 		{
 			name: "rejects warn queue depth over 100",
 			run: func(t *testing.T) {
-				if _, err := New(testDSN(t), Options{WarnQueueDepthPct: 150}).Open(); err == nil {
-					t.Error("expected Open to reject WarnQueueDepthPct > 100, got nil")
+				if _, err := New(testDSN(t), Options{WarnQueueDepthPercent: 150}).Open(); err == nil {
+					t.Error("expected Open to reject WarnQueueDepthPercent > 100, got nil")
 				}
 			},
 		},
 		{
 			name: "rejects critical queue depth over 100",
 			run: func(t *testing.T) {
-				if _, err := New(testDSN(t), Options{CriticalQueueDepthPct: 150}).Open(); err == nil {
-					t.Error("expected Open to reject CriticalQueueDepthPct > 100, got nil")
+				if _, err := New(testDSN(t), Options{CriticalQueueDepthPercent: 150}).Open(); err == nil {
+					t.Error("expected Open to reject CriticalQueueDepthPercent > 100, got nil")
 				}
 			},
 		},
 		{
 			name: "rejects warn above critical",
 			run: func(t *testing.T) {
-				if _, err := New(testDSN(t), Options{WarnQueueDepthPct: 90, CriticalQueueDepthPct: 50}).Open(); err == nil {
-					t.Error("expected Open to reject WarnQueueDepthPct > CriticalQueueDepthPct, got nil")
+				if _, err := New(testDSN(t), Options{WarnQueueDepthPercent: 90, CriticalQueueDepthPercent: 50}).Open(); err == nil {
+					t.Error("expected Open to reject WarnQueueDepthPercent > CriticalQueueDepthPercent, got nil")
 				}
 			},
 		},
 		{
 			name: "accepts valid queue depth thresholds",
 			run: func(t *testing.T) {
-				mgr, err := New(testDSN(t), Options{WarnQueueDepthPct: 60, CriticalQueueDepthPct: 90}).Open()
+				mgr, err := New(testDSN(t), Options{WarnQueueDepthPercent: 60, CriticalQueueDepthPercent: 90}).Open()
 				if err != nil {
 					t.Fatalf("valid thresholds rejected: %v", err)
 				}
@@ -150,8 +150,8 @@ func TestBuilder(t *testing.T) {
 					StmtCacheMaxSize(50).
 					TransactionTimeout(9 * time.Second).
 					QueueSubmitTimeout(3 * time.Second).
-					WarnQueueDepthPct(60).
-					CriticalQueueDepthPct(85).
+					WarnQueueDepthPercent(60).
+					CriticalQueueDepthPercent(85).
 					MaxSubmitStallDuration(2 * time.Minute).
 					CloseDeadline(15 * time.Second).
 					UsePreparedStatements(true).
@@ -177,8 +177,8 @@ func TestBuilder(t *testing.T) {
 					{"StmtCacheMaxSize", o.StmtCacheMaxSize, 50},
 					{"TransactionTimeout", o.TransactionTimeout, 9 * time.Second},
 					{"QueueSubmitTimeout", o.QueueSubmitTimeout, 3 * time.Second},
-					{"WarnQueueDepthPct", o.WarnQueueDepthPct, 60},
-					{"CriticalQueueDepthPct", o.CriticalQueueDepthPct, 85},
+					{"WarnQueueDepthPercent", o.WarnQueueDepthPercent, 60},
+					{"CriticalQueueDepthPercent", o.CriticalQueueDepthPercent, 85},
 					{"MaxSubmitStallDuration", o.MaxSubmitStallDuration, 2 * time.Minute},
 					{"CloseDeadline", o.CloseDeadline, 15 * time.Second},
 					{"UsePreparedStatements", o.UsePreparedStatements, true},

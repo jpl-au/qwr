@@ -28,7 +28,7 @@ type routingCase struct {
 
 func routingCases() []routingCase {
 	terminal := codedError{code: 19, msg: "UNIQUE constraint failed"}
-	retriable := codedError{code: 5, msg: "database is locked"}
+	retryable := codedError{code: 5, msg: "database is locked"}
 
 	return []routingCase{
 		{
@@ -49,17 +49,17 @@ func routingCases() []routingCase {
 			},
 		},
 		{
-			name: "query/retriable reaches backlog only",
+			name: "query/retryable reaches backlog only",
 			setup: func(t *testing.T, m *Manager) (job, jobResult, DispatchMode) {
-				q := query{id: "q-retriable", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{2}}
-				return bareQuery{query: q}, jobResult{id: q.id, err: retriable}, DispatchAsync
+				q := query{id: "q-retryable", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{2}}
+				return bareQuery{query: q}, jobResult{id: q.id, err: retryable}, DispatchAsync
 			},
 			check: func(t *testing.T, m *Manager, j job) {
-				if _, found := m.RetryByID("q-retriable"); !found {
-					t.Error("retriable query failure missing from the retry backlog")
+				if _, found := m.RetryByID("q-retryable"); !found {
+					t.Error("retryable query failure missing from the retry backlog")
 				}
-				if _, found := m.ErrorByID("q-retriable"); found {
-					t.Error("retriable query failure also dead-lettered; it must be in one queue only")
+				if _, found := m.ErrorByID("q-retryable"); found {
+					t.Error("retryable query failure also dead-lettered; it must be in one queue only")
 				}
 			},
 		},
@@ -110,7 +110,7 @@ func routingCases() []routingCase {
 			name: "operation/dead-letters with no statements and never retries",
 			setup: func(t *testing.T, m *Manager) (job, jobResult, DispatchMode) {
 				op := &opJob{jobID: "op-1", events: m.events}
-				return op, jobResult{id: "op-1", err: retriable}, DispatchAsync
+				return op, jobResult{id: "op-1", err: retryable}, DispatchAsync
 			},
 			check: func(t *testing.T, m *Manager, j job) {
 				je := mustDeadLetter(t, m, "op-1")
@@ -172,7 +172,7 @@ func routingCases() []routingCase {
 				a := query{id: "nr-a", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{60}}
 				b := query{id: "nr-b", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{61}}
 				bj := batchJob{id: "batch-noresult", Queries: []query{a, b}}
-				return bareBatch{batch: bj}, jobResult{id: bj.id, err: retriable}, DispatchAsync
+				return bareBatch{batch: bj}, jobResult{id: bj.id, err: retryable}, DispatchAsync
 			},
 			check: func(t *testing.T, m *Manager, j job) {
 				mustDeadLetter(t, m, "nr-a")
@@ -266,7 +266,7 @@ func TestRoute(t *testing.T) {
 			},
 		},
 		{
-			name: "sync ignored and async retriable captured across backends",
+			name: "sync ignored and async retryable captured across backends",
 			run: func(t *testing.T) {
 				eachBackend(t, func(t *testing.T, dsn string) {
 					mgr, err := New(dsn).
@@ -282,7 +282,7 @@ func TestRoute(t *testing.T) {
 					injectFailure(mgr, "2", DispatchAsync, busy)
 
 					if !eventually(func() bool { _, found := mgr.RetryByID("2"); return found }) {
-						t.Error("async retriable failure not captured in retry queue")
+						t.Error("async retryable failure not captured in retry queue")
 					}
 					if _, found := mgr.RetryByID("1"); found {
 						t.Error("sync failure entered retry queue")
@@ -363,8 +363,8 @@ func TestRoute(t *testing.T) {
 				if je.Attempt != 0 {
 					t.Errorf("Attempt = %d, want 0", je.Attempt)
 				}
-				if je.Retriable() {
-					t.Error("constraint failure should not be retriable")
+				if je.Retryable() {
+					t.Error("constraint failure should not be retryable")
 				}
 			},
 		},
@@ -539,7 +539,7 @@ func TestFanOutInlined(t *testing.T) {
 }
 
 // routingManager opens a manager with both failure queues enabled and auto-retry
-// off, so a retriable failure is captured in the backlog and left there rather
+// off, so a retryable failure is captured in the backlog and left there rather
 // than being scheduled and resubmitted mid-assertion.
 func routingManager(t *testing.T) *Manager {
 	t.Helper()

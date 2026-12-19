@@ -340,9 +340,9 @@ func TestEventBus(t *testing.T) {
 				defer events.close()
 
 				a := newActor(nil, 4, events, nil, Options{
-					QueueSubmitTimeout:    100 * time.Millisecond,
-					WarnQueueDepthPct:     25,
-					CriticalQueueDepthPct: 75,
+					QueueSubmitTimeout:        100 * time.Millisecond,
+					WarnQueueDepthPercent:     25,
+					CriticalQueueDepthPercent: 75,
 				})
 
 				stopStarted := make(chan struct{})

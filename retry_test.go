@@ -68,7 +68,7 @@ func TestRetryJob(t *testing.T) {
 				}
 
 				if !eventually(func() bool { _, found := mgr.RetryByID(jobID); return found }) {
-					t.Fatal("retriable failure was not captured")
+					t.Fatal("retryable failure was not captured")
 				}
 
 				if err := mgr.RetryJob(jobID); err != nil && !errors.Is(err, ErrJobNotFound) {
@@ -195,8 +195,8 @@ func TestRetryJob(t *testing.T) {
 				if !eventually(func() bool { _, found := mgr.ErrorByID("manual-ctx-1"); return found }) {
 					t.Fatal("manually replayed ctx-tier job lost its JobTimeout and completed")
 				}
-				if je, _ := mgr.ErrorByID("manual-ctx-1"); je.Retriable() {
-					t.Errorf("timeout failure classified retriable (err=%v); timeouts must be terminal", je.Err)
+				if je, _ := mgr.ErrorByID("manual-ctx-1"); je.Retryable() {
+					t.Errorf("timeout failure classified retryable (err=%v); timeouts must be terminal", je.Err)
 				}
 			},
 		},
@@ -315,7 +315,7 @@ func TestScheduler(t *testing.T) {
 
 					injectFailure(mgr, "1", DispatchAsync, codedError{code: 5, msg: "database is locked"})
 					if !eventually(func() bool { _, found := mgr.RetryByID("1"); return found }) {
-						t.Fatal("retriable failure was not captured/scheduled")
+						t.Fatal("retryable failure was not captured/scheduled")
 					}
 
 					done := make(chan error, 1)
@@ -345,7 +345,7 @@ func TestScheduler(t *testing.T) {
 
 				injectFailure(mgr, "1", DispatchAsync, codedError{code: 5, msg: "database is locked"})
 				if !eventually(func() bool { _, found := mgr.RetryByID("1"); return found }) {
-					t.Fatal("retriable failure was not captured in the retry backlog")
+					t.Fatal("retryable failure was not captured in the retry backlog")
 				}
 
 				if err := mgr.Close(); err != nil {
@@ -540,7 +540,7 @@ func TestScheduler(t *testing.T) {
 					_, dead := mgr.ErrorByID("job-a")
 					return retrying || dead
 				}) {
-					t.Fatal("evicted retriable failure vanished")
+					t.Fatal("evicted retryable failure vanished")
 				}
 			},
 		},
@@ -630,8 +630,8 @@ func TestScheduler(t *testing.T) {
 				if !eventually(func() bool { _, found := mgr.ErrorByID("tier-1"); return found }) {
 					t.Fatal("retried ctx-tier job lost its JobTimeout and completed")
 				}
-				if je, _ := mgr.ErrorByID("tier-1"); je.Retriable() {
-					t.Errorf("timeout failure classified retriable (err=%v); timeouts must be terminal", je.Err)
+				if je, _ := mgr.ErrorByID("tier-1"); je.Retryable() {
+					t.Errorf("timeout failure classified retryable (err=%v); timeouts must be terminal", je.Err)
 				}
 			},
 		},
@@ -737,7 +737,7 @@ func TestCalculateNextRetry(t *testing.T) {
 				var je JobError
 				var found bool
 				if !eventually(func() bool { je, found = mgr.RetryByID("1"); return found }) {
-					t.Fatal("retriable failure not captured in the backlog")
+					t.Fatal("retryable failure not captured in the backlog")
 				}
 				if until := time.Until(je.NextRetry()); until < 30*time.Minute {
 					t.Errorf("NextRetry = %v from now, want at least 30m for a 1h base delay", until)
@@ -762,7 +762,7 @@ func TestCalculateNextRetry(t *testing.T) {
 				var je JobError
 				var found bool
 				if !eventually(func() bool { je, found = mgr.RetryByID("1"); return found }) {
-					t.Fatal("retriable failure not captured in the backlog")
+					t.Fatal("retryable failure not captured in the backlog")
 				}
 				if !je.NextRetry().IsZero() {
 					t.Errorf("NextRetry = %v with auto-retry off, want zero", je.NextRetry())

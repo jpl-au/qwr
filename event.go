@@ -64,11 +64,11 @@ const (
 	// threshold, not per submission. Filter: QueueEvents().
 
 	// EventQueueDepthWarn is emitted when the queue depth first rises to the warn
-	// threshold (WarnQueueDepthPct of WorkerQueueDepth).
+	// threshold (WarnQueueDepthPercent of WorkerQueueDepth).
 	// Fields: Depth, Capacity.
 	EventQueueDepthWarn
 	// EventQueueDepthCritical is emitted when the queue depth first rises to the
-	// critical threshold (CriticalQueueDepthPct of WorkerQueueDepth).
+	// critical threshold (CriticalQueueDepthPercent of WorkerQueueDepth).
 	// Fields: Depth, Capacity.
 	EventQueueDepthCritical
 	// EventQueueFull is emitted when a submission cannot get onto the queue within
@@ -150,7 +150,7 @@ const (
 	// Filter: RetryEvents(). EventRetryExhausted is also in ErrorEvents().
 
 	// EventRetryScheduled is emitted when a retry is scheduled after a
-	// retriable failure.
+	// retryable failure.
 	// Fields: JobID, Attempt, NextRetry.
 	EventRetryScheduled
 	// EventRetryStarted is emitted when a scheduled retry begins execution.
@@ -415,7 +415,7 @@ type Event struct {
 	// immediate, exponential, linear). Set alongside Err and ErrCategory by
 	// EventJobFailed so a consumer can see how a failure will be retried without
 	// re-classifying it. Zero-valued (RetryStrategyNone) for
-	// successes and non-retriable failures.
+	// successes and non-retryable failures.
 	RetryStrategy RetryStrategy
 
 	// --- Batch context ---

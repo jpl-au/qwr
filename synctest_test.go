@@ -139,7 +139,7 @@ func TestSchedulerStop(t *testing.T) {
 		synctest.Wait()
 
 		if _, found := mgr.RetryByID("1"); !found {
-			t.Fatal("retriable failure was not scheduled")
+			t.Fatal("retryable failure was not scheduled")
 		}
 
 		if err := mgr.Close(); err != nil {

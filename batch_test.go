@@ -334,7 +334,7 @@ func TestBatch(t *testing.T) {
 			},
 		},
 		{
-			name: "inline retriable failure kept whole",
+			name: "inline retryable failure kept whole",
 			run: func(t *testing.T) {
 				mgr := newTestMgr(t, Options{})
 				defer mgr.Close()
@@ -353,11 +353,11 @@ func TestBatch(t *testing.T) {
 					jobResult{id: combined.id, err: codedError{code: 5, msg: "database is locked"}}, DispatchAsync)
 
 				if !eventually(func() bool { _, found := mgr.RetryByID(combined.id); return found }) {
-					t.Error("retriable combined group not captured in retry backlog")
+					t.Error("retryable combined group not captured in retry backlog")
 				}
 				for _, e := range getEvents() {
 					if e.Type == EventBatchInlineFallback {
-						t.Error("unexpected EventBatchInlineFallback for retriable failure")
+						t.Error("unexpected EventBatchInlineFallback for retryable failure")
 						break
 					}
 				}

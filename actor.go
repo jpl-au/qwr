@@ -92,7 +92,7 @@ const (
 )
 
 // completion is a finished job handed to the failure router: the job itself
-// (so a retriable query can be rebuilt), its result, how it was dispatched,
+// (so a retryable query can be rebuilt), its result, how it was dispatched,
 // and how long it ran.
 type completion struct {
 	job      job
@@ -137,18 +137,18 @@ func newActor(db *sql.DB, queueDepth int, events *eventBus, writeCache *stmtCach
 		writeCache:         writeCache,
 		logger:             options.Logger,
 		queueSubmitTimeout: options.QueueSubmitTimeout,
-		warnAt:             depthThreshold(queueDepth, options.WarnQueueDepthPct),
-		criticalAt:         depthThreshold(queueDepth, options.CriticalQueueDepthPct),
+		warnAt:             depthThreshold(queueDepth, options.WarnQueueDepthPercent),
+		criticalAt:         depthThreshold(queueDepth, options.CriticalQueueDepthPercent),
 	}
 }
 
 // depthThreshold converts a percentage of the queue depth into an absolute
 // depth, returning 0 (disabled) for a non-positive percentage.
-func depthThreshold(queueDepth, pct int) int {
-	if pct <= 0 {
+func depthThreshold(queueDepth, percent int) int {
+	if percent <= 0 {
 		return 0
 	}
-	return queueDepth * pct / 100
+	return queueDepth * percent / 100
 }
 
 // Start begins the actor's processing loop.

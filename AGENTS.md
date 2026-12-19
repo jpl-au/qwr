@@ -62,7 +62,7 @@ jobID, err := manager.Query("INSERT INTO t (a) VALUES (?)", 1).Batch()
 
 `Async()` and `Batch()` return `ErrQueueTimeout` if the worker queue stays saturated for the whole `QueueSubmitTimeout` window; always check their returned error. `Submit()` has no error return, so the same timeout surfaces through its handle instead (`handle.Wait()` returns it).
 
-Async failures are captured in two queues: retriable ones in the **retry queue** (optionally auto-retried via `RetryQueue(...)`) and terminal ones in the **dead-letter queue**. This is the universal backstop: even a `Submit()` failure lands in the queue *as well as* resolving the handle, so dropping the handle never loses the error. `Exec()` and `Write()` return their error to the caller directly, so their failures never enter either queue and are never auto-retried.
+Async failures are captured in two queues: retryable ones in the **retry queue** (optionally auto-retried via `RetryQueue(...)`) and terminal ones in the **dead-letter queue**. This is the universal backstop: even a `Submit()` failure lands in the queue *as well as* resolving the handle, so dropping the handle never loses the error. `Exec()` and `Write()` return their error to the caller directly, so their failures never enter either queue and are never auto-retried.
 
 ## Reading Data
 
@@ -179,10 +179,10 @@ if err != nil {
     // Submission failed - query was never queued
     return err
 }
-// Execution failures are checked separately: the retry backlog for retriable
+// Execution failures are checked separately: the retry backlog for retryable
 // failures still pending, the dead-letter queue for terminal ones.
 if jobErr, found := manager.RetryByID(jobID); found {
-    // retriable failure awaiting or within retry
+    // retryable failure awaiting or within retry
 }
 if jobErr, found := manager.ErrorByID(jobID); found {
     // terminal failure

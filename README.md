@@ -65,13 +65,13 @@ result, err := manager.Query("INSERT INTO USERS (name) VALUES (?)", "Jane").Exec
 ```
 
 **Async Write**
-Asynchronous writes are non-blocking. Because there is no immediate error return, failures are captured for inspection and replay: retriable failures go to the retry queue (auto-retried with exponential backoff + jitter when enabled), and terminal failures go to the dead-letter queue. These queues hold async failures only: synchronous `Exec()` and direct `Write()` return their error to the caller and never enter them.
+Asynchronous writes are non-blocking. Because there is no immediate error return, failures are captured for inspection and replay: retryable failures go to the retry queue (auto-retried with exponential backoff + jitter when enabled), and terminal failures go to the dead-letter queue. These queues hold async failures only: synchronous `Exec()` and direct `Write()` return their error to the caller and never enter them.
 
 ```go
 jobID, err := manager.Query("INSERT INTO users (name) VALUES (?)", "Bob").Async()
 ```
 
-Note: a failed async operation is captured in the retry queue (if retriable) or the dead-letter queue (if terminal). Since there's no immediate error return, check those queues (or subscribe to `ErrorEvents()`) to detect failures:
+Note: a failed async operation is captured in the retry queue (if retryable) or the dead-letter queue (if terminal). Since there's no immediate error return, check those queues (or subscribe to `ErrorEvents()`) to detect failures:
 
 ```go
 if jobErr, found := manager.ErrorByID(jobID); found { // terminal failure
@@ -475,8 +475,8 @@ options := qwr.Options{
     TransactionTimeout:     30*time.Second, // Transaction timeout
     QueueSubmitTimeout:     10*time.Second, // Submit-step timeout for every queued verb
     MaxSubmitStallDuration: 5*time.Minute,  // Cap on re-arming a stalled retry submission
-    WarnQueueDepthPct:      75,             // EventQueueDepthWarn threshold (negative disables)
-    CriticalQueueDepthPct:  95,             // EventQueueDepthCritical threshold (negative disables)
+    WarnQueueDepthPercent:      75,             // EventQueueDepthWarn threshold (negative disables)
+    CriticalQueueDepthPercent:  95,             // EventQueueDepthCritical threshold (negative disables)
 
     // Shutdown
     CloseDeadline: 30*time.Second, // Drain bound for Close() (negative waits indefinitely)
@@ -515,8 +515,8 @@ qwr classifies errors:
 
 Failed async writes are captured in two independently-configured queues:
 
-- **Retry queue** - retriable failures (database busy/locked, I/O) awaiting retry, automatic or manual. Ambiguous-outcome failures like timeouts are treated as terminal instead (see retry safety below).
-- **Dead-letter queue** - terminal failures: non-retriable (constraint violations, schema errors), or retriable ones that exhausted their retries.
+- **Retry queue** - retryable failures (database busy/locked, I/O) awaiting retry, automatic or manual. Ambiguous-outcome failures like timeouts are treated as terminal instead (see retry safety below).
+- **Dead-letter queue** - terminal failures: non-retryable (constraint violations, schema errors), or retryable ones that exhausted their retries.
 
 Both are in-memory and bounded by default. Configure them on the builder:
 
@@ -524,7 +524,7 @@ Both are in-memory and bounded by default. Configure them on the builder:
 manager, err := qwr.New("test.db").
     RetryQueue(qwr.RetryQueueConfig{
         MaxSize:    1000,             // in-memory bound; 0 disables the queue
-        AutoRetry:  true,             // resubmit retriable failures with backoff
+        AutoRetry:  true,             // resubmit retryable failures with backoff
         MaxRetries: 3,
         BaseDelay:  30 * time.Second,
         DBPath:     "retry.db",       // optional persistence; "" = in-memory only
@@ -542,9 +542,9 @@ When a config is omitted, the queue defaults to on, in-memory, bounded at 1000; 
 
 Each logged failure records its SQL, parameters (CBOR-encoded), error type and message, attempt count, timestamps, and a reason.
 
-**Retry is opt-in.** With `AutoRetry: true`, each retriable failure schedules its own resubmission using exponential backoff with jitter; no polling is needed. Without it, retriable failures are still captured for manual replay via `RetryJob`. When a failure exhausts its retries, it moves from the retry queue to the dead-letter queue.
+**Retry is opt-in.** With `AutoRetry: true`, each retryable failure schedules its own resubmission using exponential backoff with jitter; no polling is needed. Without it, retryable failures are still captured for manual replay via `RetryJob`. When a failure exhausts its retries, it moves from the retry queue to the dead-letter queue.
 
-**Retry safety (at-least-once).** Most retriable failures (busy/locked) mean the statement never executed, so replaying is safe. A few are ambiguous: timeouts, whose outcome is unknown, are *not* auto-retried at all (they go to the dead-letter queue), and a mid-commit I/O error could in principle have applied. So if a duplicate apply would be harmful, write idempotent SQL (`INSERT OR IGNORE`, UPSERT, a unique constraint) when using `AutoRetry`.
+**Retry safety (at-least-once).** Most retryable failures (busy/locked) mean the statement never executed, so replaying is safe. A few are ambiguous: timeouts, whose outcome is unknown, are *not* auto-retried at all (they go to the dead-letter queue), and a mid-commit I/O error could in principle have applied. So if a duplicate apply would be harmful, write idempotent SQL (`INSERT OR IGNORE`, UPSERT, a unique constraint) when using `AutoRetry`.
 
 Only async failures enter these queues: synchronous `Exec()` and direct `Write()` return their error to the caller.
 
@@ -552,7 +552,7 @@ Only async failures enter these queues: synchronous `Exec()` and direct `Write()
 ```go
 // Terminal failures (dead-letter queue). JobError is a flat record with
 // exported fields: JobID, JobType, Statements, Err, Category, Attempt; plus
-// Age(), Retriable(), Strategy(), and NextRetry() helpers.
+// Age(), Retryable(), Strategy(), and NextRetry() helpers.
 for _, jobErr := range manager.Errors() {
     for _, s := range jobErr.Statements { // one per statement (batch/tx may hold many)
         fmt.Printf("job %s failed: %s %v (category=%s, %s ago)\n",
@@ -565,12 +565,12 @@ if jobErr, found := manager.ErrorByID(jobID); found {
     }
 }
 
-// Retriable failures awaiting retry (retry backlog)
+// Retryable failures awaiting retry (retry backlog)
 for _, jobErr := range manager.Retryable() {
     fmt.Printf("pending retry: %s (strategy=%s)\n", jobErr.String(), jobErr.Strategy())
 }
 if jobErr, found := manager.RetryByID(jobID); found {
-    fmt.Printf("retriable=%t\n", jobErr.Retriable())
+    fmt.Printf("retryable=%t\n", jobErr.Retryable())
 }
 
 // Manually replay a failure from the retry backlog
@@ -620,7 +620,7 @@ INSERT INTO users (name) VALUES (?), (?), (?)   -- "Alice", "Bob", "Charlie"
 
 Batching is **unordered**: statements within and across flush windows may execute in any order. Inlining groups identical INSERTs together (so a statement submitted between two of them runs after both), and a size-triggered flush can overtake a timer flush. Statements whose order matters belong in one transaction, not a batch.
 
-Inlining is a **latency optimisation, not a change to which rows fail**. If a combined group hits a terminal error (e.g. a constraint violation on one row), the router rebuilds the original statements and resubmits them individually (`EventBatchInlineFallback`), so only the offending row is dead-lettered while the good rows commit. A retriable failure (busy/locked) keeps the combined group intact: with auto-retry on it is retried as-is, and with auto-retry off it is captured whole in the retry backlog for manual replay. The combined statement is also chunked to stay within SQLite's bound-parameter limit.
+Inlining is a **latency optimisation, not a change to which rows fail**. If a combined group hits a terminal error (e.g. a constraint violation on one row), the router rebuilds the original statements and resubmits them individually (`EventBatchInlineFallback`), so only the offending row is dead-lettered while the good rows commit. A retryable failure (busy/locked) keeps the combined group intact: with auto-retry on it is retried as-is, and with auto-retry off it is captured whole in the retry backlog for manual replay. The combined statement is also chunked to stay within SQLite's bound-parameter limit.
 
 ## Monitoring
 
@@ -661,7 +661,7 @@ manager.SubscribeFiltered(func(e qwr.Event) {
 }, qwr.QueueEvents())
 ```
 
-The warn and critical thresholds default to 75% and 95% of `WorkerQueueDepth`; set `WarnQueueDepthPct` / `CriticalQueueDepthPct` to tune them, or to a negative value to disable an event. They are state-edge events (one per crossing), not per-submission, so they will not spam under oscillation.
+The warn and critical thresholds default to 75% and 95% of `WorkerQueueDepth`; set `WarnQueueDepthPercent` / `CriticalQueueDepthPercent` to tune them, or to a negative value to disable an event. They are state-edge events (one per crossing), not per-submission, so they will not spam under oscillation.
 
 ### Observer Performance & Safety
 

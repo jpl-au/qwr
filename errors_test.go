@@ -161,16 +161,16 @@ func TestClassifyError(t *testing.T) {
 				if canceled.Category != ErrorCategoryCanceled {
 					t.Errorf("context.Canceled: got category %s, want %s", canceled.Category, ErrorCategoryCanceled)
 				}
-				if canceled.IsRetriable() {
-					t.Error("context.Canceled classified retriable")
+				if canceled.Retryable() {
+					t.Error("context.Canceled classified retryable")
 				}
 
 				deadline := ClassifyError(fmt.Errorf("exec: %w", context.DeadlineExceeded), "test")
 				if deadline.Category != ErrorCategoryTimeout {
 					t.Errorf("context.DeadlineExceeded: got category %s, want %s", deadline.Category, ErrorCategoryTimeout)
 				}
-				if deadline.IsRetriable() {
-					t.Error("context.DeadlineExceeded classified retriable")
+				if deadline.Retryable() {
+					t.Error("context.DeadlineExceeded classified retryable")
 				}
 			},
 		},
@@ -193,8 +193,8 @@ func TestClassifyError(t *testing.T) {
 			run: func(t *testing.T) {
 				err := fmt.Errorf("%w: %v", ErrJobPanicked, "database is locked")
 				qe := ClassifyError(err, "test")
-				if qe.IsRetriable() {
-					t.Errorf("panic classified as retriable (category %v)", qe.Category)
+				if qe.Retryable() {
+					t.Errorf("panic classified as retryable (category %v)", qe.Category)
 				}
 				if qe.Category != ErrorCategoryInternal {
 					t.Errorf("category = %v, want %v", qe.Category, ErrorCategoryInternal)

@@ -15,10 +15,10 @@ type QueueConfig struct {
 	DBPath string
 }
 
-// RetryQueueConfig configures the queue of retriable async failures (the retry
+// RetryQueueConfig configures the queue of retryable async failures (the retry
 // backlog), including whether and how they are automatically resubmitted.
 type RetryQueueConfig struct {
-	// MaxSize bounds the in-memory retry backlog. 0 disables it: retriable
+	// MaxSize bounds the in-memory retry backlog. 0 disables it: retryable
 	// failures surface via EventJobFailed but are neither retained nor retried.
 	MaxSize int
 
@@ -26,7 +26,7 @@ type RetryQueueConfig struct {
 	// QueueConfig.DBPath. Empty keeps the backlog in-memory only.
 	DBPath string
 
-	// AutoRetry resubmits retriable failures automatically with exponential
+	// AutoRetry resubmits retryable failures automatically with exponential
 	// backoff. When false, failures are still captured for manual RetryJob.
 	AutoRetry bool
 

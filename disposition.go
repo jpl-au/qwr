@@ -14,13 +14,13 @@ type disposition struct {
 	// jobErr is the record filed in the retry backlog or the dead-letter queue.
 	jobErr JobError
 
-	// retry resubmits this failure if it is retriable and attempts remain. Nil
+	// retry resubmits this failure if it is retryable and attempts remain. Nil
 	// for shapes that are never resubmitted automatically.
 	retry job
 
 	// terminal files the record in the dead-letter queue whatever the error
 	// classification says. It marks a failure that must never be resubmitted
-	// even though it looks retriable: a statement a panic touched, whose fate is
+	// even though it looks retryable: a statement a panic touched, whose fate is
 	// unknown, or a heavyweight one-shot that is not replayed.
 	terminal bool
 
@@ -100,7 +100,7 @@ func (j ctxTxFunc) dispositions(jobResult, time.Duration) []disposition { return
 // The record carries no retry strategy, so it would dead-letter even without
 // the terminal flag. The flag is kept because that is incidental: it states the
 // rule here rather than resting on an unset field elsewhere, and a later change
-// that gave operation records a strategy would otherwise make them retriable by
+// that gave operation records a strategy would otherwise make them retryable by
 // accident.
 func (o *opJob) dispositions(res jobResult, elapsed time.Duration) []disposition {
 	return []disposition{{

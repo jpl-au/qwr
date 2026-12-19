@@ -339,8 +339,8 @@ func (je JobError) Age() time.Duration {
 	return time.Since(je.timestamp)
 }
 
-// Retriable reports whether the failure was classified as retriable.
-func (je JobError) Retriable() bool {
+// Retryable reports whether the failure was classified as retryable.
+func (je JobError) Retryable() bool {
 	return je.strategy != RetryStrategyNone
 }
 
@@ -359,7 +359,7 @@ func (je JobError) NextRetry() time.Time {
 
 // maxRetryDelay caps the exponential backoff. It stops the computed delay from
 // overflowing time.Duration (int64 nanoseconds) at high retry counts and bounds
-// how long a retriable job waits between attempts.
+// how long a retryable job waits between attempts.
 const maxRetryDelay = time.Hour
 
 // calculateNextRetry sets the next retry time according to the record's retry

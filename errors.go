@@ -164,8 +164,8 @@ func (e *ClassifiedError) Unwrap() error {
 	return e.Original
 }
 
-// IsRetriable reports whether the error should be retried.
-func (e *ClassifiedError) IsRetriable() bool {
+// Retryable reports whether the error should be retried.
+func (e *ClassifiedError) Retryable() bool {
 	return e.Strategy != RetryStrategyNone
 }
 
@@ -247,7 +247,7 @@ func ClassifyError(err error, operation string) *ClassifiedError {
 	// it may already have applied, so auto-retrying could double-apply (the
 	// same reasoning as SQLITE_INTERRUPT). Checked by sentinel because the
 	// panic text is arbitrary; message matching could otherwise classify a
-	// panic that happens to mention a lock as retriable.
+	// panic that happens to mention a lock as retryable.
 	if errors.Is(err, ErrJobPanicked) {
 		return newClassifiedError(err, ErrorCategoryInternal, RetryStrategyNone, operation)
 	}
@@ -308,7 +308,7 @@ func classifySQLiteCode(code int, err error, operation string) *ClassifiedError 
 
 	case sqliteInterrupt:
 		// Ambiguous outcome: an interrupted statement may already have
-		// committed, so auto-retrying it could double-apply. Not retriable.
+		// committed, so auto-retrying it could double-apply. Not retryable.
 		return newClassifiedError(err, ErrorCategoryTimeout, RetryStrategyNone, operation).
 			WithContext("sqlite_code", code)
 
@@ -345,7 +345,7 @@ func classifyByMessage(err error, operation string) *ClassifiedError {
 	// Context cancellation and timeout errors, for drivers that stringify the
 	// sentinel rather than wrapping it. Ambiguous outcome either way: the
 	// interrupted write may already have committed, so auto-retrying it could
-	// double-apply. Not retriable.
+	// double-apply. Not retryable.
 	if strings.Contains(errMsg, "context") {
 		if strings.Contains(errMsg, "canceled") || strings.Contains(errMsg, "cancelled") {
 			return newClassifiedError(err, ErrorCategoryCanceled, RetryStrategyNone, operation)

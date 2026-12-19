@@ -270,7 +270,7 @@
 //
 // # Error Handling
 //
-// Failed async writes are captured in two queues: retriable failures in the
+// Failed async writes are captured in two queues: retryable failures in the
 // retry queue (resubmitted automatically when AutoRetry is set, or replayed
 // manually via RetryJob) and terminal failures in the dead-letter queue.
 // Configure them with RetryQueue and ErrorQueue; both are in-memory and bounded

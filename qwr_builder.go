@@ -257,18 +257,18 @@ func (mb *Builder) QueueSubmitTimeout(d time.Duration) *Builder {
 	return mb
 }
 
-// WarnQueueDepthPct sets the percentage of the queue depth at which
+// WarnQueueDepthPercent sets the percentage of the queue depth at which
 // EventQueueDepthWarn fires (and EventQueueDrained when depth falls back below
 // it). Set negative to disable. Default: 75.
-func (mb *Builder) WarnQueueDepthPct(pct int) *Builder {
-	mb.m.options.WarnQueueDepthPct = pct
+func (mb *Builder) WarnQueueDepthPercent(percent int) *Builder {
+	mb.m.options.WarnQueueDepthPercent = percent
 	return mb
 }
 
-// CriticalQueueDepthPct sets the percentage of the queue depth at which
+// CriticalQueueDepthPercent sets the percentage of the queue depth at which
 // EventQueueDepthCritical fires. Set negative to disable. Default: 95.
-func (mb *Builder) CriticalQueueDepthPct(pct int) *Builder {
-	mb.m.options.CriticalQueueDepthPct = pct
+func (mb *Builder) CriticalQueueDepthPercent(percent int) *Builder {
+	mb.m.options.CriticalQueueDepthPercent = percent
 	return mb
 }
 
@@ -433,7 +433,7 @@ func (mb *Builder) Attach(alias, path string, p ...*profile.Profile) *Builder {
 	return mb
 }
 
-// RetryQueue configures the queue of retriable async failures (the retry
+// RetryQueue configures the queue of retryable async failures (the retry
 // backlog), including whether they are automatically resubmitted. A zero
 // MaxSize disables it. Omit to use the default: in-memory, bounded, no
 // auto-retry. Works with both New() and NewSQL().
@@ -444,7 +444,7 @@ func (mb *Builder) RetryQueue(c RetryQueueConfig) *Builder {
 }
 
 // ErrorQueue configures the dead-letter queue of terminal async failures
-// (non-retriable, or retries exhausted). A zero MaxSize disables it. Omit to
+// (non-retryable, or retries exhausted). A zero MaxSize disables it. Omit to
 // use the default: in-memory, bounded. Works with both New() and NewSQL().
 func (mb *Builder) ErrorQueue(c QueueConfig) *Builder {
 	mb.errorQueueConfig = c
