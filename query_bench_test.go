@@ -20,7 +20,9 @@ func BenchmarkQuery(b *testing.B) {
 			name: "write",
 			run: func(b *testing.B, manager *Manager) {
 				for b.Loop() {
-					manager.Query("INSERT INTO bench (name) VALUES (?)", "alice").Write()
+					if _, err := manager.Query("INSERT INTO bench (name) VALUES (?)", "alice").Write(); err != nil {
+						b.Fatal(err)
+					}
 				}
 			},
 		},
@@ -28,7 +30,9 @@ func BenchmarkQuery(b *testing.B) {
 			name: "write prepared",
 			run: func(b *testing.B, manager *Manager) {
 				for b.Loop() {
-					manager.Query("INSERT INTO bench (name) VALUES (?)", "alice").Prepared().Write()
+					if _, err := manager.Query("INSERT INTO bench (name) VALUES (?)", "alice").Prepared().Write(); err != nil {
+						b.Fatal(err)
+					}
 				}
 			},
 		},
@@ -37,7 +41,9 @@ func BenchmarkQuery(b *testing.B) {
 			run: func(b *testing.B, manager *Manager) {
 				ctx := b.Context()
 				for b.Loop() {
-					manager.Query("INSERT INTO bench (name) VALUES (?)", "alice").WithContext(ctx).Write()
+					if _, err := manager.Query("INSERT INTO bench (name) VALUES (?)", "alice").WithContext(ctx).Write(); err != nil {
+						b.Fatal(err)
+					}
 				}
 			},
 		},
@@ -45,7 +51,9 @@ func BenchmarkQuery(b *testing.B) {
 			name: "exec",
 			run: func(b *testing.B, manager *Manager) {
 				for b.Loop() {
-					manager.Query("INSERT INTO bench (name) VALUES (?)", "alice").Exec()
+					if _, err := manager.Query("INSERT INTO bench (name) VALUES (?)", "alice").Exec(); err != nil {
+						b.Fatal(err)
+					}
 				}
 			},
 		},
@@ -53,7 +61,9 @@ func BenchmarkQuery(b *testing.B) {
 			name: "exec prepared",
 			run: func(b *testing.B, manager *Manager) {
 				for b.Loop() {
-					manager.Query("INSERT INTO bench (name) VALUES (?)", "alice").Prepared().Exec()
+					if _, err := manager.Query("INSERT INTO bench (name) VALUES (?)", "alice").Prepared().Exec(); err != nil {
+						b.Fatal(err)
+					}
 				}
 			},
 		},
@@ -62,7 +72,9 @@ func BenchmarkQuery(b *testing.B) {
 			run: func(b *testing.B, manager *Manager) {
 				ctx := b.Context()
 				for b.Loop() {
-					manager.Query("INSERT INTO bench (name) VALUES (?)", "alice").WithContext(ctx).Exec()
+					if _, err := manager.Query("INSERT INTO bench (name) VALUES (?)", "alice").WithContext(ctx).Exec(); err != nil {
+						b.Fatal(err)
+					}
 				}
 			},
 		},
@@ -70,7 +82,9 @@ func BenchmarkQuery(b *testing.B) {
 			name: "async",
 			run: func(b *testing.B, manager *Manager) {
 				for b.Loop() {
-					manager.Query("INSERT INTO bench (name) VALUES (?)", "alice").Async()
+					if _, err := manager.Query("INSERT INTO bench (name) VALUES (?)", "alice").Async(); err != nil {
+						b.Fatal(err)
+					}
 				}
 			},
 		},
@@ -78,7 +92,9 @@ func BenchmarkQuery(b *testing.B) {
 			name: "batch",
 			run: func(b *testing.B, manager *Manager) {
 				for b.Loop() {
-					manager.Query("INSERT INTO bench (name) VALUES (?)", "alice").Batch()
+					if _, err := manager.Query("INSERT INTO bench (name) VALUES (?)", "alice").Batch(); err != nil {
+						b.Fatal(err)
+					}
 				}
 			},
 		},
@@ -91,7 +107,9 @@ func BenchmarkQuery(b *testing.B) {
 					if err != nil {
 						b.Fatal(err)
 					}
-					rows.Close()
+					if err := rows.Close(); err != nil {
+						b.Fatal(err)
+					}
 				}
 			},
 		},
@@ -104,7 +122,9 @@ func BenchmarkQuery(b *testing.B) {
 					if err != nil {
 						b.Fatal(err)
 					}
-					rows.Close()
+					if err := rows.Close(); err != nil {
+						b.Fatal(err)
+					}
 				}
 			},
 		},
@@ -118,7 +138,9 @@ func BenchmarkQuery(b *testing.B) {
 					if err != nil {
 						b.Fatal(err)
 					}
-					rows.Close()
+					if err := rows.Close(); err != nil {
+						b.Fatal(err)
+					}
 				}
 			},
 		},
@@ -127,14 +149,19 @@ func BenchmarkQuery(b *testing.B) {
 			seedRows: 100,
 			run: func(b *testing.B, manager *Manager) {
 				for b.Loop() {
-					manager.Query("SELECT id, name FROM bench").ReadClose(func(rows *sql.Rows) error {
+					err := manager.Query("SELECT id, name FROM bench").ReadClose(func(rows *sql.Rows) error {
 						for rows.Next() {
 							var id int
 							var name string
-							rows.Scan(&id, &name)
+							if err := rows.Scan(&id, &name); err != nil {
+								return err
+							}
 						}
-						return nil
+						return rows.Err()
 					})
+					if err != nil {
+						b.Fatal(err)
+					}
 				}
 			},
 		},
@@ -148,7 +175,9 @@ func BenchmarkQuery(b *testing.B) {
 						b.Fatal(err)
 					}
 					var name string
-					row.Scan(&name)
+					if err := row.Scan(&name); err != nil {
+						b.Fatal(err)
+					}
 				}
 			},
 		},
@@ -162,7 +191,9 @@ func BenchmarkQuery(b *testing.B) {
 						b.Fatal(err)
 					}
 					var name string
-					row.Scan(&name)
+					if err := row.Scan(&name); err != nil {
+						b.Fatal(err)
+					}
 				}
 			},
 		},
@@ -171,7 +202,6 @@ func BenchmarkQuery(b *testing.B) {
 	for _, tt := range tests {
 		b.Run(tt.name, func(b *testing.B) {
 			manager := benchManager(b, nil, nil)
-			defer manager.Close()
 			setupBenchTable(b, manager)
 			if tt.seedRows > 0 {
 				seedBenchRows(b, manager, tt.seedRows)

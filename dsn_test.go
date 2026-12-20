@@ -340,7 +340,9 @@ func TestBuildDSN(t *testing.T) {
 				reader, _ := manager.readerPool()
 				tx, err := reader.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: false})
 				if err == nil {
-					tx.Rollback()
+					if rbErr := tx.Rollback(); rbErr != nil {
+						t.Errorf("Rollback: %v", rbErr)
+					}
 					t.Error("a write transaction on the query_only reader succeeded")
 				}
 			},

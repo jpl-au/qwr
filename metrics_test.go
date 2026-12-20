@@ -66,7 +66,9 @@ func TestSubscribeFiltered(t *testing.T) {
 						t.Fatalf("insert %d: %v", i, err)
 					}
 				}
-				manager.WaitForIdle(t.Context())
+				if err := manager.WaitForIdle(t.Context()); err != nil {
+					t.Fatalf("WaitForIdle: %v", err)
+				}
 
 				if got := metrics.completed.Load(); got != 5 {
 					t.Errorf("completed: got %d, want 5", got)
@@ -82,7 +84,9 @@ func TestSubscribeFiltered(t *testing.T) {
 				}
 
 				_, _ = manager.Query("INSERT INTO nonexistent (x) VALUES (1)").Exec()
-				manager.WaitForIdle(t.Context())
+				if err := manager.WaitForIdle(t.Context()); err != nil {
+					t.Fatalf("WaitForIdle: %v", err)
+				}
 
 				if got := metrics.failed.Load(); got != 1 {
 					t.Errorf("failed: got %d, want 1", got)
@@ -113,7 +117,9 @@ func TestSubscribeFiltered(t *testing.T) {
 				if _, err := manager.Query("INSERT INTO users (name) VALUES (?)", "good").Exec(); err != nil {
 					t.Fatalf("insert: %v", err)
 				}
-				manager.WaitForIdle(t.Context())
+				if err := manager.WaitForIdle(t.Context()); err != nil {
+					t.Fatalf("WaitForIdle: %v", err)
+				}
 
 				mu.Lock()
 				if len(errs) != 0 {
@@ -123,7 +129,9 @@ func TestSubscribeFiltered(t *testing.T) {
 
 				badSQL := "INSERT INTO nonexistent_table (x) VALUES (1)"
 				_, _ = manager.Query(badSQL).Exec()
-				manager.WaitForIdle(t.Context())
+				if err := manager.WaitForIdle(t.Context()); err != nil {
+					t.Fatalf("WaitForIdle: %v", err)
+				}
 
 				mu.Lock()
 				defer mu.Unlock()
@@ -179,7 +187,9 @@ func TestSubscribeFiltered(t *testing.T) {
 				if _, err := manager.Query("INSERT INTO users (name) VALUES (?)", "slog_test").Exec(); err != nil {
 					t.Fatalf("insert: %v", err)
 				}
-				manager.WaitForIdle(t.Context())
+				if err := manager.WaitForIdle(t.Context()); err != nil {
+					t.Fatalf("WaitForIdle: %v", err)
+				}
 
 				output := buf.String()
 				if !strings.Contains(output, "query completed") {
@@ -215,7 +225,9 @@ func TestSubscribeFiltered(t *testing.T) {
 						t.Fatalf("insert %d: %v", i, err)
 					}
 				}
-				manager.WaitForIdle(t.Context())
+				if err := manager.WaitForIdle(t.Context()); err != nil {
+					t.Fatalf("WaitForIdle: %v", err)
+				}
 
 				q := queued.Load()
 				d := dequeued.Load()

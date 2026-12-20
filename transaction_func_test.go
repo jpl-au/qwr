@@ -49,7 +49,9 @@ func TestTransactionFunc(t *testing.T) {
 
 				sentinel := errors.New("intentional error")
 				_, err := manager.TransactionFunc(func(tx *sql.Tx) (any, error) {
-					tx.Exec("INSERT INTO users (name) VALUES (?)", "Bob")
+					if _, err := tx.Exec("INSERT INTO users (name) VALUES (?)", "Bob"); err != nil {
+						return nil, err
+					}
 					return nil, sentinel
 				}).Exec()
 				if !errors.Is(err, sentinel) {
@@ -67,7 +69,9 @@ func TestTransactionFunc(t *testing.T) {
 				defer manager.Close()
 				setupTable(t, manager)
 
-				manager.Query("INSERT INTO users (name) VALUES (?)", "seed").Exec()
+				if _, err := manager.Query("INSERT INTO users (name) VALUES (?)", "seed").Exec(); err != nil {
+					t.Fatalf("seed insert: %v", err)
+				}
 
 				result, err := manager.TransactionFunc(func(tx *sql.Tx) (any, error) {
 					var maxID int
@@ -146,7 +150,9 @@ func TestTransactionFunc(t *testing.T) {
 				setupTable(t, manager)
 
 				_, err := manager.TransactionFunc(func(tx *sql.Tx) (any, error) {
-					tx.Exec("INSERT INTO users (name) VALUES (?)", "panic")
+					if _, err := tx.Exec("INSERT INTO users (name) VALUES (?)", "panic"); err != nil {
+						return nil, err
+					}
 					panic("boom")
 				}).Write()
 				if !errors.Is(err, ErrJobPanicked) || !strings.Contains(err.Error(), "panicked") {
@@ -165,7 +171,9 @@ func TestTransactionFunc(t *testing.T) {
 				setupTable(t, manager)
 
 				_, err := manager.TransactionFunc(func(tx *sql.Tx) (any, error) {
-					tx.Exec("INSERT INTO users (name) VALUES (?)", "panic")
+					if _, err := tx.Exec("INSERT INTO users (name) VALUES (?)", "panic"); err != nil {
+						return nil, err
+					}
 					panic("boom")
 				}).Exec()
 				if !errors.Is(err, ErrJobPanicked) || !strings.Contains(err.Error(), "panicked") {

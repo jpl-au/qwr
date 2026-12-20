@@ -621,9 +621,13 @@ func TestResetReaderPool(t *testing.T) {
 					}
 					for rows.Next() {
 						var v string
-						rows.Scan(&v)
+						if err := rows.Scan(&v); err != nil {
+							break
+						}
 					}
-					rows.Close()
+					if err := rows.Close(); err != nil {
+						t.Errorf("rows.Close: %v", err)
+					}
 				}
 			}
 		})

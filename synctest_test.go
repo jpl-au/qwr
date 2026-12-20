@@ -28,7 +28,11 @@ func TestActor(t *testing.T) {
 			run: func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					manager := newTestManager(t, Options{})
-					defer manager.Abort()
+					defer func() {
+						if err := manager.Abort(); err != nil {
+							t.Errorf("Abort: %v", err)
+						}
+					}()
 					setupTable(t, manager)
 					getEvents := collectEvents(manager)
 
@@ -96,7 +100,11 @@ func TestActor(t *testing.T) {
 			run: func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					manager := newTestManager(t, Options{})
-					defer manager.Abort()
+					defer func() {
+						if err := manager.Abort(); err != nil {
+							t.Errorf("Abort: %v", err)
+						}
+					}()
 					setupTable(t, manager)
 
 					release := occupyActor(t, manager)
@@ -132,7 +140,11 @@ func TestSchedulerStop(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open: %v", err)
 		}
-		defer manager.Abort()
+		defer func() {
+			if err := manager.Abort(); err != nil {
+				t.Errorf("Abort: %v", err)
+			}
+		}()
 		setupTable(t, manager)
 
 		injectFailure(manager, "1", DispatchAsync, codedError{code: 5, msg: "database is locked"})
@@ -165,7 +177,11 @@ func TestBatchCollector(t *testing.T) {
 					opts.BatchSize = 100
 					opts.BatchTimeout = time.Hour
 					manager := newTestManager(t, opts)
-					defer manager.Abort()
+					defer func() {
+						if err := manager.Abort(); err != nil {
+							t.Errorf("Abort: %v", err)
+						}
+					}()
 					setupTable(t, manager)
 					getEvents := collectEvents(manager)
 
@@ -205,7 +221,11 @@ func TestBatchCollector(t *testing.T) {
 					if err != nil {
 						t.Fatalf("open: %v", err)
 					}
-					defer manager.Abort()
+					defer func() {
+						if err := manager.Abort(); err != nil {
+							t.Errorf("Abort: %v", err)
+						}
+					}()
 					setupTable(t, manager)
 
 					const n = 3

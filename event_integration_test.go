@@ -459,16 +459,24 @@ func TestSubscribe(t *testing.T) {
 					t.Fatal("expected non-zero subscription ID")
 				}
 
-				_, _ = manager.Query("CREATE TABLE test (id INT)").Exec()
-				manager.WaitForIdle(t.Context())
+				if _, err := manager.Query("CREATE TABLE test (id INT)").Exec(); err != nil {
+					t.Fatalf("CREATE TABLE: %v", err)
+				}
+				if err := manager.WaitForIdle(t.Context()); err != nil {
+					t.Fatalf("WaitForIdle: %v", err)
+				}
 				if eventCount.Load() == 0 {
 					t.Error("expected events, got none")
 				}
 
 				manager.Unsubscribe(id)
 				lastCount := eventCount.Load()
-				_, _ = manager.Query("INSERT INTO test (id) VALUES (1)").Exec()
-				manager.WaitForIdle(t.Context())
+				if _, err := manager.Query("INSERT INTO test (id) VALUES (1)").Exec(); err != nil {
+					t.Fatalf("INSERT: %v", err)
+				}
+				if err := manager.WaitForIdle(t.Context()); err != nil {
+					t.Fatalf("WaitForIdle: %v", err)
+				}
 				if eventCount.Load() != lastCount {
 					t.Errorf("received events after Unsubscribe: got %d, want %d", eventCount.Load(), lastCount)
 				}
@@ -492,7 +500,9 @@ func TestSubscribe(t *testing.T) {
 				if _, err := manager.Query("INSERT INTO users (name) VALUES (?)", "observer_test").Exec(); err != nil {
 					t.Fatalf("Query failed: %v", err)
 				}
-				manager.WaitForIdle(t.Context())
+				if err := manager.WaitForIdle(t.Context()); err != nil {
+					t.Fatalf("WaitForIdle: %v", err)
+				}
 
 				mu.Lock()
 				defer mu.Unlock()
@@ -581,7 +591,9 @@ func TestSubscribe(t *testing.T) {
 				if _, err := manager.Query(sqlText, "batch2").Batch(); err != nil {
 					t.Fatalf("batch2: %v", err)
 				}
-				manager.WaitForIdle(t.Context())
+				if err := manager.WaitForIdle(t.Context()); err != nil {
+					t.Fatalf("WaitForIdle: %v", err)
+				}
 
 				mu.Lock()
 				defer mu.Unlock()
@@ -637,8 +649,12 @@ func TestSubscribe(t *testing.T) {
 				manager.Subscribe(func(e Event) { count1.Add(1) })
 				manager.Subscribe(func(e Event) { count2.Add(1) })
 
-				_, _ = manager.Query("SELECT 1").Exec()
-				manager.WaitForIdle(t.Context())
+				if _, err := manager.Query("SELECT 1").Exec(); err != nil {
+					t.Fatalf("SELECT 1: %v", err)
+				}
+				if err := manager.WaitForIdle(t.Context()); err != nil {
+					t.Fatalf("WaitForIdle: %v", err)
+				}
 
 				if count1.Load() == 0 || count1.Load() != count2.Load() {
 					t.Errorf("subscriber mismatch: count1=%d, count2=%d", count1.Load(), count2.Load())

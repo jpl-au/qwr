@@ -56,7 +56,11 @@ func TestClose(t *testing.T) {
 			name: "drains queued jobs cleanly",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{})
-				defer manager.Abort()
+				defer func() {
+					if err := manager.Abort(); err != nil {
+						t.Errorf("Abort: %v", err)
+					}
+				}()
 				setupTable(t, manager)
 
 				const n = 4
@@ -238,10 +242,15 @@ func TestClose(t *testing.T) {
 				releaseOnce()
 
 				select {
-				case <-done:
+				case err := <-done:
+					if !errors.Is(err, context.DeadlineExceeded) {
+						t.Errorf("Close err = %v, want context.DeadlineExceeded", err)
+					}
 				case <-time.After(2 * time.Second):
 					t.Error("Close did not return promptly once the in-flight job finished")
-					<-done
+					if err := <-done; err != nil && !errors.Is(err, context.DeadlineExceeded) {
+						t.Errorf("Close err = %v", err)
+					}
 				}
 
 				events := getEvents()

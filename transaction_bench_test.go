@@ -26,10 +26,13 @@ func BenchmarkTransaction(b *testing.B) {
 			name: "exec",
 			run: func(b *testing.B, manager *Manager) {
 				for b.Loop() {
-					manager.Transaction().
+					_, err := manager.Transaction().
 						Add("INSERT INTO bench (name) VALUES (?)", "alice").
 						Add("INSERT INTO bench (name) VALUES (?)", "bob").
 						Exec()
+					if err != nil {
+						b.Fatal(err)
+					}
 				}
 			},
 		},
@@ -37,10 +40,13 @@ func BenchmarkTransaction(b *testing.B) {
 			name: "write",
 			run: func(b *testing.B, manager *Manager) {
 				for b.Loop() {
-					manager.Transaction().
+					_, err := manager.Transaction().
 						Add("INSERT INTO bench (name) VALUES (?)", "alice").
 						Add("INSERT INTO bench (name) VALUES (?)", "bob").
 						Write()
+					if err != nil {
+						b.Fatal(err)
+					}
 				}
 			},
 		},
@@ -49,11 +55,14 @@ func BenchmarkTransaction(b *testing.B) {
 			run: func(b *testing.B, manager *Manager) {
 				ctx := b.Context()
 				for b.Loop() {
-					manager.Transaction().
+					_, err := manager.Transaction().
 						WithContext(ctx).
 						Add("INSERT INTO bench (name) VALUES (?)", "alice").
 						Add("INSERT INTO bench (name) VALUES (?)", "bob").
 						Exec()
+					if err != nil {
+						b.Fatal(err)
+					}
 				}
 			},
 		},
@@ -62,7 +71,6 @@ func BenchmarkTransaction(b *testing.B) {
 	for _, tt := range tests {
 		b.Run(tt.name, func(b *testing.B) {
 			manager := benchManager(b, nil, nil)
-			defer manager.Close()
 			setupBenchTable(b, manager)
 			tt.run(b, manager)
 		})
@@ -78,11 +86,18 @@ func BenchmarkTransactionFunc(b *testing.B) {
 			name: "exec",
 			run: func(b *testing.B, manager *Manager) {
 				for b.Loop() {
-					manager.TransactionFunc(func(tx *sql.Tx) (any, error) {
-						tx.Exec("INSERT INTO bench (name) VALUES (?)", "alice")
-						tx.Exec("INSERT INTO bench (name) VALUES (?)", "bob")
+					_, err := manager.TransactionFunc(func(tx *sql.Tx) (any, error) {
+						if _, err := tx.Exec("INSERT INTO bench (name) VALUES (?)", "alice"); err != nil {
+							return nil, err
+						}
+						if _, err := tx.Exec("INSERT INTO bench (name) VALUES (?)", "bob"); err != nil {
+							return nil, err
+						}
 						return nil, nil
 					}).Exec()
+					if err != nil {
+						b.Fatal(err)
+					}
 				}
 			},
 		},
@@ -90,11 +105,18 @@ func BenchmarkTransactionFunc(b *testing.B) {
 			name: "write",
 			run: func(b *testing.B, manager *Manager) {
 				for b.Loop() {
-					manager.TransactionFunc(func(tx *sql.Tx) (any, error) {
-						tx.Exec("INSERT INTO bench (name) VALUES (?)", "alice")
-						tx.Exec("INSERT INTO bench (name) VALUES (?)", "bob")
+					_, err := manager.TransactionFunc(func(tx *sql.Tx) (any, error) {
+						if _, err := tx.Exec("INSERT INTO bench (name) VALUES (?)", "alice"); err != nil {
+							return nil, err
+						}
+						if _, err := tx.Exec("INSERT INTO bench (name) VALUES (?)", "bob"); err != nil {
+							return nil, err
+						}
 						return nil, nil
 					}).Write()
+					if err != nil {
+						b.Fatal(err)
+					}
 				}
 			},
 		},
@@ -103,11 +125,18 @@ func BenchmarkTransactionFunc(b *testing.B) {
 			run: func(b *testing.B, manager *Manager) {
 				ctx := b.Context()
 				for b.Loop() {
-					manager.TransactionFunc(func(tx *sql.Tx) (any, error) {
-						tx.Exec("INSERT INTO bench (name) VALUES (?)", "alice")
-						tx.Exec("INSERT INTO bench (name) VALUES (?)", "bob")
+					_, err := manager.TransactionFunc(func(tx *sql.Tx) (any, error) {
+						if _, err := tx.Exec("INSERT INTO bench (name) VALUES (?)", "alice"); err != nil {
+							return nil, err
+						}
+						if _, err := tx.Exec("INSERT INTO bench (name) VALUES (?)", "bob"); err != nil {
+							return nil, err
+						}
 						return nil, nil
 					}).WithContext(ctx).Exec()
+					if err != nil {
+						b.Fatal(err)
+					}
 				}
 			},
 		},
@@ -116,7 +145,6 @@ func BenchmarkTransactionFunc(b *testing.B) {
 	for _, tt := range tests {
 		b.Run(tt.name, func(b *testing.B) {
 			manager := benchManager(b, nil, nil)
-			defer manager.Close()
 			setupBenchTable(b, manager)
 			tt.run(b, manager)
 		})
@@ -140,6 +168,11 @@ func benchManager(b *testing.B, r *profile.Profile, w *profile.Profile) *Manager
 	if err != nil {
 		b.Fatalf("failed to create manager: %v", err)
 	}
+	b.Cleanup(func() {
+		if err := manager.Close(); err != nil {
+			b.Errorf("close bench manager: %v", err)
+		}
+	})
 	return manager
 }
 
