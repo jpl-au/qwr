@@ -120,7 +120,7 @@ func (tf *TransactionFunc) execute(ctx context.Context, db *sql.DB) *Transaction
 		return result
 	}
 
-	val, err := tf.callFn(tx)
+	val, err := tf.call(tx)
 	if err != nil {
 		rollbackTx(tx, tf.manager.options.Logger)
 		result.err = err
@@ -148,10 +148,10 @@ func (tf *TransactionFunc) beginTx(ctx context.Context, db *sql.DB) (*sql.Tx, er
 	return db.BeginTx(ctx, &sql.TxOptions{ReadOnly: false})
 }
 
-// callFn invokes the user callback, converting any panic into an error
+// call invokes the user callback, converting any panic into an error
 // wrapping ErrJobPanicked and logging the stack trace. The caller rolls back
-// the transaction when callFn returns a non-nil error.
-func (tf *TransactionFunc) callFn(tx *sql.Tx) (val any, err error) {
+// the transaction when call returns a non-nil error.
+func (tf *TransactionFunc) call(tx *sql.Tx) (val any, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			loggerOrDefault(tf.manager.options.Logger).Error("qwr: recovered panic in transaction callback",

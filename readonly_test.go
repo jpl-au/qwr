@@ -46,7 +46,7 @@ func journalMode(t *testing.T, path string) string {
 	return mode
 }
 
-func TestInitialiseDatabase(t *testing.T) {
+func TestInitializeDatabase(t *testing.T) {
 	tests := []struct {
 		name string
 		run  func(t *testing.T)

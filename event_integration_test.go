@@ -555,7 +555,7 @@ func TestSubscribe(t *testing.T) {
 				defer manager.Close()
 				setupTable(t, manager)
 
-				var batchFlushed, batchOptimised bool
+				var batchFlushed, batchOptimized bool
 				var mu sync.Mutex
 				manager.SubscribeFiltered(func(e Event) {
 					mu.Lock()
@@ -569,8 +569,8 @@ func TestSubscribe(t *testing.T) {
 							t.Errorf("BatchReason = %q, want size_limit", e.BatchReason)
 						}
 					}
-					if e.Type == EventBatchInlineOptimised {
-						batchOptimised = true
+					if e.Type == EventBatchInlineOptimized {
+						batchOptimized = true
 					}
 				}, BatchEvents())
 
@@ -588,8 +588,8 @@ func TestSubscribe(t *testing.T) {
 				if !batchFlushed {
 					t.Error("EventBatchFlushed not received")
 				}
-				if !batchOptimised {
-					t.Error("EventBatchInlineOptimised not received")
+				if !batchOptimized {
+					t.Error("EventBatchInlineOptimized not received")
 				}
 			},
 		},

@@ -41,8 +41,9 @@ func init() {
 	}
 }
 
-// validateBackupWithCLI uses sqlite3 CLI to validate backup contents.
-func validateBackupWithCLI(t *testing.T, dbPath string, expectedRows int) {
+// verifyBackupFile uses the sqlite3 command-line tool (if installed) to
+// independently verify backup contents.
+func verifyBackupFile(t *testing.T, dbPath string, expectedRows int) {
 	t.Helper()
 
 	if _, err := exec.LookPath("sqlite3"); err != nil {
@@ -122,7 +123,7 @@ func TestBackup(t *testing.T) {
 			}
 			t.Attr("backup_size_bytes", strconv.FormatInt(info.Size(), 10))
 
-			validateBackupWithCLI(t, dest, 100)
+			verifyBackupFile(t, dest, 100)
 
 			backupManager, err := New(dest).Open()
 			if err != nil {

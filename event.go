@@ -34,11 +34,11 @@ const (
 	// Fields: RoutedCount.
 	EventShutdownItemsRouted
 	// EventShutdownComplete is emitted at the end of a clean shutdown, just
-	// before the EventBus itself is closed. This is the last event emitted by a
+	// before the event bus itself is closed. This is the last event emitted by a
 	// Manager that drained cleanly; no events will follow it.
 	EventShutdownComplete
 	// EventShutdownAborted is emitted at the end of an Abort(), just before the
-	// EventBus is closed. It is the last event on the Abort path.
+	// event bus is closed. It is the last event on the Abort path.
 	EventShutdownAborted
 
 	// --- Job lifecycle (worker queue) ---
@@ -101,10 +101,10 @@ const (
 	// EventBatchFlushed is emitted when a batch is flushed for execution.
 	// Fields: BatchID, BatchSize, BatchReason ("size_limit"|"timeout"|"close").
 	EventBatchFlushed
-	// EventBatchInlineOptimised is emitted when inline INSERT combining
+	// EventBatchInlineOptimized is emitted when inline INSERT combining
 	// reduces the number of queries in a batch.
 	// Fields: BatchID, OriginalCount, CombinedCount.
-	EventBatchInlineOptimised
+	EventBatchInlineOptimized
 	// EventBatchInlineFallback is emitted when an inlined INSERT group fails
 	// terminally and the router resubmits the original statements individually.
 	// Fields: OriginalCount, Err, ErrCategory.
@@ -289,7 +289,7 @@ var eventTypeNames = [...]string{
 	EventDirectWriteFailed:          "EventDirectWriteFailed",
 	EventBatchQueryAdded:            "EventBatchQueryAdded",
 	EventBatchFlushed:               "EventBatchFlushed",
-	EventBatchInlineOptimised:       "EventBatchInlineOptimised",
+	EventBatchInlineOptimized:       "EventBatchInlineOptimized",
 	EventBatchInlineFallback:        "EventBatchInlineFallback",
 	EventBatchSubmitted:             "EventBatchSubmitted",
 	EventBatchSubmitFailed:          "EventBatchSubmitFailed",

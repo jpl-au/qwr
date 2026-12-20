@@ -150,7 +150,7 @@ func (bc *batchCollector) dispatchBatch(bj batchJob, reason string) error {
 	if bc.options.Inline == InlineOn && len(bj.Queries) > 1 {
 		if combined, ok := bc.inlineInserts(bj.Queries); ok {
 			bc.events.emit(Event{
-				Type:          EventBatchInlineOptimised,
+				Type:          EventBatchInlineOptimized,
 				BatchID:       bj.id,
 				OriginalCount: len(bj.Queries),
 				CombinedCount: len(combined),

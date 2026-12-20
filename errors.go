@@ -265,17 +265,17 @@ func ClassifyError(err error, operation string) *ClassifiedError {
 
 	// Try structured classification via SQLite error code.
 	if coded, ok := errors.AsType[sqliteErrorCode](err); ok {
-		return classifySQLiteCode(coded.Code(), err, operation)
+		return classifyCode(coded.Code(), err, operation)
 	}
 
 	// Fallback to string matching for drivers that don't expose error codes.
 	return classifyByMessage(err, operation)
 }
 
-// classifySQLiteCode maps a SQLite result code to an error category and retry
+// classifyCode maps a SQLite result code to an error category and retry
 // strategy. Extended error codes encode the primary code in the lower byte,
 // so masking with 0xFF gives us the base category.
-func classifySQLiteCode(code int, err error, operation string) *ClassifiedError {
+func classifyCode(code int, err error, operation string) *ClassifiedError {
 	primary := code & 0xFF
 
 	switch primary {

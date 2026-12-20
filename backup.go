@@ -12,8 +12,9 @@ import (
 	"modernc.org/sqlite"
 )
 
-// backuper is the interface for accessing modernc.org/sqlite's backup methods.
-type backuper interface {
+// backupConn is the driver connection interface exposing modernc.org/sqlite's
+// online backup API.
+type backupConn interface {
 	NewBackup(string) (*sqlite.Backup, error)
 }
 
@@ -234,7 +235,7 @@ func (m *Manager) backupAPI(ctx context.Context, dest string, db *sql.DB) error 
 	defer conn.Close()
 
 	err = conn.Raw(func(dc any) error {
-		bc, ok := dc.(backuper)
+		bc, ok := dc.(backupConn)
 		if !ok {
 			return ErrBackupDriverUnsupported
 		}

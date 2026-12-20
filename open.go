@@ -199,7 +199,7 @@ func (mb *Builder) openWriter(params []dsnParam) error {
 	}
 
 	if mb.m.writer == nil {
-		if err := initialiseDatabase(mb.path, mb.m.writerProfile, params); err != nil {
+		if err := initializeDatabase(mb.path, mb.m.writerProfile, params); err != nil {
 			return fmt.Errorf("failed to initialise database: %w", err)
 		}
 		var err error
@@ -232,7 +232,7 @@ func (mb *Builder) openReader(params []dsnParam) error {
 	if mb.m.reader == nil {
 		// With no writer, the reader profile owns a fresh file's on-disk parameters.
 		if !mb.m.options.EnableWriter {
-			if err := initialiseDatabase(mb.path, mb.m.readerProfile, params); err != nil {
+			if err := initializeDatabase(mb.path, mb.m.readerProfile, params); err != nil {
 				return fmt.Errorf("failed to initialise database: %w", err)
 			}
 		}
@@ -479,10 +479,10 @@ func fileURI(path string, params []dsnParam) string {
 	return u.String()
 }
 
-// initialiseDatabase applies the profile's initialisation-sensitive pragmas
+// initializeDatabase applies the profile's initialisation-sensitive pragmas
 // (page_size, auto_vacuum, journal_mode, in order) on a short-lived plain
 // connection before the pools open.
-func initialiseDatabase(path string, p *profile.Profile, params []dsnParam) error {
+func initializeDatabase(path string, p *profile.Profile, params []dsnParam) error {
 	if memoryDSN(path, params) {
 		return nil
 	}

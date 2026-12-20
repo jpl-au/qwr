@@ -380,7 +380,7 @@ func openErrorLog(path string, logger *slog.Logger) (*sql.DB, error) {
 	}
 
 	p := errorLogProfile()
-	if err := initialiseDatabase(path, p, params); err != nil {
+	if err := initializeDatabase(path, p, params); err != nil {
 		return nil, fmt.Errorf("failed to initialise database: %w", err)
 	}
 	db, _, err := openWithConnector(path, p, params, nil, logger)
