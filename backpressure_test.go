@@ -1,6 +1,7 @@
 package qwr
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -99,7 +100,7 @@ func TestCheckDepth(t *testing.T) {
 				captured, mu := captureQueueEvents(events)
 
 				err := a.enqueue(nil, workItem{job: bareQuery{query: query{SQL: "x"}}, dispatch: DispatchAsync})
-				if err != ErrQueueTimeout {
+				if !errors.Is(err, ErrQueueTimeout) {
 					t.Fatalf("enqueue err = %v, want ErrQueueTimeout", err)
 				}
 

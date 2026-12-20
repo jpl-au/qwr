@@ -277,7 +277,7 @@ func TestAttach(t *testing.T) {
 				_, err = NewSQL(reader, writer).
 					Attach("extra", filepath.Join(t.TempDir(), "extra.db")).
 					Open()
-				if err != ErrAttachNotSupported {
+				if !errors.Is(err, ErrAttachNotSupported) {
 					t.Fatalf("expected ErrAttachNotSupported, got %v", err)
 				}
 			},

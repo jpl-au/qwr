@@ -93,7 +93,9 @@ func TestSubscribe(t *testing.T) {
 				getEvents := collectEvents(manager)
 				defer closeResource(t, manager)
 
-				_, _ = manager.Query("INSERT INTO nonexistent (name) VALUES (?)", "Bob").Write()
+				if _, err := manager.Query("INSERT INTO nonexistent (name) VALUES (?)", "Bob").Write(); err == nil {
+					t.Fatal("expected error inserting into nonexistent table")
+				}
 				if !hasEventType(getEvents(), EventDirectWriteFailed) {
 					t.Error("missing EventDirectWriteFailed")
 				}
@@ -328,7 +330,17 @@ func TestSubscribe(t *testing.T) {
 				}
 				closeResource(t, rows)
 
-				_, _ = manager.Query("SELECT COUNT(*) FROM users").ReadRow()
+				row, err := manager.Query("SELECT COUNT(*) FROM users").ReadRow()
+				if err != nil {
+					t.Fatalf("ReadRow: %v", err)
+				}
+				var count int
+				if err := row.Scan(&count); err != nil {
+					t.Fatalf("Scan: %v", err)
+				}
+				if count != 0 {
+					t.Errorf("count = %d, want 0", count)
+				}
 
 				if readCount.Load() != 2 {
 					t.Errorf("read events = %d, want 2", readCount.Load())
@@ -348,7 +360,10 @@ func TestSubscribe(t *testing.T) {
 					}
 				}, ErrorEvents())
 
-				_, _ = manager.Query("SELECT * FROM nonexistent").Read()
+				if rows, err := manager.Query("SELECT * FROM nonexistent").Read(); err == nil {
+					closeResource(t, rows)
+					t.Fatal("expected error reading nonexistent table")
+				}
 
 				if failCount.Load() != 1 {
 					t.Errorf("reader failure events = %d, want 1", failCount.Load())
@@ -425,7 +440,9 @@ func TestSubscribe(t *testing.T) {
 					mu.Unlock()
 				}, func(et EventType) bool { return et == EventJobFailed })
 
-				_, _ = manager.Query("INSERT INTO nonexistent (x) VALUES (1)").Exec()
+				if _, err := manager.Query("INSERT INTO nonexistent (x) VALUES (1)").Exec(); err == nil {
+					t.Fatal("expected error inserting into nonexistent table")
+				}
 				if err := manager.WaitForIdle(t.Context()); err != nil {
 					t.Fatalf("wait: %v", err)
 				}
@@ -535,7 +552,9 @@ func TestSubscribe(t *testing.T) {
 				}, JobEvents())
 
 				const sqlText = "INSERT INTO users (name) VALUES (?)"
-				_, _ = manager.Query(sqlText, "data_extraction").Exec()
+				if _, err := manager.Query(sqlText, "data_extraction").Exec(); err != nil {
+					t.Fatalf("insert: %v", err)
+				}
 
 				select {
 				case <-done:

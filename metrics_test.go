@@ -83,7 +83,9 @@ func TestSubscribeFiltered(t *testing.T) {
 					t.Errorf("maxExec = %v, want positive", got)
 				}
 
-				_, _ = manager.Query("INSERT INTO nonexistent (x) VALUES (1)").Exec()
+				if _, err := manager.Query("INSERT INTO nonexistent (x) VALUES (1)").Exec(); err == nil {
+					t.Fatal("expected error inserting into nonexistent table")
+				}
 				if err := manager.WaitForIdle(t.Context()); err != nil {
 					t.Fatalf("WaitForIdle: %v", err)
 				}
@@ -128,7 +130,9 @@ func TestSubscribeFiltered(t *testing.T) {
 				mu.Unlock()
 
 				badSQL := "INSERT INTO nonexistent_table (x) VALUES (1)"
-				_, _ = manager.Query(badSQL).Exec()
+				if _, err := manager.Query(badSQL).Exec(); err == nil {
+					t.Fatal("expected error inserting into nonexistent table")
+				}
 				if err := manager.WaitForIdle(t.Context()); err != nil {
 					t.Fatalf("WaitForIdle: %v", err)
 				}
