@@ -26,7 +26,7 @@ func resolvedResult(res jobResult) *pendingResult {
 }
 
 // AsyncResult is the observation-only handle returned by Submit.
-// T is the shape's result type (*QueryResult, *TransactionResult, *OpResult).
+// T is the job type's result type (*QueryResult, *TransactionResult, *OpResult).
 // The handle never changes failure routing: a failed job still lands in the
 // error queue as it would for Async, and the handle is a read-only overlay on
 // top of that. There is no Cancel (lifecycle control is the caller's ctx) and

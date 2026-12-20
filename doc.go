@@ -41,21 +41,21 @@
 //
 // # Two Execution Paths
 //
-// Every job runs on one of two paths, chosen by the caller: the bare
-// (non-context) path and the context-aware path. The split is deliberate and
+// Every job runs on one of two paths, chosen by the caller: the default path
+// (without a context) and the opt-in context path. The split is deliberate and
 // both paths are first-class. Interrupting a SQLite write mid-flight has an
 // ambiguous outcome (the write may or may not have applied), so qwr never
 // imposes cancellation on a job that did not opt in.
 //
-// The bare path is the default. A bare job, once accepted onto the queue, is
-// a promise: it cannot be cancelled, is not subject to [Options.JobTimeout] or
-// [Options.TransactionTimeout], and always runs to completion, even during
-// [Manager.Close].
+// Running without a context is the default. A job on the default path, once
+// accepted onto the queue, is a promise: it cannot be cancelled, is not
+// subject to [Options.JobTimeout] or [Options.TransactionTimeout], and always
+// runs to completion, even during [Manager.Close].
 //
 // The context path is opted into per call (WithContext), manager-wide
 // ([Builder.WithContext]), or via [Options.UseContexts]. A context job gains
 // cancellation (sqlite3_interrupt when running; context.Canceled when queued)
-// and the shape's timeout ([Options.JobTimeout] for queries,
+// and the job type's timeout ([Options.JobTimeout] for queries,
 // [Options.TransactionTimeout] for transactions; heavyweight one-shots such as
 // VACUUM, checkpoints, and backups impose no timeout of their own). Retries of
 // a context job keep their timeout but detach from the submitting request's
@@ -64,8 +64,8 @@
 // Supplying a context and setting [Options.UseContexts] are independent: a
 // supplied context is always used (most specific wins), while UseContexts puts
 // calls with no context onto the context path with a background context so
-// timeouts apply. [QueryBuilder.Batch] always runs bare and refuses a per-call
-// WithContext with [ErrBatchContextNotSupported].
+// timeouts apply. [QueryBuilder.Batch] always runs without a context and
+// refuses a per-call WithContext with [ErrBatchContextNotSupported].
 //
 // # Read Operations
 //

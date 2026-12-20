@@ -79,7 +79,7 @@ func TestClose(t *testing.T) {
 			},
 		},
 		{
-			name: "is idempotent across close shapes",
+			name: "is idempotent across close variants",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{})
 

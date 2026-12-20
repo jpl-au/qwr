@@ -62,7 +62,7 @@ func (m *Manager) Abort() error {
 // so it runs after every write that was queued before it. Each checkpoint is
 // built by the Checkpoint builder and submitted to the actor directly. The
 // public verbs cannot be used here because they refuse work once the closed
-// flag is set. The checkpoint job runs on the bare path, so when the drain
+// flag is set. The checkpoint job runs without a context, so when the drain
 // deadline expires a checkpoint that is still queued is abandoned, but one
 // that is already running is never interrupted. The wait for each checkpoint
 // is bounded by ctx, which is the drain deadline, because the checkpoint

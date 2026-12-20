@@ -82,7 +82,7 @@ jobID, err := manager.Query("INSERT INTO t (a) VALUES (?)", 1).Batch()
 result, err := manager.Query("CREATE TABLE IF NOT EXISTS t (a INTEGER)").Write()
 ```
 
-Add `.Prepared()` before any terminal verb (`Query(...).Prepared().Exec()`) when the same SQL shape executes repeatedly, to reuse statements from the LRU statement cache.
+Add `.Prepared()` before any terminal verb (`Query(...).Prepared().Exec()`) when the same SQL statement executes repeatedly, to reuse statements from the LRU statement cache.
 
 `Async()` and `Batch()` return `ErrQueueTimeout` if the worker queue stays saturated for the whole `QueueSubmitTimeout` window; always check their returned error. `Submit()` has no error return, so the same timeout surfaces through its handle instead (`handle.Wait()` returns it).
 
@@ -287,9 +287,9 @@ manager, err := qwr.New("db.sqlite").WithContext(ctx).Open()
 manager, err := qwr.New("db.sqlite").UseContexts(true).Open()
 ```
 
-A context is the single lifecycle-control lever: supplying one (per-call or manager-level) opts a job into cancellation and the shape's timeout (`JobTimeout` for queries, `TransactionTimeout` for transactions). When cancelled, a ctx-tier job is interrupted: if mid-statement the driver receives `sqlite3_interrupt`, and if still queued it returns `context.Canceled` immediately; either way the failure routes through the normal path. A job submitted with *no* context (and without `UseContexts`) cannot be cancelled and runs to completion.
+A context is the single lifecycle-control lever: supplying one (per-call or manager-level) opts a job into cancellation and the job type's timeout (`JobTimeout` for queries, `TransactionTimeout` for transactions). When cancelled, a context job is interrupted: if mid-statement the driver receives `sqlite3_interrupt`, and if still queued it returns `context.Canceled` immediately; either way the failure routes through the normal path. A job submitted with *no* context (and without `UseContexts`) cannot be cancelled and runs to completion.
 
-A scheduled retry of a ctx-tier job keeps its `JobTimeout` but detaches from the submitting context: the request that queued it is often gone by the time backoff fires, so a dead request context never burns the retry budget. Cancelling a manager-level context while work is still queued or executing emits `EventUncancellableWork` (once, with the remaining depth): bare work continues rather than stopping. Cancelling your context never tears the engine down (that is `Close()` / `Abort()`) and never reaches qwr's internal goroutines.
+A scheduled retry of a context job keeps its `JobTimeout` but detaches from the submitting context: the request that queued it is often gone by the time backoff fires, so a dead request context never burns the retry budget. Cancelling a manager-level context while work is still queued or executing emits `EventUncancellableWork` (once, with the remaining depth): work without a context continues rather than stopping. Cancelling your context never tears the engine down (that is `Close()` / `Abort()`) and never reaches qwr's internal goroutines.
 
 `*AsyncResult` handles from `Submit()` are observation-only: there is no `Cancel()` method. To abort queued work, supply a context at submission; to drop the whole pending batch buffer, call `DiscardBatch()`.
 

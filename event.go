@@ -227,8 +227,8 @@ const (
 	EventWorkerStopped
 	// EventUncancellableWork is emitted once when a manager-level context is
 	// cancelled while work is still queued or executing. That work continues:
-	// cancelling a context never tears the engine down, ctx-tier jobs among it
-	// cancel themselves, and bare (non-context) jobs have no cancellation
+	// cancelling a context never tears the engine down, context jobs among it
+	// cancel themselves, and jobs without a context have no cancellation
 	// lever and run to completion (see the Two Execution Paths section of the
 	// package docs). Fields: Depth (jobs queued or executing at cancellation),
 	// Err (the context's error).

@@ -1,6 +1,6 @@
 // manager_routing.go decides what happens to a failed async job: which failure
 // queue it goes into, whether it is resubmitted, and what is recorded about
-// it. Each job shape describes its own failures (see disposition.go). This
+// it. Each job type describes its own failures (see disposition.go). This
 // file holds the policy that is applied to those descriptions.
 
 package qwr
@@ -38,7 +38,7 @@ func (m *Manager) route(c completion) {
 	}
 }
 
-// apply files one failure that a job shape reported. The shape has already
+// apply files one failure that a job type reported. The job type has already
 // said what failed and what job would retry it. This function decides whether
 // that retry happens.
 func (m *Manager) apply(d disposition) {
@@ -50,7 +50,7 @@ func (m *Manager) apply(d disposition) {
 		return
 	}
 
-	// A combined multi-row INSERT keeps its combined shape while a retry is
+	// A combined multi-row INSERT stays combined while a retry is
 	// still worth making. Splitting it into single rows would send many
 	// statements into a writer that is already under the pressure that caused
 	// the failure. Once the failure cannot be retried, or the retries have run
@@ -149,7 +149,7 @@ func (m *Manager) fanOutInlined(d disposition) {
 		o := orig
 		o.retries = 0
 		o.inlined = nil
-		if err := m.actor.trySubmit(bareQuery{query: o}, DispatchAsync); err != nil {
+		if err := m.actor.trySubmit(queryJob{query: o}, DispatchAsync); err != nil {
 			m.deadLetter(queryJobError(o, err, 0))
 		}
 	}
@@ -206,7 +206,7 @@ func (m *Manager) deadLetterQueries(queries []query, err error) {
 // deadLetterAbandoned records every statement a job would have written, for a
 // job that was abandoned during shutdown. It asks the job for its
 // dispositions, exactly as the failure router does after a real failure, so
-// that each shape describes its failures in one place.
+// that each job type describes its failures in one place.
 //
 // The difference from routing a real failure is that nothing is resubmitted.
 // The writer is shutting down, so a combined multi-row INSERT is recorded as

@@ -35,7 +35,7 @@ var (
 	ErrMemoryPath               = errors.New(":memory: databases are per-connection and cannot be shared across the pool - use file::memory:?cache=shared instead")
 	ErrBuilderConsumed          = errors.New("builder already used: create a new one with New or NewSQL")
 	ErrSharedConnection         = errors.New("NewSQL requires distinct reader and writer connections; pass one *sql.DB and nil the other side to disable it")
-	ErrBatchContextNotSupported = errors.New("batch does not support a per-query context: batch execution runs on the bare path and cannot be cancelled; use Exec, Async, or Submit for context control")
+	ErrBatchContextNotSupported = errors.New("batch does not support a per-query context: batch execution runs without a context and cannot be cancelled; use Exec, Async, or Submit for context control")
 	ErrDSNParamKeyEmpty         = errors.New("DSN parameter key cannot be empty")
 	ErrDSNParamConflict         = errors.New("DSN parameter is set both on the builder and in the database path's own query string: qwr will not guess which one you meant, so remove one of them")
 	ErrDSNParamsNotSupported    = errors.New("NewSQL builds no connection string: TxLock, Immutable, VFS and Param have no DSN to apply to; set these parameters on the *sql.DB you pass in")

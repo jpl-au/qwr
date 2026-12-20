@@ -363,7 +363,7 @@ func TestEventBus(t *testing.T) {
 						<-stopStarted
 						time.Sleep(100 * time.Millisecond)
 
-						item := workItem{job: bareQuery{query: query{SQL: "x", id: nextJobID()}}, dispatch: DispatchAsync}
+						item := workItem{job: queryJob{query: query{SQL: "x", id: nextJobID()}}, dispatch: DispatchAsync}
 						if err := a.enqueue(nil, item); err != nil {
 							t.Logf("handler submit refused: %v", err)
 						}
@@ -371,7 +371,7 @@ func TestEventBus(t *testing.T) {
 				})
 
 				go func() {
-					item := workItem{job: bareQuery{query: query{SQL: "w", id: nextJobID()}}, dispatch: DispatchAsync}
+					item := workItem{job: queryJob{query: query{SQL: "w", id: nextJobID()}}, dispatch: DispatchAsync}
 					if err := a.enqueue(nil, item); err != nil {
 						t.Errorf("first enqueue: %v", err)
 					}

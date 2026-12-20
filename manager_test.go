@@ -81,7 +81,7 @@ func TestWithContext(t *testing.T) {
 			},
 		},
 		{
-			name: "bare job executes to completion without cancellation",
+			name: "job without context executes to completion without cancellation",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{})
 				t.Cleanup(func() { closeResource(t, manager) })
@@ -91,17 +91,17 @@ func TestWithContext(t *testing.T) {
 				releaseOnce := sync.OnceFunc(func() { close(release) })
 				t.Cleanup(releaseOnce)
 
-				id, err := manager.Query("INSERT INTO users (id, name) VALUES (1, 'bare')").Async()
+				id, err := manager.Query("INSERT INTO users (id, name) VALUES (1, 'default')").Async()
 				if err != nil {
 					t.Fatalf("Async: %v", err)
 				}
 				releaseOnce()
 
 				if !eventually(func() bool { return readCount(t, manager, "SELECT COUNT(*) FROM users WHERE id = 1") == 1 }) {
-					t.Fatal("accepted bare job did not execute")
+					t.Fatal("accepted job without context did not execute")
 				}
 				if _, found := manager.ErrorByID(id); found {
-					t.Error("bare job landed in the failure queues despite succeeding")
+					t.Error("job without context landed in the failure queues despite succeeding")
 				}
 			},
 		},

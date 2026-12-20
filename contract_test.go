@@ -8,19 +8,19 @@ import (
 	"github.com/jpl-au/qwr/backup"
 )
 
-// writeShape is one way to submit work through the public API. submitFailing
+// writeCase is one way to submit work through the public API. submitFailing
 // runs a statement guaranteed to fail terminally and returns the job ID the
 // caller was handed, which is the ID the failure must later be findable under.
-type writeShape struct {
+type writeCase struct {
 	name          string
 	submitFailing func(t *testing.T, m *Manager) JobID
 	callerOwns    bool
 }
 
-func writeShapes() []writeShape {
+func writeCases() []writeCase {
 	const dupSQL = "INSERT INTO users (id, name) VALUES (?, ?)"
 
-	return []writeShape{
+	return []writeCase{
 		{
 			name: "query/async",
 			submitFailing: func(t *testing.T, m *Manager) JobID {
@@ -99,7 +99,7 @@ func writeShapes() []writeShape {
 }
 
 func TestErrorByID(t *testing.T) {
-	for _, s := range writeShapes() {
+	for _, s := range writeCases() {
 		t.Run(s.name, func(t *testing.T) {
 			manager := contractManager(t)
 			defer closeResource(t, manager)
@@ -129,7 +129,7 @@ func TestErrorByID(t *testing.T) {
 }
 
 func TestWaitForIdle(t *testing.T) {
-	for _, s := range writeShapes() {
+	for _, s := range writeCases() {
 		t.Run(s.name, func(t *testing.T) {
 			manager := contractManager(t)
 			defer closeResource(t, manager)
@@ -145,13 +145,13 @@ func TestWaitForIdle(t *testing.T) {
 	}
 }
 
-type ctxShape struct {
+type contextCase struct {
 	name    string
 	resolve func(t *testing.T, m *Manager) context.Context
 }
 
-func ctxShapes() []ctxShape {
-	return []ctxShape{
+func contextCases() []contextCase {
+	return []contextCase{
 		{"query", func(t *testing.T, m *Manager) context.Context {
 			qb := m.Query("SELECT 1")
 			defer qb.Release()
@@ -185,7 +185,7 @@ func TestResolveCtx(t *testing.T) {
 		run  func(t *testing.T)
 	}{
 		{
-			name: "opted out stays bare",
+			name: "opted out stays without a context",
 			run: func(t *testing.T) {
 				m := newTestManager(t, contractOptions(false))
 				defer closeResource(t, m)
@@ -236,7 +236,7 @@ func TestResolveCtx(t *testing.T) {
 				if manager.options.UseContexts {
 					t.Error("WithContext turned UseContexts on as a side effect; the two settings must stay independent")
 				}
-				for _, s := range ctxShapes() {
+				for _, s := range contextCases() {
 					if s.resolve(t, manager) == nil {
 						t.Errorf("%s ignored the supplied manager context", s.name)
 					}
@@ -255,7 +255,7 @@ func TestResolveCtx(t *testing.T) {
 				}
 				defer closeResource(t, manager)
 
-				for _, s := range ctxShapes() {
+				for _, s := range contextCases() {
 					if s.resolve(t, manager) == nil {
 						t.Errorf("%s ignored the supplied manager context", s.name)
 					}
@@ -268,18 +268,18 @@ func TestResolveCtx(t *testing.T) {
 		t.Run(tt.name, tt.run)
 	}
 
-	for _, s := range ctxShapes() {
-		t.Run("shape/"+s.name, func(t *testing.T) {
+	for _, s := range contextCases() {
+		t.Run("jobType/"+s.name, func(t *testing.T) {
 			on := newTestManager(t, contractOptions(true))
 			defer closeResource(t, on)
 			if s.resolve(t, on) == nil {
-				t.Error("UseContexts is set but the shape resolved no context; it would run on the bare path")
+				t.Error("UseContexts is set but the job type resolved no context; it would run on the default path")
 			}
 
 			off := newTestManager(t, contractOptions(false))
 			defer closeResource(t, off)
 			if ctx := s.resolve(t, off); ctx != nil {
-				t.Errorf("UseContexts is clear but the shape resolved %v; contexts are opt-in", ctx)
+				t.Errorf("UseContexts is clear but the job type resolved %v; contexts are opt-in", ctx)
 			}
 		})
 	}

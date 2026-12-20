@@ -3,19 +3,19 @@ package qwr
 import "time"
 
 // disposition is one failure a completed job produced: the record to file, and
-// what may be done about it. Each job shape reports its own, so the router
-// applies retry and dead-letter policy without knowing which shape it came from.
+// what may be done about it. Each job type reports its own, so the router
+// applies retry and dead-letter policy without knowing which job type it came from.
 //
-// A shape reports what it knows; the manager decides what happens. A query knows
-// it is one statement, a batch knows which of its members committed, a combined
-// INSERT knows the rows it was built from. None of them know the retry limits or
-// own the queues.
+// Each job type reports what it knows; the manager decides what happens. A
+// query knows it is one statement, a batch knows which of its members
+// committed, a combined INSERT knows the rows it was built from. None of them
+// know the retry limits or own the queues.
 type disposition struct {
 	// jobErr is the record filed in the retry backlog or the dead-letter queue.
 	jobErr JobError
 
 	// retry resubmits this failure if it is retryable and attempts remain. Nil
-	// for shapes that are never resubmitted automatically.
+	// for job types that are never resubmitted automatically.
 	retry job
 
 	// terminal files the record in the dead-letter queue whatever the error
@@ -25,10 +25,10 @@ type disposition struct {
 	terminal bool
 
 	// fanOut holds the statements a combined multi-row INSERT was built from.
-	// Only such a group sets it. The group keeps its combined shape while a
-	// retry is still worth making, and falls back to these originals once the
-	// failure is terminal or the retries are spent, so only rows that really
-	// fail are recorded.
+	// Only such a group sets it. The group stays combined while a retry is
+	// still worth making, and falls back to these originals once the failure
+	// is terminal or the retries are spent, so only rows that really fail are
+	// recorded.
 	fanOut []query
 }
 
@@ -41,32 +41,33 @@ func queryDisposition(q query, runErr error, elapsed time.Duration, retry job) d
 	}
 }
 
-func (j bareQuery) dispositions(res jobResult, elapsed time.Duration) []disposition {
+func (j queryJob) dispositions(res jobResult, elapsed time.Duration) []disposition {
 	return []disposition{queryDisposition(j.query, res.err, elapsed, j.retry())}
 }
 
-func (j ctxQuery) dispositions(res jobResult, elapsed time.Duration) []disposition {
+func (j ctxQueryJob) dispositions(res jobResult, elapsed time.Duration) []disposition {
 	d := queryDisposition(j.query, res.err, elapsed, j.retry())
-	// Record the tier so a manual RetryJob replay rebuilds the job on the path
-	// it failed on instead of silently demoting it to the bare one.
-	d.jobErr.ctxTier = true
-	d.jobErr.ctxTimeout = j.timeout
+	// Record that the job ran with a context so a manual RetryJob replay
+	// rebuilds it on the context path instead of silently demoting it to the
+	// default path.
+	d.jobErr.withContext = true
+	d.jobErr.timeout = j.timeout
 	return []disposition{d}
 }
 
 // txDisposition builds the single grouped record for a failed declarative
 // transaction. A transaction fails as one unit, so its statements are captured
 // together and the whole transaction is what gets retried.
-func txDisposition(j txJob, runErr error, elapsed time.Duration, retry job) disposition {
+func txDisposition(tx *Transaction, runErr error, elapsed time.Duration, retry job) disposition {
 	qwrErr := ClassifyError(runErr, "async_transaction")
 	return disposition{
 		jobErr: JobError{
-			JobID:      j.id(),
+			JobID:      tx.id,
 			JobType:    JobTypeTransaction,
-			Statements: j.statements(),
+			Statements: statementsOf(tx.queries),
 			Err:        runErr,
 			Category:   qwrErr.Category,
-			Attempt:    j.attempt(),
+			Attempt:    tx.retries,
 			timestamp:  time.Now(),
 			duration:   elapsed,
 			strategy:   qwrErr.Strategy,
@@ -75,22 +76,22 @@ func txDisposition(j txJob, runErr error, elapsed time.Duration, retry job) disp
 	}
 }
 
-func (j bareTx) dispositions(res jobResult, elapsed time.Duration) []disposition {
-	return []disposition{txDisposition(j, res.err, elapsed, j.retry())}
+func (j txJob) dispositions(res jobResult, elapsed time.Duration) []disposition {
+	return []disposition{txDisposition(j.tx, res.err, elapsed, j.retry())}
 }
 
-func (j ctxTx) dispositions(res jobResult, elapsed time.Duration) []disposition {
-	d := txDisposition(j, res.err, elapsed, j.retry())
-	d.jobErr.ctxTier = true
+func (j ctxTxJob) dispositions(res jobResult, elapsed time.Duration) []disposition {
+	d := txDisposition(j.tx, res.err, elapsed, j.retry())
+	d.jobErr.withContext = true
 	return []disposition{d}
 }
 
 // dispositions reports none for a callback transaction. qwr never sees the
 // closure's statements, so there is nothing to record or replay; the outcome
 // reaches the caller through the handle alone.
-func (j bareTxFunc) dispositions(jobResult, time.Duration) []disposition { return nil }
+func (j txFuncJob) dispositions(jobResult, time.Duration) []disposition { return nil }
 
-func (j ctxTxFunc) dispositions(jobResult, time.Duration) []disposition { return nil }
+func (j ctxTxFuncJob) dispositions(jobResult, time.Duration) []disposition { return nil }
 
 // dispositions reports one terminal record. An operation carries no statements
 // and is a heavyweight one-shot, so it is captured as the async backstop and
@@ -120,7 +121,7 @@ func (o *opJob) dispositions(res jobResult, elapsed time.Duration) []disposition
 // members succeed and fail independently and are routed the same way: this is
 // the only place that knows a batch result maps back to member statements, or
 // that a member may be a combined INSERT group.
-func (j bareBatch) dispositions(res jobResult, elapsed time.Duration) []disposition {
+func (b batchJob) dispositions(res jobResult, elapsed time.Duration) []disposition {
 	// Batch execution recovers its own panics and always returns a typed result,
 	// so the assertion should always hold. An empty result records every member
 	// below as a backstop, so none can vanish.
@@ -130,7 +131,7 @@ func (j bareBatch) dispositions(res jobResult, elapsed time.Duration) []disposit
 	}
 
 	var out []disposition
-	for i, q := range j.batch.Queries {
+	for i, q := range b.Queries {
 		var qr *QueryResult
 		if i < len(br.Results) {
 			qr = br.Results[i]
@@ -159,7 +160,7 @@ func (j bareBatch) dispositions(res jobResult, elapsed time.Duration) []disposit
 		// on its own is safe.
 		retried := q
 		retried.retries++
-		out = append(out, queryDisposition(q, qr.Error(), elapsed, bareQuery{query: retried}))
+		out = append(out, queryDisposition(q, qr.Error(), elapsed, queryJob{query: retried}))
 	}
 	return out
 }

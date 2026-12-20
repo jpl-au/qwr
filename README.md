@@ -106,7 +106,7 @@ dropped := manager.DiscardBatch()
 
 ### Transactions
 
-Use `Transaction()` for a pre-built list of atomic statements (`AddPrepared()` for repeated SQL shapes), and `TransactionFunc()` when you need interleaved reads and writes on `*sql.Tx`. qwr manages begin, commit, and rollback.
+Use `Transaction()` for a pre-built list of atomic statements (`AddPrepared()` for repeated SQL statements), and `TransactionFunc()` when you need interleaved reads and writes on `*sql.Tx`. qwr manages begin, commit, and rollback.
 
 ```go
 // Declarative transaction (queued)
@@ -153,9 +153,9 @@ err = manager.ReadTransaction(func(tx *sql.Tx) error {
 
 ## Contexts (Opt-In)
 
-Contexts are deliberately opt-in, not opt-out. Without a context, an accepted write runs on the bare path: it cannot be cancelled, ignores `JobTimeout`/`TransactionTimeout`, and always runs to completion. Supply a per-call `.WithContext(ctx)` or manager-level `New(...).WithContext(ctx)` to opt into cancellation (`sqlite3_interrupt`) and timeouts, or `UseContexts(true)` to apply timeouts without a cancelling context.
+Contexts are deliberately opt-in, not opt-out. Without a context, an accepted write runs on the default path: it cannot be cancelled, ignores `JobTimeout`/`TransactionTimeout`, and always runs to completion. Supply a per-call `.WithContext(ctx)` or manager-level `New(...).WithContext(ctx)` to opt into cancellation (`sqlite3_interrupt`) and timeouts, or `UseContexts(true)` to apply timeouts without a cancelling context.
 
-Retries of a context job keep `JobTimeout` but detach from the submitting request's context so a finished request never burns the retry budget. Cancelling a manager-level context while bare work remains emits `EventUncancellableWork` once. `Batch()` always runs bare and rejects a per-call `WithContext` with `ErrBatchContextNotSupported`.
+Retries of a context job keep `JobTimeout` but detach from the submitting request's context so a finished request never burns the retry budget. Cancelling a manager-level context while work without a context remains emits `EventUncancellableWork` once. `Batch()` always runs without a context and rejects a per-call `WithContext` with `ErrBatchContextNotSupported`.
 
 ## Configuration Options
 

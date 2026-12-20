@@ -22,7 +22,7 @@ func captureQueueEvents(events *eventBus) (*[]Event, *sync.Mutex) {
 func enqueueN(t *testing.T, a *actor, n int) {
 	t.Helper()
 	for i := range n {
-		item := workItem{job: bareQuery{query: query{SQL: "x", id: JobID(fmt.Sprintf("job-%d", i))}}, dispatch: DispatchAsync}
+		item := workItem{job: queryJob{query: query{SQL: "x", id: JobID(fmt.Sprintf("job-%d", i))}}, dispatch: DispatchAsync}
 		if err := a.enqueue(nil, item); err != nil {
 			t.Fatalf("enqueue %d: %v", i, err)
 		}
@@ -99,7 +99,7 @@ func TestCheckDepth(t *testing.T) {
 				a := newActor(nil, 0, events, nil, Options{QueueSubmitTimeout: 10 * time.Millisecond})
 				captured, mu := captureQueueEvents(events)
 
-				err := a.enqueue(nil, workItem{job: bareQuery{query: query{SQL: "x"}}, dispatch: DispatchAsync})
+				err := a.enqueue(nil, workItem{job: queryJob{query: query{SQL: "x"}}, dispatch: DispatchAsync})
 				if !errors.Is(err, ErrQueueTimeout) {
 					t.Fatalf("enqueue err = %v, want ErrQueueTimeout", err)
 				}

@@ -112,17 +112,17 @@ func (m *Manager) Query(sql string, args ...any) *QueryBuilder {
 	return qb
 }
 
-// resolveCtx decides whether a piece of work runs on the context path or the
-// bare path, and which context it runs with. Every execution shape (queries,
-// transactions, read transactions, maintenance operations and backups) calls
-// it, so the decision is made in one place.
+// resolveCtx decides whether a piece of work runs on the opt-in context path
+// or the default path, and which context it runs with. Every job type
+// (queries, transactions, read transactions, maintenance operations and
+// backups) calls it, so the decision is made in one place.
 //
 // The most specific context wins. A context given for this call is used
 // first. Otherwise the manager-level context from WithContext is used. If
 // neither was given, the UseContexts option decides: when it is on, the work
-// runs on the context path with a background context, so the shape's timeout
-// still applies. When it is off, resolveCtx returns nil and the work runs on
-// the bare path.
+// runs on the context path with a background context, so the job type's
+// timeout still applies. When it is off, resolveCtx returns nil and the work
+// runs on the default path without a context.
 //
 // Giving a context and setting UseContexts answer two different questions.
 // Giving a context is itself the request to run on the context path.
@@ -130,16 +130,16 @@ func (m *Manager) Query(sql string, args ...any) *QueryBuilder {
 // settings never overlap, the order the builder methods are called in does not
 // matter.
 //
-// The context path grants cancellation, not a deadline. Each shape chooses its
-// own deadline: JobTimeout for a query, TransactionTimeout for a transaction,
-// and no deadline at all for a VACUUM, a checkpoint or a backup. Those
-// operations take as long as the database needs, and a timeout the caller
-// never chose must not cut them off part way. So turning on UseContexts
+// The context path grants cancellation, not a deadline. Each job type chooses
+// its own deadline: JobTimeout for a query, TransactionTimeout for a
+// transaction, and no deadline at all for a VACUUM, a checkpoint or a backup.
+// Those operations take as long as the database needs, and a timeout the
+// caller never chose must not cut them off part way. So turning on UseContexts
 // changes nothing that a caller can observe for them.
 //
 // This decision used to be copied into five places. The copies drifted, and
-// ReadTransaction ended up running with no timeout while every other shape
-// honoured the option. That is why every shape now calls this one function.
+// ReadTransaction ended up running with no timeout while every other job type
+// honoured the option. That is why every job type now calls this one function.
 func (m *Manager) resolveCtx(callCtx context.Context) context.Context {
 	if callCtx != nil {
 		return callCtx
@@ -331,8 +331,8 @@ func (m *Manager) ClearRetryable() {
 // on the same path it failed on, exactly as the scheduler's automatic retries
 // are: an entry from the context path becomes a context job with the timeout
 // the caller chose, but with a fresh background context instead of the
-// original request's context, and an entry from the bare path becomes a bare
-// job.
+// original request's context, and an entry from the default path becomes a
+// job without a context.
 func (m *Manager) RetryJob(jobID JobID) error {
 	if m.closed.Load() {
 		return ErrManagerClosed
@@ -355,8 +355,8 @@ func (m *Manager) RetryJob(jobID JobID) error {
 
 	// A transaction entry is rebuilt as one declarative transaction with every
 	// statement in it. Any other entry is rebuilt as a single query. Both are
-	// rebuilt on the path they failed on, which ctxTier records. A context job
-	// gets a fresh background context rather than the original request's
+	// rebuilt on the path they failed on, which withContext records. A context
+	// job gets a fresh background context rather than the original request's
 	// context, for the same reason a scheduled retry does: the original request
 	// is usually finished by now, and a cancelled context would fail the retry
 	// before it ran.
@@ -374,21 +374,21 @@ func (m *Manager) RetryJob(jobID JobID) error {
 			retries: jobError.Attempt + 1,
 			manager: m,
 		}
-		if jobError.ctxTier {
-			j = ctxTx{tx: tx, ctx: context.Background()}
+		if jobError.withContext {
+			j = ctxTxJob{tx: tx, ctx: context.Background()}
 		} else {
-			j = bareTx{tx: tx}
+			j = txJob{tx: tx}
 		}
 	} else {
 		q := jobError.createRetryQuery()
-		if jobError.ctxTier {
-			timeout := jobError.ctxTimeout
+		if jobError.withContext {
+			timeout := jobError.timeout
 			if timeout <= 0 {
 				timeout = m.options.JobTimeout
 			}
-			j = ctxQuery{query: q, ctx: context.Background(), timeout: timeout}
+			j = ctxQueryJob{query: q, ctx: context.Background(), timeout: timeout}
 		} else {
-			j = bareQuery{query: q}
+			j = queryJob{query: q}
 		}
 	}
 

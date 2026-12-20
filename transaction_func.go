@@ -60,9 +60,9 @@ func (tf *TransactionFunc) Exec() (*TransactionFuncResult, error) {
 
 	var j job
 	if ctx != nil {
-		j = ctxTxFunc{tf: tf, ctx: ctx}
+		j = ctxTxFuncJob{tf: tf, ctx: ctx}
 	} else {
-		j = bareTxFunc{tf: tf}
+		j = txFuncJob{tf: tf}
 	}
 
 	result, err := tf.manager.actor.submitWait(ctx, j, DispatchSync)

@@ -99,7 +99,7 @@ func TestRunJob(t *testing.T) {
 				q1 := query{id: nextJobID(), SQL: "INSERT INTO users (id) VALUES (1)"}
 				q2 := query{id: nextJobID(), SQL: "INSERT INTO users (id) VALUES (2)"}
 				injectCompletion(manager,
-					bareBatch{batch: batchJob{Queries: []query{q1, q2}, id: nextJobID()}},
+					batchJob{Queries: []query{q1, q2}, jobID: nextJobID()},
 					jobResult{err: ErrJobPanicked}, DispatchAsync)
 
 				if !eventually(func() bool {

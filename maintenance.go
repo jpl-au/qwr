@@ -176,7 +176,7 @@ func (op *MaintenanceOp) effectiveCtx() context.Context {
 }
 
 // job builds the actor job. A non-nil ctx runs the statement with ExecContext
-// so the operation is cancellable; otherwise it runs bare.
+// so the operation is cancellable; otherwise it runs without a context.
 func (op *MaintenanceOp) job(ctx context.Context) *opJob {
 	sql := op.sql
 	return &opJob{

@@ -150,7 +150,7 @@ func TestExec(t *testing.T) {
 			},
 		},
 		{
-			name: "bare path ignores JobTimeout",
+			name: "default path ignores JobTimeout",
 			run: func(t *testing.T) {
 				opts := DefaultOptions
 				opts.JobTimeout = time.Millisecond
@@ -159,7 +159,7 @@ func TestExec(t *testing.T) {
 
 				_, err := manager.Query("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c LIMIT 1000000) SELECT count(*) FROM c").Exec()
 				if err != nil {
-					t.Fatalf("bare job failed: %v (JobTimeout must not apply on the non-context path)", err)
+					t.Fatalf("default job failed: %v (JobTimeout must not apply without a context)", err)
 				}
 			},
 		},

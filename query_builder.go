@@ -62,7 +62,7 @@ type QueryBuilder struct {
 // path: it gains cancellation and JobTimeout. Being the most specific context
 // available, it overrides any manager-level one.
 //
-// Batch is the exception. A batched query always executes on the bare path, so
+// Batch is the exception. A batched query always executes without a context, so
 // rather than ignore the context it refuses the combination with
 // ErrBatchContextNotSupported.
 func (qb *QueryBuilder) WithContext(ctx context.Context) *QueryBuilder {
@@ -269,29 +269,29 @@ func (qb *QueryBuilder) effectiveCtx() context.Context {
 	return qb.manager.resolveCtx(qb.ctx)
 }
 
-// queryJob snapshots the builder's query (copying args) and wraps it in the ctx
-// or bare job variant according to ctx.
+// queryJob snapshots the builder's query (copying args) and wraps it in the
+// opt-in context or default query job according to ctx.
 func (qb *QueryBuilder) queryJob(ctx context.Context) job {
 	q := qb.query
 	q.Args = copyArgs(qb.query.Args)
 	if ctx != nil {
-		return ctxQuery{query: q, ctx: ctx, timeout: qb.manager.options.JobTimeout}
+		return ctxQueryJob{query: q, ctx: ctx, timeout: qb.manager.options.JobTimeout}
 	}
-	return bareQuery{query: q}
+	return queryJob{query: q}
 }
 
 // Batch adds the query to a batch for deferred execution.
 //
 // IMPORTANT: batching decouples submission from execution, so a flush runs
 // after the submitting contexts may already be dead. Batch execution
-// therefore always runs on the bare (non-context) path and cannot be
-// cancelled or time-bounded (see the Two Execution Paths section of the
-// package docs). A context attached with WithContext() is an explicit
-// request Batch cannot honour, so it is refused with
-// ErrBatchContextNotSupported rather than silently ignored; use Exec(),
-// Async(), or Submit() for per-query context control. The manager-wide
-// UseContexts option does not trigger the refusal: it is a blanket default,
-// and batch running bare is a documented boundary of it.
+// therefore always runs without a context and cannot be cancelled or
+// time-bounded (see the Two Execution Paths section of the package docs). A
+// context attached with WithContext() is an explicit request Batch cannot
+// honour, so it is refused with ErrBatchContextNotSupported rather than
+// silently ignored; use Exec(), Async(), or Submit() for per-query context
+// control. The manager-wide UseContexts option does not trigger the refusal:
+// it is a blanket default, and batch running without a context is a documented
+// boundary of it.
 func (qb *QueryBuilder) Batch() (JobID, error) {
 	if err := qb.validate(); err != nil {
 		releaseQueryBuilder(qb)

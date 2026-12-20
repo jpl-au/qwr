@@ -16,7 +16,7 @@ type Statement struct {
 }
 
 // JobError is the record of a failed async job, held in the retry backlog or
-// the dead-letter queue. One record shape serves every job shape: Statements
+// the dead-letter queue. One record type serves every job type: Statements
 // carries the job's own statements, so a consumer inspects a single-query,
 // batch, or transaction failure the same way.
 type JobError struct {
@@ -39,14 +39,14 @@ type JobError struct {
 	// Statements alone cannot carry these. Nil for batch/transaction records.
 	source *query
 
-	// ctxTier records that the failed job ran on the context path, and
-	// ctxTimeout the JobTimeout it carried (query entries only; a transaction
-	// takes TransactionTimeout from the manager options at execution). A
-	// manual RetryJob replay uses them to rebuild the job on the tier it
-	// failed on, mirroring the scheduler's automatic retries, instead of
-	// silently demoting it to the bare (uncancellable) path.
-	ctxTier    bool
-	ctxTimeout time.Duration
+	// withContext records that the failed job ran on the context path, and
+	// timeout records the JobTimeout it carried (query entries only; a
+	// transaction takes TransactionTimeout from the manager options at
+	// execution). A manual RetryJob replay uses them to rebuild the job on the
+	// path it failed on, mirroring the scheduler's automatic retries, instead
+	// of silently demoting it to the default (uncancellable) path.
+	withContext bool
+	timeout     time.Duration
 }
 
 // String returns a readable summary of the failure.

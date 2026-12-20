@@ -33,7 +33,7 @@ func injectFailure(manager *Manager, jobID JobID, dispatch DispatchMode, err err
 	// keeps the in-flight count balanced for the synthetic failure.
 	manager.actor.acquire()
 	manager.actor.done <- completion{
-		job:      bareQuery{query: query{id: jobID}},
+		job:      queryJob{query: query{id: jobID}},
 		result:   jobResult{id: jobID, err: err},
 		dispatch: dispatch,
 	}
@@ -41,7 +41,7 @@ func injectFailure(manager *Manager, jobID JobID, dispatch DispatchMode, err err
 
 // injectCompletion pushes a synthetic completion for an arbitrary job through
 // the failure router. It mirrors injectFailure but lets a test choose the job
-// shape (ctx-tier, combined inline group, batch) rather than a bare query.
+// job type (context job, combined inline group, batch) rather than a plain query.
 func injectCompletion(manager *Manager, j job, res jobResult, dispatch DispatchMode) {
 	manager.actor.acquire()
 	manager.actor.done <- completion{job: j, result: res, dispatch: dispatch}

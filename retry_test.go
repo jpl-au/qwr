@@ -62,7 +62,7 @@ func TestRetryJob(t *testing.T) {
 				q := query{id: jobID, SQL: "INSERT INTO users (name) VALUES (?)", Args: []any{"once"}}
 				manager.actor.acquire()
 				manager.actor.done <- completion{
-					job:      bareQuery{query: q},
+					job:      queryJob{query: q},
 					result:   jobResult{id: jobID, err: codedError{code: 5, msg: "database is locked"}},
 					dispatch: DispatchAsync,
 				}
@@ -95,7 +95,7 @@ func TestRetryJob(t *testing.T) {
 				setupTable(t, manager)
 
 				q := query{id: "alias-1", SQL: "INSERT INTO users (id, name) VALUES (?, ?)", Args: []any{1, "alice"}}
-				injectCompletion(manager, bareQuery{query: q},
+				injectCompletion(manager, queryJob{query: q},
 					jobResult{id: q.id, err: codedError{code: 5, msg: "database is locked"}}, DispatchAsync)
 				if !eventually(func() bool { _, found := manager.RetryByID("alias-1"); return found }) {
 					t.Fatal("failure was not captured in the retry backlog")
@@ -156,7 +156,7 @@ func TestRetryJob(t *testing.T) {
 					inlined: []query{row1, row2},
 				}
 
-				injectCompletion(manager, bareQuery{query: combined},
+				injectCompletion(manager, queryJob{query: combined},
 					jobResult{id: combined.id, err: codedError{code: 5, msg: "database is locked"}}, DispatchAsync)
 				if !eventually(func() bool { _, found := manager.RetryByID(combined.id); return found }) {
 					t.Fatal("combined-group failure was not captured in the retry backlog")
@@ -175,14 +175,14 @@ func TestRetryJob(t *testing.T) {
 			},
 		},
 		{
-			name: "preserves context tier JobTimeout",
+			name: "preserves context JobTimeout",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{})
 				defer closeResource(t, manager)
 
 				slow := "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c LIMIT 1000000) SELECT count(*) FROM c"
 				q := query{id: "manual-ctx-1", SQL: slow}
-				injectCompletion(manager, ctxQuery{query: q, ctx: context.Background(), timeout: time.Millisecond},
+				injectCompletion(manager, ctxQueryJob{query: q, ctx: context.Background(), timeout: time.Millisecond},
 					jobResult{id: q.id, err: codedError{code: 5, msg: "database is locked"}}, DispatchAsync)
 
 				if !eventually(func() bool { _, found := manager.RetryByID("manual-ctx-1"); return found }) {
@@ -193,7 +193,7 @@ func TestRetryJob(t *testing.T) {
 				}
 
 				if !eventually(func() bool { _, found := manager.ErrorByID("manual-ctx-1"); return found }) {
-					t.Fatal("manually replayed ctx-tier job lost its JobTimeout and completed")
+					t.Fatal("manually replayed context job lost its JobTimeout and completed")
 				}
 				if je, _ := manager.ErrorByID("manual-ctx-1"); je.Retryable() {
 					t.Errorf("timeout failure classified retryable (err=%v); timeouts must be terminal", je.Err)
@@ -201,7 +201,7 @@ func TestRetryJob(t *testing.T) {
 			},
 		},
 		{
-			name: "preserves context tier TransactionTimeout",
+			name: "preserves context TransactionTimeout",
 			run: func(t *testing.T) {
 				opts := DefaultOptions
 				opts.TransactionTimeout = time.Millisecond
@@ -210,7 +210,7 @@ func TestRetryJob(t *testing.T) {
 
 				slow := "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c LIMIT 1000000) SELECT count(*) FROM c"
 				tx := &Transaction{queries: []query{{SQL: slow}}, id: "manual-tx-1", manager: manager}
-				injectCompletion(manager, ctxTx{tx: tx, ctx: context.Background()},
+				injectCompletion(manager, ctxTxJob{tx: tx, ctx: context.Background()},
 					jobResult{id: "manual-tx-1", err: codedError{code: 5, msg: "database is locked"}}, DispatchAsync)
 
 				if !eventually(func() bool { _, found := manager.RetryByID("manual-tx-1"); return found }) {
@@ -221,7 +221,7 @@ func TestRetryJob(t *testing.T) {
 				}
 
 				if !eventually(func() bool { _, found := manager.ErrorByID("manual-tx-1"); return found }) {
-					t.Fatal("manually replayed ctx-tier transaction lost its TransactionTimeout and committed")
+					t.Fatal("manually replayed context transaction lost its TransactionTimeout and committed")
 				}
 			},
 		},
@@ -299,7 +299,7 @@ func TestScheduler(t *testing.T) {
 				defer s.stop()
 
 				s.schedule(&retryEntry{
-					job:         bareQuery{query: query{id: "1"}},
+					job:         queryJob{query: query{id: "1"}},
 					jobErr:      JobError{JobID: "1"},
 					nextRetryAt: time.Now(),
 				})
@@ -399,7 +399,7 @@ func TestScheduler(t *testing.T) {
 				jobErr := queryJobError(q, errors.New("database is locked"), 0)
 				backlog.store(jobErr)
 				s.schedule(&retryEntry{
-					job:         bareQuery{query: q},
+					job:         queryJob{query: q},
 					jobErr:      jobErr,
 					nextRetryAt: time.Now(),
 				})
@@ -424,7 +424,7 @@ func TestScheduler(t *testing.T) {
 
 				q := query{SQL: "INSERT INTO t (v) VALUES (?)", Args: []any{"r1"}, id: nextJobID()}
 				jobErr := queryJobError(q, errors.New("database is locked"), 0)
-				stale := &retryEntry{job: bareQuery{query: q}, jobErr: jobErr, nextRetryAt: time.Now()}
+				stale := &retryEntry{job: queryJob{query: q}, jobErr: jobErr, nextRetryAt: time.Now()}
 
 				backlog.store(jobErr)
 				backlog.remove(jobErr.JobID)
@@ -468,7 +468,7 @@ func TestScheduler(t *testing.T) {
 				q := query{id: id, SQL: "INSERT INTO users (name) VALUES (?)", Args: []any{"retry-me"}}
 				manager.actor.acquire()
 				manager.actor.done <- completion{
-					job:      bareQuery{query: q},
+					job:      queryJob{query: q},
 					result:   jobResult{id: id, err: codedError{code: 5, msg: "database is locked"}},
 					dispatch: DispatchAsync,
 				}
@@ -508,7 +508,7 @@ func TestScheduler(t *testing.T) {
 				q := query{id: id, SQL: "INSERT INTO t VALUES (1)", retries: 3}
 				manager.actor.acquire()
 				manager.actor.done <- completion{
-					job:      bareQuery{query: q},
+					job:      queryJob{query: q},
 					result:   jobResult{id: id, err: codedError{code: 5, msg: "database is locked"}},
 					dispatch: DispatchAsync,
 				}
@@ -567,7 +567,7 @@ func TestScheduler(t *testing.T) {
 				getEvents := collectEvents(manager)
 
 				q := query{id: "exhausted-1", SQL: "INSERT INTO users (id) VALUES (1)", retries: 2}
-				manager.routeClassified(queryJobError(q, codedError{code: 5, msg: "database is locked"}, 0), bareQuery{query: q})
+				manager.routeClassified(queryJobError(q, codedError{code: 5, msg: "database is locked"}, 0), queryJob{query: q})
 
 				if _, found := manager.ErrorByID("exhausted-1"); !found {
 					t.Fatal("exhausted failure was not dead-lettered")
@@ -590,7 +590,7 @@ func TestScheduler(t *testing.T) {
 			},
 		},
 		{
-			name: "ctx-tier retry detaches from request context",
+			name: "context retry detaches from request context",
 			run: func(t *testing.T) {
 				manager, err := New(testDSN(t), Options{UseContexts: true}).
 					RetryQueue(RetryQueueConfig{MaxSize: 100, AutoRetry: true, MaxRetries: 2, BaseDelay: 50 * time.Millisecond}).
@@ -603,7 +603,7 @@ func TestScheduler(t *testing.T) {
 
 				ctx, cancel := context.WithCancel(context.Background())
 				q := query{id: "ctx-1", SQL: "INSERT INTO users (id, name) VALUES (?, ?)", Args: []any{9, "z"}}
-				injectCompletion(manager, ctxQuery{query: q, ctx: ctx, timeout: 30 * time.Second},
+				injectCompletion(manager, ctxQueryJob{query: q, ctx: ctx, timeout: 30 * time.Second},
 					jobResult{id: q.id, err: codedError{code: 5, msg: "database is locked"}}, DispatchAsync)
 				cancel()
 
@@ -617,12 +617,12 @@ func TestScheduler(t *testing.T) {
 					return false
 				}) {
 					je, found := manager.ErrorByID("ctx-1")
-					t.Fatalf("retry of a ctx-tier job never re-executed: dead-lettered=%v err=%v", found, je.Err)
+					t.Fatalf("retry of a context job never re-executed: dead-lettered=%v err=%v", found, je.Err)
 				}
 			},
 		},
 		{
-			name: "ctx-tier retry preserves JobTimeout",
+			name: "context retry preserves JobTimeout",
 			run: func(t *testing.T) {
 				manager, err := New(testDSN(t)).
 					RetryQueue(RetryQueueConfig{MaxSize: 100, AutoRetry: true, MaxRetries: 2, BaseDelay: 50 * time.Millisecond}).
@@ -633,14 +633,14 @@ func TestScheduler(t *testing.T) {
 				defer closeResource(t, manager)
 
 				slow := "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c LIMIT 1000000) SELECT count(*) FROM c"
-				q := query{id: "tier-1", SQL: slow}
-				injectCompletion(manager, ctxQuery{query: q, ctx: context.Background(), timeout: time.Millisecond},
+				q := query{id: "ctx-1", SQL: slow}
+				injectCompletion(manager, ctxQueryJob{query: q, ctx: context.Background(), timeout: time.Millisecond},
 					jobResult{id: q.id, err: codedError{code: 5, msg: "database is locked"}}, DispatchAsync)
 
-				if !eventually(func() bool { _, found := manager.ErrorByID("tier-1"); return found }) {
-					t.Fatal("retried ctx-tier job lost its JobTimeout and completed")
+				if !eventually(func() bool { _, found := manager.ErrorByID("ctx-1"); return found }) {
+					t.Fatal("retried context job lost its JobTimeout and completed")
 				}
-				if je, _ := manager.ErrorByID("tier-1"); je.Retryable() {
+				if je, _ := manager.ErrorByID("ctx-1"); je.Retryable() {
 					t.Errorf("timeout failure classified retryable (err=%v); timeouts must be terminal", je.Err)
 				}
 			},

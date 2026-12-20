@@ -35,7 +35,7 @@ func routingCases() []routingCase {
 			name: "query/terminal dead-letters under its own ID",
 			setup: func(t *testing.T, m *Manager) (job, jobResult, DispatchMode) {
 				q := query{id: "q-terminal", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{1}}
-				return bareQuery{query: q}, jobResult{id: q.id, err: terminal}, DispatchAsync
+				return queryJob{query: q}, jobResult{id: q.id, err: terminal}, DispatchAsync
 			},
 			check: func(t *testing.T, m *Manager, j job) {
 				je := mustDeadLetter(t, m, "q-terminal")
@@ -52,7 +52,7 @@ func routingCases() []routingCase {
 			name: "query/retryable reaches backlog only",
 			setup: func(t *testing.T, m *Manager) (job, jobResult, DispatchMode) {
 				q := query{id: "q-retryable", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{2}}
-				return bareQuery{query: q}, jobResult{id: q.id, err: retryable}, DispatchAsync
+				return queryJob{query: q}, jobResult{id: q.id, err: retryable}, DispatchAsync
 			},
 			check: func(t *testing.T, m *Manager, j job) {
 				if _, found := m.RetryByID("q-retryable"); !found {
@@ -64,19 +64,19 @@ func routingCases() []routingCase {
 			},
 		},
 		{
-			name: "query/context tier recorded for replay",
+			name: "query/context path recorded for replay",
 			setup: func(t *testing.T, m *Manager) (job, jobResult, DispatchMode) {
 				q := query{id: "q-ctx", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{3}}
-				j := ctxQuery{query: q, ctx: context.Background(), timeout: 7 * time.Second}
+				j := ctxQueryJob{query: q, ctx: context.Background(), timeout: 7 * time.Second}
 				return j, jobResult{id: q.id, err: terminal}, DispatchAsync
 			},
 			check: func(t *testing.T, m *Manager, j job) {
 				je := mustDeadLetter(t, m, "q-ctx")
-				if !je.ctxTier {
-					t.Error("ctxTier not recorded; a manual replay would silently demote the job to the bare path")
+				if !je.withContext {
+					t.Error("withContext not recorded; a manual replay would silently demote the job to the default path")
 				}
-				if je.ctxTimeout != 7*time.Second {
-					t.Errorf("ctxTimeout = %v, want the timeout the caller opted into", je.ctxTimeout)
+				if je.timeout != 7*time.Second {
+					t.Errorf("timeout = %v, want the timeout the caller opted into", je.timeout)
 				}
 			},
 		},
@@ -91,7 +91,7 @@ func routingCases() []routingCase {
 						{SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{11}},
 					},
 				}
-				return bareTx{tx: tx}, jobResult{id: tx.id, err: terminal}, DispatchAsync
+				return txJob{tx: tx}, jobResult{id: tx.id, err: terminal}, DispatchAsync
 			},
 			check: func(t *testing.T, m *Manager, j job) {
 				je := mustDeadLetter(t, m, "tx-1")
@@ -128,16 +128,16 @@ func routingCases() []routingCase {
 			setup: func(t *testing.T, m *Manager) (job, jobResult, DispatchMode) {
 				good := query{id: "b-good", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{20}}
 				bad := query{id: "b-bad", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{21}}
-				bj := batchJob{id: "batch-1", Queries: []query{good, bad}}
+				bj := batchJob{jobID: "batch-1", Queries: []query{good, bad}}
 				res := &batchResult{
-					id: bj.id,
+					id: bj.jobID,
 					Results: []*QueryResult{
 						{id: good.id},
 						{id: bad.id, err: terminal},
 					},
 					err: terminal,
 				}
-				return bareBatch{batch: bj}, jobResult{id: bj.id, err: terminal, value: res}, DispatchAsync
+				return bj, jobResult{id: bj.jobID, err: terminal, value: res}, DispatchAsync
 			},
 			check: func(t *testing.T, m *Manager, j job) {
 				mustDeadLetter(t, m, "b-bad")
@@ -154,9 +154,9 @@ func routingCases() []routingCase {
 			setup: func(t *testing.T, m *Manager) (job, jobResult, DispatchMode) {
 				ran := query{id: "p-ran", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{30}}
 				never := query{id: "p-never", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{31}}
-				bj := batchJob{id: "batch-panic", Queries: []query{ran, never}}
-				res := &batchResult{id: bj.id, Results: []*QueryResult{{id: ran.id}}, err: ErrJobPanicked}
-				return bareBatch{batch: bj}, jobResult{id: bj.id, err: ErrJobPanicked, value: res}, DispatchAsync
+				bj := batchJob{jobID: "batch-panic", Queries: []query{ran, never}}
+				res := &batchResult{id: bj.jobID, Results: []*QueryResult{{id: ran.id}}, err: ErrJobPanicked}
+				return bj, jobResult{id: bj.jobID, err: ErrJobPanicked, value: res}, DispatchAsync
 			},
 			check: func(t *testing.T, m *Manager, j job) {
 				mustDeadLetter(t, m, "p-never")
@@ -171,8 +171,8 @@ func routingCases() []routingCase {
 			setup: func(t *testing.T, m *Manager) (job, jobResult, DispatchMode) {
 				a := query{id: "nr-a", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{60}}
 				b := query{id: "nr-b", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{61}}
-				bj := batchJob{id: "batch-noresult", Queries: []query{a, b}}
-				return bareBatch{batch: bj}, jobResult{id: bj.id, err: retryable}, DispatchAsync
+				bj := batchJob{jobID: "batch-noresult", Queries: []query{a, b}}
+				return bj, jobResult{id: bj.jobID, err: retryable}, DispatchAsync
 			},
 			check: func(t *testing.T, m *Manager, j job) {
 				mustDeadLetter(t, m, "nr-a")
@@ -185,7 +185,7 @@ func routingCases() []routingCase {
 			name: "sync failures are never routed",
 			setup: func(t *testing.T, m *Manager) (job, jobResult, DispatchMode) {
 				q := query{id: "sync-1", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{40}}
-				return bareQuery{query: q}, jobResult{id: q.id, err: terminal}, DispatchSync
+				return queryJob{query: q}, jobResult{id: q.id, err: terminal}, DispatchSync
 			},
 			check: func(t *testing.T, m *Manager, j job) {
 				mustNotBeInRetry(t, m, "sync-1")
@@ -195,14 +195,14 @@ func routingCases() []routingCase {
 			},
 		},
 		{
-			name: "txFunc/bare produces no failure queue entry",
+			name: "txFunc/default produces no failure queue entry",
 			setup: func(t *testing.T, m *Manager) (job, jobResult, DispatchMode) {
-				tf := &TransactionFunc{id: "tf-bare-1", manager: m}
-				return bareTxFunc{tf: tf}, jobResult{id: tf.id, err: ErrManagerClosed}, DispatchAsync
+				tf := &TransactionFunc{id: "tf-default-1", manager: m}
+				return txFuncJob{tf: tf}, jobResult{id: tf.id, err: ErrManagerClosed}, DispatchAsync
 			},
 			check: func(t *testing.T, m *Manager, j job) {
 				if n := len(m.Errors()) + len(m.Retryable()); n != 0 {
-					t.Errorf("bareTxFunc produced %d failure entries, want 0", n)
+					t.Errorf("txFuncJob produced %d failure entries, want 0", n)
 				}
 			},
 		},
@@ -210,11 +210,11 @@ func routingCases() []routingCase {
 			name: "txFunc/ctx produces no failure queue entry",
 			setup: func(t *testing.T, m *Manager) (job, jobResult, DispatchMode) {
 				tf := &TransactionFunc{id: "tf-ctx-1", manager: m}
-				return ctxTxFunc{tf: tf, ctx: t.Context()}, jobResult{id: tf.id, err: ErrManagerClosed}, DispatchAsync
+				return ctxTxFuncJob{tf: tf, ctx: t.Context()}, jobResult{id: tf.id, err: ErrManagerClosed}, DispatchAsync
 			},
 			check: func(t *testing.T, m *Manager, j job) {
 				if n := len(m.Errors()) + len(m.Retryable()); n != 0 {
-					t.Errorf("ctxTxFunc produced %d failure entries, want 0", n)
+					t.Errorf("ctxTxFuncJob produced %d failure entries, want 0", n)
 				}
 			},
 		},
@@ -222,7 +222,7 @@ func routingCases() []routingCase {
 			name: "successful jobs are never routed",
 			setup: func(t *testing.T, m *Manager) (job, jobResult, DispatchMode) {
 				q := query{id: "ok-1", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{50}}
-				return bareQuery{query: q}, jobResult{id: q.id}, DispatchAsync
+				return queryJob{query: q}, jobResult{id: q.id}, DispatchAsync
 			},
 			check: func(t *testing.T, m *Manager, j job) {
 				if n := len(m.Errors()) + len(m.Retryable()); n != 0 {
@@ -271,7 +271,7 @@ func TestRoute(t *testing.T) {
 				}
 
 				m.route(completion{
-					job:      bareQuery{query: combined},
+					job:      queryJob{query: combined},
 					result:   jobResult{id: combined.id, err: codedError{code: 19, msg: "UNIQUE constraint failed"}},
 					dispatch: DispatchAsync,
 				})
@@ -481,10 +481,10 @@ func TestRouteAbandoned(t *testing.T) {
 					Args:    []any{1, "a", 2, "b"},
 					inlined: []query{rowA, rowB},
 				}
-				bj := batchJob{id: "ab-batch", Queries: []query{combined}}
+				bj := batchJob{jobID: "ab-batch", Queries: []query{combined}}
 
 				m.actor.acquire()
-				m.routeAbandoned([]workItem{{job: bareBatch{batch: bj}, dispatch: DispatchAsync}})
+				m.routeAbandoned([]workItem{{job: bj, dispatch: DispatchAsync}})
 
 				for _, id := range []JobID{"ab-a", "ab-b"} {
 					if _, found := m.ErrorByID(id); !found {

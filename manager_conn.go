@@ -104,13 +104,13 @@ func (m *Manager) Attach(alias, path string, p ...*profile.Profile) error {
 func (m *Manager) attachOnWriter(att attachment) error {
 	// The ATTACH runs on the context path when the manager has opted into
 	// contexts, so a stuck ATTACH can be interrupted. The *sql.Conn methods
-	// need a context in every case, so the bare path uses a background context
+	// need a context in every case, so the default path uses a background context
 	// instead of branching on nil. A background context has a nil Done
 	// channel, which makes it exactly as impossible to cancel as passing no
 	// context at all.
 	//
 	// That context governs the ATTACH only, never the wait below. Attach is
-	// the one shape whose outcome the manager records. If the wait were
+	// the one job type whose outcome the manager records. If the wait were
 	// abandoned while the job ran on, the ATTACH could commit on the writer
 	// connection without m.attachments ever learning of it. That is exactly
 	// the phantom attachment the rollback further down exists to prevent.

@@ -1,5 +1,5 @@
 // read_transaction.go provides read-only snapshot transactions on the reader
-// pool. Unlike the writer transaction shapes, these bypass the actor entirely
+// pool. Unlike the writer transactions, these bypass the actor entirely
 // and run concurrently with writes.
 
 package qwr
@@ -73,7 +73,7 @@ func (rt *ReadTransaction) Run() error {
 }
 
 // effectiveCtx resolves the context for this read transaction. A non-nil result
-// applies TransactionTimeout, matching the writer-side transaction shapes.
+// applies TransactionTimeout, matching the writer-side transactions.
 func (rt *ReadTransaction) effectiveCtx() context.Context {
 	return rt.manager.resolveCtx(rt.ctx)
 }
@@ -81,7 +81,7 @@ func (rt *ReadTransaction) effectiveCtx() context.Context {
 // run begins the read-only transaction, invokes the callback (recovering any
 // panic so a misbehaving callback cannot crash the process), and commits or
 // rolls back. When a context is supplied it bounds the transaction with
-// TransactionTimeout; the bare path uses a background context, as reads still
+// TransactionTimeout; the default path uses a background context, as reads still
 // require one to begin a transaction.
 func (rt *ReadTransaction) run(ctx context.Context, reader *sql.DB) (err error) {
 	txCtx := context.Background()

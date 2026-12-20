@@ -12,7 +12,7 @@ import (
 // batchJob represents a collection of queries to be executed as a batch.
 type batchJob struct {
 	Queries   []query
-	id        JobID
+	jobID     JobID
 	stmtCache *stmtCache   // optional cache for prepared statement reuse within the batch
 	logger    *slog.Logger // nil means slog.Default()
 }
@@ -27,7 +27,7 @@ type batchJob struct {
 func (b batchJob) execute(ctx context.Context, db *sql.DB) (result *batchResult) {
 	start := time.Now()
 	result = &batchResult{
-		id:      b.id,
+		id:      b.jobID,
 		Results: make([]*QueryResult, len(b.Queries)),
 	}
 
@@ -39,7 +39,7 @@ func (b batchJob) execute(ctx context.Context, db *sql.DB) (result *batchResult)
 	defer func() {
 		if r := recover(); r != nil {
 			loggerOrDefault(b.logger).Error("qwr: recovered panic in batch execution",
-				"job_id", b.id,
+				"job_id", b.jobID,
 				"statement", statement,
 				"panic", r,
 				"stack", string(debug.Stack()))

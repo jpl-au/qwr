@@ -44,7 +44,7 @@ type dsnParam struct {
 //   - _time_format=sqlite writes time values in a format SQLite's date
 //     functions can read. The driver otherwise writes Go's String() format, so
 //     date(col) returns null and a timestamp comparison against
-//     CURRENT_TIMESTAMP compares two different shapes of string.
+//     CURRENT_TIMESTAMP compares two different formats of string.
 //   - _dqs=false turns an unresolvable double-quoted identifier into a parse
 //     error instead of silently re-reading it as a string literal, so a typo
 //     surfaces rather than hides.

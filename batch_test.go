@@ -83,7 +83,7 @@ func TestBatch(t *testing.T) {
 
 				bj := batchJob{
 					Queries: []query{{SQL: "INSERT INTO t VALUES (1)", id: "1"}, {SQL: "INSERT INTO t VALUES (2)", id: "2"}},
-					id:      "99",
+					jobID:   "99",
 				}
 
 				if err := bc.submitBatch(bj); err == nil {
@@ -349,7 +349,7 @@ func TestBatch(t *testing.T) {
 					Args:    []any{5, "a", 6, "b"},
 					inlined: []query{row1, row2},
 				}
-				injectCompletion(manager, bareQuery{query: combined},
+				injectCompletion(manager, queryJob{query: combined},
 					jobResult{id: combined.id, err: codedError{code: 5, msg: "database is locked"}}, DispatchAsync)
 
 				if !eventually(func() bool { _, found := manager.RetryByID(combined.id); return found }) {

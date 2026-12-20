@@ -1,7 +1,7 @@
 package qwr
 
 // DispatchMode describes how a write was submitted, which determines how a
-// failure is handled. It is orthogonal to JobType: JobType is the shape of the
+// failure is handled. It is orthogonal to JobType: JobType is the kind of
 // work (query, transaction, batch), while DispatchMode is the delivery path.
 type DispatchMode int
 

@@ -147,11 +147,11 @@ func NewSQL(reader, writer *sql.DB, opts ...Options) *Builder {
 // two are independent, so they cannot contradict each other whatever order they
 // are called in.
 //
-// It deliberately does not touch the auto-batcher: a batch flush executes on the
-// bare path, with its submit step bounded by a private background context, so
-// cancelling the user's context cannot kill an in-flight flush mid-write. The
-// user's context governs only the work they submit, never qwr's own
-// housekeeping.
+// It deliberately does not touch the auto-batcher: a batch flush executes
+// without a context, with its submit step bounded by a private background
+// context, so cancelling the user's context cannot kill an in-flight flush
+// mid-write. The user's context governs only the work they submit, never qwr's
+// own housekeeping.
 func (mb *Builder) WithContext(ctx context.Context) *Builder {
 	mb.m.ctx = ctx
 	return mb
@@ -216,7 +216,7 @@ func (mb *Builder) Inline(mode InlineMode) *Builder {
 }
 
 // UseContexts puts work that supplies no context of its own onto the context
-// path, with a background context, so the shape's timeout still applies. It is
+// path, with a background context, so the job type's timeout still applies. It is
 // independent of WithContext: a context supplied there, or per call, is used
 // whether or not this is set (see Manager.resolveCtx).
 func (mb *Builder) UseContexts(enable bool) *Builder {

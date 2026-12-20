@@ -84,9 +84,9 @@ func (t *Transaction) Exec() (*TransactionResult, error) {
 
 	var j job
 	if ctx != nil {
-		j = ctxTx{tx: t, ctx: ctx}
+		j = ctxTxJob{tx: t, ctx: ctx}
 	} else {
-		j = bareTx{tx: t}
+		j = txJob{tx: t}
 	}
 
 	result, err := t.manager.actor.submitWait(ctx, j, DispatchSync)
@@ -117,9 +117,9 @@ func (t *Transaction) Submit() *AsyncResult[*TransactionResult] {
 
 	var j job
 	if ctx != nil {
-		j = ctxTx{tx: t, ctx: ctx}
+		j = ctxTxJob{tx: t, ctx: ctx}
 	} else {
-		j = bareTx{tx: t}
+		j = txJob{tx: t}
 	}
 
 	sink, err := t.manager.actor.submitHandle(ctx, j, DispatchAsync)

@@ -43,7 +43,7 @@ func TestTransaction(t *testing.T) {
 			},
 		},
 		{
-			name: "AddPrepared bare and with context",
+			name: "AddPrepared default and with context",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, DefaultOptions)
 				defer closeResource(t, manager)
@@ -64,7 +64,7 @@ func TestTransaction(t *testing.T) {
 					AddPrepared(insertSQL, "Alice").
 					AddPrepared(insertSQL, "Bob").
 					Exec(); err != nil {
-					t.Fatalf("bare AddPrepared tx: %v", err)
+					t.Fatalf("default AddPrepared tx: %v", err)
 				}
 
 				if _, err := manager.Transaction().

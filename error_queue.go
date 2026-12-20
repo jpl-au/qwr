@@ -367,7 +367,7 @@ const errorLogSchema = `
 // database. The parent directory is created. A fresh file takes its on-disk
 // settings from the profile before the pool opens. Every connection in the
 // pool carries qwr's default DSN parameters and the profile's PRAGMAs. Opening
-// the log with a bare sql.Open would lose the page size on a fresh file, apply
+// the log with a plain sql.Open would lose the page size on a fresh file, apply
 // the PRAGMAs to one connection only, and write timestamps in a format SQLite
 // cannot parse.
 func openErrorLog(path string, logger *slog.Logger) (*sql.DB, error) {

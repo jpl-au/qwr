@@ -280,7 +280,7 @@ func (mb *Builder) startWriterComponents() error {
 	mb.m.actor.Start()
 
 	// Surface cancellation of a manager-level context once if work remains
-	// queued or executing, since bare jobs cannot be cancelled.
+	// queued or executing, since jobs without a context cannot be cancelled.
 	if mb.m.ctx != nil {
 		manager := mb.m
 		go func() {

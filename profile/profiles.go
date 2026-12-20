@@ -96,7 +96,7 @@ var validPragmaName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 
 // validPragmaValue rejects pragma values that could smuggle a second statement
 // past the value slot. The typed With* setters only ever produce integers or
-// bare keywords, but [Profile.Custom] accepts arbitrary values, so the exec
+// plain keywords, but [Profile.Custom] accepts arbitrary values, so the exec
 // paths guard values the same way they guard names. A value is rejected if,
 // once formatted, it contains a statement separator or a control character.
 func validPragmaValue(v any) bool {

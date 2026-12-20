@@ -15,7 +15,7 @@ type batchCollector struct {
 	actor   *actor          // Actor for async job execution
 	events  *eventBus       // Event bus for notifications
 	options Options         // Configuration options for batch behaviour
-	ctx     context.Context // Bounds the flush submit step only; execution is bare (never nil)
+	ctx     context.Context // Bounds the flush submit step only; execution runs without a context (never nil)
 
 	// dropToDLQ routes a flush's queries to the dead-letter queue when the
 	// submit step cannot place them on a saturated queue, so they are never
@@ -117,7 +117,7 @@ func (bc *batchCollector) takeBatch() (batchJob, bool) {
 
 	bj := batchJob{
 		Queries:   make([]query, len(bc.queries)),
-		id:        nextJobID(),
+		jobID:     nextJobID(),
 		stmtCache: bc.actor.writeCache,
 		logger:    bc.actor.logger,
 	}
@@ -143,7 +143,7 @@ func (bc *batchCollector) dispatchBatch(bj batchJob, reason string) error {
 
 	bc.events.emit(Event{
 		Type:        EventBatchFlushed,
-		BatchID:     bj.id,
+		BatchID:     bj.jobID,
 		BatchSize:   len(bj.Queries),
 		BatchReason: reason,
 	})
@@ -153,7 +153,7 @@ func (bc *batchCollector) dispatchBatch(bj batchJob, reason string) error {
 		if combined, ok := bc.inlineInserts(bj.Queries); ok {
 			bc.events.emit(Event{
 				Type:          EventBatchInlineOptimized,
-				BatchID:       bj.id,
+				BatchID:       bj.jobID,
 				OriginalCount: len(bj.Queries),
 				CombinedCount: len(combined),
 			})
@@ -171,18 +171,18 @@ func (bc *batchCollector) dispatchBatch(bj batchJob, reason string) error {
 // ErrWorkerNotRunning or the submit-step error if submission fails.
 func (bc *batchCollector) submitBatch(bj batchJob) error {
 	if !bc.actor.running() {
-		bc.events.emit(Event{Type: EventBatchSubmitFailed, BatchID: bj.id, BatchReason: "worker_not_running"})
+		bc.events.emit(Event{Type: EventBatchSubmitFailed, BatchID: bj.jobID, BatchReason: "worker_not_running"})
 		bc.routeDropped(bj.Queries, ErrWorkerNotRunning)
 		return ErrWorkerNotRunning
 	}
 
-	if _, err := bc.actor.submit(bc.ctx, bareBatch{batch: bj}, DispatchAsync); err != nil {
-		bc.events.emit(Event{Type: EventBatchSubmitFailed, BatchID: bj.id, BatchReason: "queue_full"})
+	if _, err := bc.actor.submit(bc.ctx, bj, DispatchAsync); err != nil {
+		bc.events.emit(Event{Type: EventBatchSubmitFailed, BatchID: bj.jobID, BatchReason: "queue_full"})
 		bc.routeDropped(bj.Queries, err)
 		return err
 	}
 
-	bc.events.emit(Event{Type: EventBatchSubmitted, BatchID: bj.id, BatchSize: len(bj.Queries)})
+	bc.events.emit(Event{Type: EventBatchSubmitted, BatchID: bj.jobID, BatchSize: len(bj.Queries)})
 	return nil
 }
 
@@ -356,7 +356,7 @@ func chunkByParamBudget(group []query) [][]query {
 // any group whose tuple placeholder count does not match its argument count.
 //
 // Preserving the suffix keeps ON CONFLICT and RETURNING clauses intact; the
-// placeholder-count invariant rejects shapes that cannot be safely combined: a
+// placeholder-count invariant rejects forms that cannot be safely combined: a
 // caller-side multi-tuple VALUES, or an UPSERT with a placeholder in its action
 // clause both fail the count and route per-statement instead.
 func (bc *batchCollector) combineInsertGroup(queries []query) (string, []any, bool) {
@@ -405,7 +405,7 @@ func (bc *batchCollector) combineInsertGroup(queries []query) (string, []any, bo
 		return "", nil, false
 	}
 
-	// The first query fixes the tuple shape, but it is every query's args that
+	// The first query fixes the tuple layout, but it is every query's args that
 	// get flattened below, so the whole group must agree: one mismatched member
 	// shifts every later value across row boundaries, and when the flattened
 	// total still divides evenly by the tuple size the corrupted statement
