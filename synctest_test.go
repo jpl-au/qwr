@@ -27,22 +27,22 @@ func TestActor(t *testing.T) {
 			name: "drains queued submissions during Close",
 			run: func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
-					mgr := newTestMgr(t, Options{})
-					defer mgr.Abort()
-					setupTable(t, mgr)
-					getEvents := collectEvents(mgr)
+					manager := newTestManager(t, Options{})
+					defer manager.Abort()
+					setupTable(t, manager)
+					getEvents := collectEvents(manager)
 
-					release := occupyActor(t, mgr)
+					release := occupyActor(t, manager)
 
 					const n = 6
 					for i := range n {
-						if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", i, "x").Async(); err != nil {
+						if _, err := manager.Query("INSERT INTO users (id, name) VALUES (?, ?)", i, "x").Async(); err != nil {
 							t.Fatalf("Async %d: %v", i, err)
 						}
 					}
 
 					done := make(chan error, 1)
-					go func() { done <- mgr.Close() }()
+					go func() { done <- manager.Close() }()
 
 					synctest.Wait()
 					close(release)
@@ -66,26 +66,26 @@ func TestActor(t *testing.T) {
 			run: func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					ctx, cancel := context.WithCancel(context.Background())
-					mgr, err := New(memDSN(t), Options{}).WithContext(ctx).Open()
+					manager, err := New(memDSN(t), Options{}).WithContext(ctx).Open()
 					if err != nil {
 						t.Fatalf("open: %v", err)
 					}
-					defer mgr.Close()
-					setupTable(t, mgr)
+					defer manager.Close()
+					setupTable(t, manager)
 
 					cancel()
 					synctest.Wait()
 
-					if !mgr.actor.running() {
+					if !manager.actor.running() {
 						t.Fatal("actor stopped on manager-ctx cancel (it must be quit-only)")
 					}
 
-					if _, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "ok").
+					if _, err := manager.Query("INSERT INTO users (name) VALUES (?)", "ok").
 						WithContext(context.Background()).Exec(); err != nil {
 						t.Fatalf("submission after manager-ctx cancel failed: %v", err)
 					}
 
-					if err := mgr.WaitForIdle(context.Background()); err != nil {
+					if err := manager.WaitForIdle(context.Background()); err != nil {
 						t.Fatalf("WaitForIdle: %v", err)
 					}
 				})
@@ -95,14 +95,14 @@ func TestActor(t *testing.T) {
 			name: "resolves queued context job cancelled before dequeue",
 			run: func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
-					mgr := newTestMgr(t, Options{})
-					defer mgr.Abort()
-					setupTable(t, mgr)
+					manager := newTestManager(t, Options{})
+					defer manager.Abort()
+					setupTable(t, manager)
 
-					release := occupyActor(t, mgr)
+					release := occupyActor(t, manager)
 
 					ctx, cancel := context.WithCancel(context.Background())
-					ar := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", 1, "x").
+					ar := manager.Query("INSERT INTO users (id, name) VALUES (?, ?)", 1, "x").
 						WithContext(ctx).Submit()
 
 					cancel()
@@ -125,28 +125,28 @@ func TestActor(t *testing.T) {
 
 func TestSchedulerStop(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		mgr, err := New(memDSN(t), Options{}).
+		manager, err := New(memDSN(t), Options{}).
 			RetryQueue(RetryQueueConfig{MaxSize: 100, AutoRetry: true, MaxRetries: 3, BaseDelay: time.Hour}).
 			ErrorQueue(QueueConfig{MaxSize: 100}).
 			Open()
 		if err != nil {
 			t.Fatalf("open: %v", err)
 		}
-		defer mgr.Abort()
-		setupTable(t, mgr)
+		defer manager.Abort()
+		setupTable(t, manager)
 
-		injectFailure(mgr, "1", DispatchAsync, codedError{code: 5, msg: "database is locked"})
+		injectFailure(manager, "1", DispatchAsync, codedError{code: 5, msg: "database is locked"})
 		synctest.Wait()
 
-		if _, found := mgr.RetryByID("1"); !found {
+		if _, found := manager.RetryByID("1"); !found {
 			t.Fatal("retryable failure was not scheduled")
 		}
 
-		if err := mgr.Close(); err != nil {
+		if err := manager.Close(); err != nil {
 			t.Fatalf("Close: %v", err)
 		}
 
-		if _, found := mgr.errorQueue.get("1"); !found {
+		if _, found := manager.errorQueue.get("1"); !found {
 			t.Error("pending retry was not routed to the dead-letter queue at Close")
 		}
 	})
@@ -164,20 +164,20 @@ func TestBatchCollector(t *testing.T) {
 					opts := DefaultOptions
 					opts.BatchSize = 100
 					opts.BatchTimeout = time.Hour
-					mgr := newTestMgr(t, opts)
-					defer mgr.Abort()
-					setupTable(t, mgr)
-					getEvents := collectEvents(mgr)
+					manager := newTestManager(t, opts)
+					defer manager.Abort()
+					setupTable(t, manager)
+					getEvents := collectEvents(manager)
 
 					const n = 3
 					for i := range n {
-						if _, err := mgr.Query("INSERT INTO users (name) VALUES (?)", i).Batch(); err != nil {
+						if _, err := manager.Query("INSERT INTO users (name) VALUES (?)", i).Batch(); err != nil {
 							t.Fatalf("batch %d: %v", i, err)
 						}
 					}
 					synctest.Wait()
 
-					if err := mgr.Close(); err != nil {
+					if err := manager.Close(); err != nil {
 						t.Fatalf("Close: %v", err)
 					}
 
@@ -201,34 +201,34 @@ func TestBatchCollector(t *testing.T) {
 					opts := DefaultOptions
 					opts.BatchSize = 100
 					opts.BatchTimeout = time.Hour
-					mgr, err := New(memDSN(t), opts).ErrorQueue(QueueConfig{MaxSize: 100}).Open()
+					manager, err := New(memDSN(t), opts).ErrorQueue(QueueConfig{MaxSize: 100}).Open()
 					if err != nil {
 						t.Fatalf("open: %v", err)
 					}
-					defer mgr.Abort()
-					setupTable(t, mgr)
+					defer manager.Abort()
+					setupTable(t, manager)
 
 					const n = 3
 					for i := range n {
-						if _, err := mgr.Query("INSERT INTO users (name) VALUES (?)", i).Batch(); err != nil {
+						if _, err := manager.Query("INSERT INTO users (name) VALUES (?)", i).Batch(); err != nil {
 							t.Fatalf("batch %d: %v", i, err)
 						}
 					}
 					synctest.Wait()
 
-					if got := mgr.DiscardBatch(); got != n {
+					if got := manager.DiscardBatch(); got != n {
 						t.Errorf("DiscardBatch = %d, want %d", got, n)
 					}
 					synctest.Wait()
 
-					if err := mgr.WaitForIdle(context.Background()); err != nil {
+					if err := manager.WaitForIdle(context.Background()); err != nil {
 						t.Fatalf("WaitForIdle: %v", err)
 					}
-					if count := readCount(t, mgr, "SELECT COUNT(*) FROM users"); count != 0 {
+					if count := readCount(t, manager, "SELECT COUNT(*) FROM users"); count != 0 {
 						t.Errorf("discarded queries executed: found %d rows", count)
 					}
 
-					errs := mgr.Errors()
+					errs := manager.Errors()
 					if len(errs) != n {
 						t.Fatalf("dead-letter entries = %d, want %d", len(errs), n)
 					}

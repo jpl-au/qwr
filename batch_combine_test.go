@@ -308,11 +308,11 @@ func TestCombineInsertGroup(t *testing.T) {
 		{
 			name: "rejects VALUES inside SQL comment",
 			run: func(t *testing.T) {
-				stmts := []string{
+				statements := []string{
 					"INSERT INTO archive /* legacy VALUES (1) */ SELECT id, name FROM users",
 					"INSERT INTO archive -- VALUES (1)\nSELECT id, name FROM users",
 				}
-				for _, s := range stmts {
+				for _, s := range statements {
 					if _, _, ok := (&batchCollector{}).combineInsertGroup([]query{{SQL: s}, {SQL: s}}); ok {
 						t.Errorf("combineInsertGroup combined an INSERT ... SELECT because VALUES appears inside a comment:\n%s", s)
 					}
@@ -322,26 +322,26 @@ func TestCombineInsertGroup(t *testing.T) {
 		{
 			name: "executes batched INSERT SELECT with commented VALUES separately",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, Options{BatchSize: 2, BatchTimeout: 50 * time.Millisecond})
-				defer mgr.Close()
-				setupTable(t, mgr)
-				if _, err := mgr.Query("CREATE TABLE archive (id INTEGER, name TEXT)").Exec(); err != nil {
+				manager := newTestManager(t, Options{BatchSize: 2, BatchTimeout: 50 * time.Millisecond})
+				defer manager.Close()
+				setupTable(t, manager)
+				if _, err := manager.Query("CREATE TABLE archive (id INTEGER, name TEXT)").Exec(); err != nil {
 					t.Fatalf("create archive: %v", err)
 				}
-				if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (1, 'a')").Exec(); err != nil {
+				if _, err := manager.Query("INSERT INTO users (id, name) VALUES (1, 'a')").Exec(); err != nil {
 					t.Fatalf("seed users: %v", err)
 				}
 
 				stmt := "INSERT INTO archive /* legacy VALUES (1) */ SELECT id, name FROM users"
 				for i := range 2 {
-					if _, err := mgr.Query(stmt).Batch(); err != nil {
+					if _, err := manager.Query(stmt).Batch(); err != nil {
 						t.Fatalf("Batch %d: %v", i, err)
 					}
 				}
 
-				if !eventually(func() bool { return readCount(t, mgr, "SELECT COUNT(*) FROM archive") == 2 }) {
+				if !eventually(func() bool { return readCount(t, manager, "SELECT COUNT(*) FROM archive") == 2 }) {
 					t.Fatalf("expected 2 archive rows, got %d: the two INSERT ... SELECT statements were combined and a write was silently lost",
-						readCount(t, mgr, "SELECT COUNT(*) FROM archive"))
+						readCount(t, manager, "SELECT COUNT(*) FROM archive"))
 				}
 			},
 		},
@@ -361,24 +361,24 @@ func TestCombineInsertGroup(t *testing.T) {
 		{
 			name: "executes batched INSERTs with mismatched argument counts separately",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, Options{BatchSize: 3, BatchTimeout: 50 * time.Millisecond})
-				defer mgr.Close()
-				if _, err := mgr.Query("CREATE TABLE pairs (a TEXT, b TEXT)").Exec(); err != nil {
+				manager := newTestManager(t, Options{BatchSize: 3, BatchTimeout: 50 * time.Millisecond})
+				defer manager.Close()
+				if _, err := manager.Query("CREATE TABLE pairs (a TEXT, b TEXT)").Exec(); err != nil {
 					t.Fatalf("create: %v", err)
 				}
 
 				stmt := "INSERT INTO pairs (a, b) VALUES (?, ?)"
 				for i, args := range [][]any{{"a1", "b1"}, {"a2"}, {"a3", "b3", "extra"}} {
-					if _, err := mgr.Query(stmt, args...).Batch(); err != nil {
+					if _, err := manager.Query(stmt, args...).Batch(); err != nil {
 						t.Fatalf("Batch %d: %v", i, err)
 					}
 				}
 
-				if !eventually(func() bool { return readCount(t, mgr, "SELECT COUNT(*) FROM pairs") == 2 }) {
+				if !eventually(func() bool { return readCount(t, manager, "SELECT COUNT(*) FROM pairs") == 2 }) {
 					t.Fatalf("expected the 2 rows the statements produce unbatched, got %d",
-						readCount(t, mgr, "SELECT COUNT(*) FROM pairs"))
+						readCount(t, manager, "SELECT COUNT(*) FROM pairs"))
 				}
-				if got := readCount(t, mgr, "SELECT COUNT(*) FROM pairs WHERE (a = 'a1' AND b = 'b1') OR (a = 'a3' AND b = 'b3')"); got != 2 {
+				if got := readCount(t, manager, "SELECT COUNT(*) FROM pairs WHERE (a = 'a1' AND b = 'b1') OR (a = 'a3' AND b = 'b3')"); got != 2 {
 					t.Errorf("intact rows = %d, want 2: argument values crossed row boundaries", got)
 				}
 			},

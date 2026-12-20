@@ -90,28 +90,28 @@ func TestBackup(t *testing.T) {
 			src := filepath.Join(tmpDir, "source.db")
 			dest := filepath.Join(tmpDir, "backup.db")
 
-			mgr, err := New(src).Open()
+			manager, err := New(src).Open()
 			if err != nil {
 				t.Fatalf("failed to create manager: %v", err)
 			}
-			if _, err := mgr.Query("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)").Exec(); err != nil {
+			if _, err := manager.Query("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)").Exec(); err != nil {
 				t.Fatalf("failed to create table: %v", err)
 			}
 			for i := range 100 {
-				if _, err := mgr.Query("INSERT INTO users (name) VALUES (?)", fmt.Sprintf("User%d", i)).Exec(); err != nil {
+				if _, err := manager.Query("INSERT INTO users (name) VALUES (?)", fmt.Sprintf("User%d", i)).Exec(); err != nil {
 					t.Fatalf("insert %d failed: %v", i, err)
 				}
 			}
-			mgr.Close()
+			manager.Close()
 
-			mgr, err = New(src).Open()
+			manager, err = New(src).Open()
 			if err != nil {
 				t.Fatalf("failed to reopen manager: %v", err)
 			}
-			if err := mgr.Backup(dest, method).Write(); err != nil {
+			if err := manager.Backup(dest, method).Write(); err != nil {
 				t.Fatalf("backup failed: %v", err)
 			}
-			mgr.Close()
+			manager.Close()
 
 			info, err := os.Stat(dest)
 			if err != nil {
@@ -124,13 +124,13 @@ func TestBackup(t *testing.T) {
 
 			validateBackupWithCLI(t, dest, 100)
 
-			backupMgr, err := New(dest).Open()
+			backupManager, err := New(dest).Open()
 			if err != nil {
 				t.Fatalf("failed to open backup: %v", err)
 			}
-			defer backupMgr.Close()
+			defer backupManager.Close()
 
-			if count := readCount(t, backupMgr, "SELECT COUNT(*) FROM users"); count != 100 {
+			if count := readCount(t, backupManager, "SELECT COUNT(*) FROM users"); count != 100 {
 				t.Errorf("backup has %d rows, want 100", count)
 			}
 		}
@@ -150,21 +150,21 @@ func TestBackup(t *testing.T) {
 				src := filepath.Join(tmpDir, "source.db")
 				dest := filepath.Join(tmpDir, "backup.db")
 
-				mgr, err := New(src).Open()
+				manager, err := New(src).Open()
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
 
-				if _, err := mgr.Query("CREATE TABLE t (id INTEGER PRIMARY KEY)").Exec(); err != nil {
+				if _, err := manager.Query("CREATE TABLE t (id INTEGER PRIMARY KEY)").Exec(); err != nil {
 					t.Fatalf("create table: %v", err)
 				}
 				for range 10 {
-					if _, err := mgr.Query("INSERT INTO t DEFAULT VALUES").Exec(); err != nil {
+					if _, err := manager.Query("INSERT INTO t DEFAULT VALUES").Exec(); err != nil {
 						t.Fatalf("insert: %v", err)
 					}
 				}
 
-				id, err := mgr.Backup(dest, backup.Vacuum).Async()
+				id, err := manager.Backup(dest, backup.Vacuum).Async()
 				if err != nil {
 					t.Fatalf("async backup submit: %v", err)
 				}
@@ -172,10 +172,10 @@ func TestBackup(t *testing.T) {
 					t.Error("expected a non-empty job id")
 				}
 
-				if err := mgr.WaitForIdle(t.Context()); err != nil {
+				if err := manager.WaitForIdle(t.Context()); err != nil {
 					t.Fatalf("wait for idle: %v", err)
 				}
-				mgr.Close()
+				manager.Close()
 
 				info, err := os.Stat(dest)
 				if err != nil {
@@ -193,17 +193,17 @@ func TestBackup(t *testing.T) {
 				src := filepath.Join(tmpDir, "source.db")
 				dest := filepath.Join(tmpDir, "backup.db")
 
-				mgr, err := New(src).Open()
+				manager, err := New(src).Open()
 				if err != nil {
 					t.Fatalf("failed to create manager: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
 				if err := os.WriteFile(dest, []byte("existing content"), 0644); err != nil {
 					t.Fatalf("failed to create existing file: %v", err)
 				}
 
-				if err := mgr.Backup(dest, backup.Default).Write(); err == nil {
+				if err := manager.Backup(dest, backup.Default).Write(); err == nil {
 					t.Error("expected error when backup destination exists, got nil")
 				}
 			},
@@ -243,25 +243,25 @@ func TestBackup(t *testing.T) {
 				src := filepath.Join(dir, "source.db")
 				dest := filepath.Join(dir, "backup.db")
 
-				mgr, err := New(src).Open()
+				manager, err := New(src).Open()
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer mgr.Close()
-				if _, err := mgr.Query("CREATE TABLE t (id INTEGER)").Exec(); err != nil {
+				defer manager.Close()
+				if _, err := manager.Query("CREATE TABLE t (id INTEGER)").Exec(); err != nil {
 					t.Fatalf("create: %v", err)
 				}
 
 				ctx, cancel := context.WithCancel(t.Context())
 				cancel()
-				if err := mgr.Backup(dest, backup.API).WithContext(ctx).Write(); err == nil {
+				if err := manager.Backup(dest, backup.API).WithContext(ctx).Write(); err == nil {
 					t.Fatal("cancelled backup returned nil error")
 				}
 				if info, err := os.Stat(dest); err == nil && info.Size() > 0 {
 					t.Errorf("partial destination (size %d) left after failed backup", info.Size())
 				}
 
-				if err := mgr.Backup(dest, backup.API).Write(); err != nil {
+				if err := manager.Backup(dest, backup.API).Write(); err != nil {
 					t.Fatalf("retry after failed backup: %v", err)
 				}
 				if info, err := os.Stat(dest); err != nil || info.Size() == 0 {
@@ -276,22 +276,22 @@ func TestBackup(t *testing.T) {
 				src := filepath.Join(dir, "source.db")
 				dest := filepath.Join(dir, "backup.db")
 
-				mgr, err := New(src).Open()
+				manager, err := New(src).Open()
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
-				if _, err := mgr.Query("CREATE TABLE blobs (id INTEGER PRIMARY KEY, data BLOB)").Exec(); err != nil {
+				if _, err := manager.Query("CREATE TABLE blobs (id INTEGER PRIMARY KEY, data BLOB)").Exec(); err != nil {
 					t.Fatalf("create: %v", err)
 				}
 				for range 2 {
-					if _, err := mgr.Query("INSERT INTO blobs (data) VALUES (randomblob(6291456))").Exec(); err != nil {
+					if _, err := manager.Query("INSERT INTO blobs (data) VALUES (randomblob(6291456))").Exec(); err != nil {
 						t.Fatalf("insert blob: %v", err)
 					}
 				}
 
-				if err := mgr.Backup(dest, backup.API).Write(); err != nil {
+				if err := manager.Backup(dest, backup.API).Write(); err != nil {
 					t.Fatalf("backup: %v", err)
 				}
 				info, err := os.Stat(dest)
@@ -318,24 +318,24 @@ func TestBackup(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open writer: %v", err)
 				}
-				mgr, err := NewSQL(reader, writer).Open()
+				manager, err := NewSQL(reader, writer).Open()
 				if err != nil {
 					t.Fatalf("open manager: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
-				if _, err := mgr.Query("CREATE TABLE t (id INTEGER)").Exec(); err != nil {
+				if _, err := manager.Query("CREATE TABLE t (id INTEGER)").Exec(); err != nil {
 					t.Fatalf("create: %v", err)
 				}
-				if _, err := mgr.Query("INSERT INTO t (id) VALUES (1)").Exec(); err != nil {
+				if _, err := manager.Query("INSERT INTO t (id) VALUES (1)").Exec(); err != nil {
 					t.Fatalf("insert: %v", err)
 				}
 
 				var fallback atomic.Int64
-				mgr.SubscribeFiltered(func(e Event) { fallback.Add(1) },
+				manager.SubscribeFiltered(func(e Event) { fallback.Add(1) },
 					func(et EventType) bool { return et == EventBackupFallback })
 
-				if err := mgr.Backup(dest, backup.Default).Write(); err != nil {
+				if err := manager.Backup(dest, backup.Default).Write(); err != nil {
 					t.Fatalf("backup Default: %v", err)
 				}
 				if fallback.Load() == 0 {
@@ -349,29 +349,29 @@ func TestBackup(t *testing.T) {
 		{
 			name: "async failure does not truncate completed backup",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, Options{})
-				t.Cleanup(func() { mgr.Close() })
-				setupTable(t, mgr)
-				if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (1, 'a')").Exec(); err != nil {
+				manager := newTestManager(t, Options{})
+				t.Cleanup(func() { manager.Close() })
+				setupTable(t, manager)
+				if _, err := manager.Query("INSERT INTO users (id, name) VALUES (1, 'a')").Exec(); err != nil {
 					t.Fatalf("seed: %v", err)
 				}
 
 				dest := filepath.Join(t.TempDir(), "backup.db")
-				release := occupyActor(t, mgr)
+				release := occupyActor(t, manager)
 				releaseOnce := sync.OnceFunc(func() { close(release) })
 				t.Cleanup(releaseOnce)
 
-				if _, err := mgr.Backup(dest, backup.Vacuum).Async(); err != nil {
+				if _, err := manager.Backup(dest, backup.Vacuum).Async(); err != nil {
 					t.Fatalf("first backup: %v", err)
 				}
-				if _, err := mgr.Backup(dest, backup.Vacuum).Async(); err != nil {
+				if _, err := manager.Backup(dest, backup.Vacuum).Async(); err != nil {
 					t.Fatalf("second backup: %v", err)
 				}
 				releaseOnce()
 
 				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 				defer cancel()
-				if err := mgr.WaitForIdle(ctx); err != nil {
+				if err := manager.WaitForIdle(ctx); err != nil {
 					t.Fatalf("WaitForIdle: %v", err)
 				}
 
@@ -400,14 +400,14 @@ func TestBackup(t *testing.T) {
 					t.Fatalf("seed close: %v", err)
 				}
 
-				mgr, err := New(path, Options{EnableReader: true}).Open()
+				manager, err := New(path, Options{EnableReader: true}).Open()
 				if err != nil {
 					t.Fatalf("reader-only open: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
 				dest := filepath.Join(t.TempDir(), "backup.db")
-				if err := mgr.Backup(dest, backup.Vacuum).Write(); err != nil {
+				if err := manager.Backup(dest, backup.Vacuum).Write(); err != nil {
 					t.Fatalf("Backup(backup.Vacuum).Write() on a reader-only manager: %v", err)
 				}
 				if info, err := os.Stat(dest); err != nil || info.Size() == 0 {
@@ -418,12 +418,12 @@ func TestBackup(t *testing.T) {
 		{
 			name: "returns ErrManagerClosed after close",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, Options{})
-				if err := mgr.Close(); err != nil {
+				manager := newTestManager(t, Options{})
+				if err := manager.Close(); err != nil {
 					t.Fatalf("close: %v", err)
 				}
 
-				err := mgr.Backup(filepath.Join(t.TempDir(), "b.db"), backup.Vacuum).Write()
+				err := manager.Backup(filepath.Join(t.TempDir(), "b.db"), backup.Vacuum).Write()
 				if !errors.Is(err, ErrManagerClosed) {
 					t.Errorf("Backup(...).Write() on a closed manager = %v; want ErrManagerClosed", err)
 				}
@@ -432,12 +432,12 @@ func TestBackup(t *testing.T) {
 		{
 			name: "emits failed event on connection error",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, DefaultOptions)
-				defer mgr.Close()
-				setupTable(t, mgr)
+				manager := newTestManager(t, DefaultOptions)
+				defer manager.Close()
+				setupTable(t, manager)
 
 				var started, failed int
-				mgr.SubscribeFiltered(func(e Event) {
+				manager.SubscribeFiltered(func(e Event) {
 					switch e.Type {
 					case EventBackupStarted:
 						started++
@@ -449,7 +449,7 @@ func TestBackup(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				cancel()
 
-				err := mgr.Backup(filepath.Join(t.TempDir(), "cancelled.db"), backup.API).WithContext(ctx).Write()
+				err := manager.Backup(filepath.Join(t.TempDir(), "cancelled.db"), backup.API).WithContext(ctx).Write()
 				if !errors.Is(err, ErrBackupConnection) {
 					t.Errorf("Backup with cancelled ctx = %v, want ErrBackupConnection", err)
 				}
@@ -461,18 +461,18 @@ func TestBackup(t *testing.T) {
 		{
 			name: "escapes single quote in vacuum destination path",
 			run: func(t *testing.T) {
-				mgr, err := New(filepath.Join(t.TempDir(), "src.db")).Open()
+				manager, err := New(filepath.Join(t.TempDir(), "src.db")).Open()
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
-				if _, err := mgr.Query("CREATE TABLE t (a)").Exec(); err != nil {
+				if _, err := manager.Query("CREATE TABLE t (a)").Exec(); err != nil {
 					t.Fatalf("create table: %v", err)
 				}
 
 				dest := filepath.Join(t.TempDir(), "we'ird.db")
-				if err := mgr.Backup(dest, backup.Vacuum).Write(); err != nil {
+				if err := manager.Backup(dest, backup.Vacuum).Write(); err != nil {
 					t.Fatalf("backup to a quoted path failed (quote not escaped?): %v", err)
 				}
 				if _, err := os.Stat(dest); err != nil {

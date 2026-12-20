@@ -54,19 +54,19 @@ func TestSubscribeFiltered(t *testing.T) {
 		{
 			name: "write metrics",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, Options{})
-				defer mgr.Close()
-				setupTable(t, mgr)
+				manager := newTestManager(t, Options{})
+				defer manager.Close()
+				setupTable(t, manager)
 
 				var metrics writeMetrics
-				mgr.SubscribeFiltered(metrics.handler, JobEvents())
+				manager.SubscribeFiltered(metrics.handler, JobEvents())
 
 				for i := range 5 {
-					if _, err := mgr.Query("INSERT INTO users (name) VALUES (?)", fmt.Sprintf("user_%d", i)).Exec(); err != nil {
+					if _, err := manager.Query("INSERT INTO users (name) VALUES (?)", fmt.Sprintf("user_%d", i)).Exec(); err != nil {
 						t.Fatalf("insert %d: %v", i, err)
 					}
 				}
-				mgr.WaitForIdle(t.Context())
+				manager.WaitForIdle(t.Context())
 
 				if got := metrics.completed.Load(); got != 5 {
 					t.Errorf("completed: got %d, want 5", got)
@@ -81,8 +81,8 @@ func TestSubscribeFiltered(t *testing.T) {
 					t.Errorf("maxExec = %v, want positive", got)
 				}
 
-				_, _ = mgr.Query("INSERT INTO nonexistent (x) VALUES (1)").Exec()
-				mgr.WaitForIdle(t.Context())
+				_, _ = manager.Query("INSERT INTO nonexistent (x) VALUES (1)").Exec()
+				manager.WaitForIdle(t.Context())
 
 				if got := metrics.failed.Load(); got != 1 {
 					t.Errorf("failed: got %d, want 1", got)
@@ -92,14 +92,14 @@ func TestSubscribeFiltered(t *testing.T) {
 		{
 			name: "error alerting",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, Options{})
-				defer mgr.Close()
-				setupTable(t, mgr)
+				manager := newTestManager(t, Options{})
+				defer manager.Close()
+				setupTable(t, manager)
 
 				var mu sync.Mutex
 				var errs []errorRecord
 
-				mgr.SubscribeFiltered(func(e Event) {
+				manager.SubscribeFiltered(func(e Event) {
 					mu.Lock()
 					defer mu.Unlock()
 					errs = append(errs, errorRecord{
@@ -110,10 +110,10 @@ func TestSubscribeFiltered(t *testing.T) {
 					})
 				}, ErrorEvents())
 
-				if _, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "good").Exec(); err != nil {
+				if _, err := manager.Query("INSERT INTO users (name) VALUES (?)", "good").Exec(); err != nil {
 					t.Fatalf("insert: %v", err)
 				}
-				mgr.WaitForIdle(t.Context())
+				manager.WaitForIdle(t.Context())
 
 				mu.Lock()
 				if len(errs) != 0 {
@@ -122,8 +122,8 @@ func TestSubscribeFiltered(t *testing.T) {
 				mu.Unlock()
 
 				badSQL := "INSERT INTO nonexistent_table (x) VALUES (1)"
-				_, _ = mgr.Query(badSQL).Exec()
-				mgr.WaitForIdle(t.Context())
+				_, _ = manager.Query(badSQL).Exec()
+				manager.WaitForIdle(t.Context())
 
 				mu.Lock()
 				defer mu.Unlock()
@@ -170,16 +170,16 @@ func TestSubscribeFiltered(t *testing.T) {
 					}
 				}
 
-				mgr := newTestMgr(t, Options{})
-				defer mgr.Close()
-				setupTable(t, mgr)
+				manager := newTestManager(t, Options{})
+				defer manager.Close()
+				setupTable(t, manager)
 
-				mgr.SubscribeFiltered(handler, JobEvents())
+				manager.SubscribeFiltered(handler, JobEvents())
 
-				if _, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "slog_test").Exec(); err != nil {
+				if _, err := manager.Query("INSERT INTO users (name) VALUES (?)", "slog_test").Exec(); err != nil {
 					t.Fatalf("insert: %v", err)
 				}
-				mgr.WaitForIdle(t.Context())
+				manager.WaitForIdle(t.Context())
 
 				output := buf.String()
 				if !strings.Contains(output, "query completed") {
@@ -196,12 +196,12 @@ func TestSubscribeFiltered(t *testing.T) {
 		{
 			name: "queue depth monitoring",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, Options{})
-				defer mgr.Close()
-				setupTable(t, mgr)
+				manager := newTestManager(t, Options{})
+				defer manager.Close()
+				setupTable(t, manager)
 
 				var queued, dequeued atomic.Int64
-				mgr.SubscribeFiltered(func(e Event) {
+				manager.SubscribeFiltered(func(e Event) {
 					switch e.Type {
 					case EventJobQueued:
 						queued.Add(1)
@@ -211,11 +211,11 @@ func TestSubscribeFiltered(t *testing.T) {
 				}, JobEvents())
 
 				for i := range 10 {
-					if _, err := mgr.Query("INSERT INTO users (name) VALUES (?)", fmt.Sprintf("user_%d", i)).Exec(); err != nil {
+					if _, err := manager.Query("INSERT INTO users (name) VALUES (?)", fmt.Sprintf("user_%d", i)).Exec(); err != nil {
 						t.Fatalf("insert %d: %v", i, err)
 					}
 				}
-				mgr.WaitForIdle(t.Context())
+				manager.WaitForIdle(t.Context())
 
 				q := queued.Load()
 				d := dequeued.Load()

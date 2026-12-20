@@ -159,9 +159,9 @@ func TestProfile(t *testing.T) {
 					t.Errorf("DSNPragmas = %v, want single wal_autocheckpoint entry", params)
 				}
 
-				stmts := p.SchemaStatements("analytics")
-				if len(stmts) != 1 || !strings.Contains(stmts[0], "analytics.wal_autocheckpoint") {
-					t.Errorf("SchemaStatements = %v, want single analytics.wal_autocheckpoint entry", stmts)
+				statements := p.SchemaStatements("analytics")
+				if len(statements) != 1 || !strings.Contains(statements[0], "analytics.wal_autocheckpoint") {
+					t.Errorf("SchemaStatements = %v, want single analytics.wal_autocheckpoint entry", statements)
 				}
 			},
 		},
@@ -394,20 +394,20 @@ func TestInitStatements(t *testing.T) {
 	}
 	for i := range want {
 		if got[i] != want[i] {
-			t.Errorf("stmts[%d] = %q, want %q", i, got[i], want[i])
+			t.Errorf("statements[%d] = %q, want %q", i, got[i], want[i])
 		}
 	}
 
-	if stmts := New().WithCacheSize(-1024).InitStatements(); len(stmts) != 0 {
-		t.Errorf("got %v, want no statements", stmts)
+	if statements := New().WithCacheSize(-1024).InitStatements(); len(statements) != 0 {
+		t.Errorf("got %v, want no statements", statements)
 	}
 }
 
 func TestReadOnly(t *testing.T) {
 	p := ReadOnly()
 
-	if stmts := p.InitStatements(); len(stmts) != 0 {
-		t.Errorf("InitStatements() = %v, want none", stmts)
+	if statements := p.InitStatements(); len(statements) != 0 {
+		t.Errorf("InitStatements() = %v, want none", statements)
 	}
 	for _, name := range []Pragma{PragmaPageSize, PragmaAutoVacuum, PragmaJournalMode} {
 		if _, ok := p.pragmas[name]; ok {

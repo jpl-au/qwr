@@ -46,7 +46,7 @@ func TestAttach(t *testing.T) {
 				attachDB := filepath.Join(dir, "analytics.db")
 				setupAttachDB(t, attachDB)
 
-				mgr, err := New(mainDB).
+				manager, err := New(mainDB).
 					Reader(profile.ReadBalanced()).
 					Writer(profile.WriteBalanced()).
 					Attach("analytics", attachDB, profile.Attached().
@@ -55,20 +55,20 @@ func TestAttach(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Open with Attach failed: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
-				if _, err := mgr.Query("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)").Exec(); err != nil {
+				if _, err := manager.Query("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)").Exec(); err != nil {
 					t.Fatalf("create main table: %v", err)
 				}
-				if _, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "Alice").Exec(); err != nil {
+				if _, err := manager.Query("INSERT INTO users (name) VALUES (?)", "Alice").Exec(); err != nil {
 					t.Fatalf("insert main: %v", err)
 				}
-				if _, err := mgr.Query("INSERT INTO analytics.events (action) VALUES (?)", "login").Exec(); err != nil {
+				if _, err := manager.Query("INSERT INTO analytics.events (action) VALUES (?)", "login").Exec(); err != nil {
 					t.Fatalf("insert attached: %v", err)
 				}
 
 				var name, action string
-				row, err := mgr.Query(
+				row, err := manager.Query(
 					"SELECT u.name, e.action FROM users u, analytics.events e WHERE u.name = 'Alice'",
 				).ReadRow()
 				if err != nil {
@@ -89,23 +89,23 @@ func TestAttach(t *testing.T) {
 				mainDB := filepath.Join(dir, "main.db")
 				cacheDB := filepath.Join(dir, "cache.db")
 
-				mgr, err := New(mainDB).
+				manager, err := New(mainDB).
 					Attach("cache", cacheDB).
 					Open()
 				if err != nil {
 					t.Fatalf("Open with file attach failed: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
-				if _, err := mgr.Query("CREATE TABLE cache.entries (key TEXT, val TEXT)").Exec(); err != nil {
+				if _, err := manager.Query("CREATE TABLE cache.entries (key TEXT, val TEXT)").Exec(); err != nil {
 					t.Fatalf("create cache table: %v", err)
 				}
-				if _, err := mgr.Query("INSERT INTO cache.entries (key, val) VALUES (?, ?)", "k1", "v1").Exec(); err != nil {
+				if _, err := manager.Query("INSERT INTO cache.entries (key, val) VALUES (?, ?)", "k1", "v1").Exec(); err != nil {
 					t.Fatalf("insert cache: %v", err)
 				}
 
 				var val string
-				row, err := mgr.Query("SELECT val FROM cache.entries WHERE key = ?", "k1").ReadRow()
+				row, err := manager.Query("SELECT val FROM cache.entries WHERE key = ?", "k1").ReadRow()
 				if err != nil {
 					t.Fatalf("read cache: %v", err)
 				}
@@ -125,7 +125,7 @@ func TestAttach(t *testing.T) {
 				attachDB := filepath.Join(dir, "extra.db")
 				setupAttachDB(t, attachDB)
 
-				mgr, err := New(mainDB).
+				manager, err := New(mainDB).
 					Reader(profile.ReadBalanced()).
 					Writer(profile.WriteBalanced()).
 					Attach("extra", attachDB).
@@ -133,9 +133,9 @@ func TestAttach(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Open failed: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
-				if count := readCount(t, mgr, "SELECT COUNT(*) FROM extra.events"); count != 0 {
+				if count := readCount(t, manager, "SELECT COUNT(*) FROM extra.events"); count != 0 {
 					t.Errorf("got count=%d, want 0", count)
 				}
 			},
@@ -148,19 +148,19 @@ func TestAttach(t *testing.T) {
 				attachDB := filepath.Join(dir, "other.db")
 				setupAttachDB(t, attachDB)
 
-				mgr, err := New(mainDB).
+				manager, err := New(mainDB).
 					Attach("other", attachDB).
 					Open()
 				if err != nil {
 					t.Fatalf("Open failed: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
-				if _, err := mgr.Query("CREATE TABLE log (msg TEXT)").Exec(); err != nil {
+				if _, err := manager.Query("CREATE TABLE log (msg TEXT)").Exec(); err != nil {
 					t.Fatalf("create table: %v", err)
 				}
 
-				if _, err := mgr.Transaction(2).
+				if _, err := manager.Transaction(2).
 					Add("INSERT INTO log (msg) VALUES (?)", "cross-db").
 					Add("INSERT INTO other.events (action) VALUES (?)", "tx-action").
 					Write(); err != nil {
@@ -168,7 +168,7 @@ func TestAttach(t *testing.T) {
 				}
 
 				var msg string
-				row, err := mgr.Query("SELECT msg FROM log").ReadRow()
+				row, err := manager.Query("SELECT msg FROM log").ReadRow()
 				if err != nil {
 					t.Fatalf("read log: %v", err)
 				}
@@ -180,7 +180,7 @@ func TestAttach(t *testing.T) {
 				}
 
 				var action string
-				row, err = mgr.Query("SELECT action FROM other.events").ReadRow()
+				row, err = manager.Query("SELECT action FROM other.events").ReadRow()
 				if err != nil {
 					t.Fatalf("read other: %v", err)
 				}
@@ -200,27 +200,27 @@ func TestAttach(t *testing.T) {
 				attachDB := filepath.Join(dir, "runtime.db")
 				setupAttachDB(t, attachDB)
 
-				mgr, err := New(mainDB).
+				manager, err := New(mainDB).
 					Reader(profile.ReadBalanced()).
 					Writer(profile.WriteBalanced()).
 					Open()
 				if err != nil {
 					t.Fatalf("Open failed: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
-				if err := mgr.Attach("runtime", attachDB); err != nil {
+				if err := manager.Attach("runtime", attachDB); err != nil {
 					t.Fatalf("runtime Attach: %v", err)
 				}
-				if _, err := mgr.Query("INSERT INTO runtime.events (action) VALUES (?)", "dynamic").Exec(); err != nil {
+				if _, err := manager.Query("INSERT INTO runtime.events (action) VALUES (?)", "dynamic").Exec(); err != nil {
 					t.Fatalf("write to runtime-attached db: %v", err)
 				}
-				if err := mgr.ResetReaderPool(); err != nil {
+				if err := manager.ResetReaderPool(); err != nil {
 					t.Fatalf("ResetReaderPool: %v", err)
 				}
 
 				var action string
-				row, err := mgr.Query("SELECT action FROM runtime.events WHERE action = ?", "dynamic").ReadRow()
+				row, err := manager.Query("SELECT action FROM runtime.events WHERE action = ?", "dynamic").ReadRow()
 				if err != nil {
 					t.Fatalf("read runtime-attached: %v", err)
 				}
@@ -290,13 +290,13 @@ func TestAttach(t *testing.T) {
 				attachDB := filepath.Join(dir, "extra.db")
 				setupAttachDB(t, attachDB)
 
-				mgr, err := New(mainDB).Attach("extra", attachDB).Open()
+				manager, err := New(mainDB).Attach("extra", attachDB).Open()
 				if err != nil {
 					t.Fatalf("Open: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
-				if err := mgr.Attach("extra", attachDB); err == nil {
+				if err := manager.Attach("extra", attachDB); err == nil {
 					t.Fatal("expected error for duplicate runtime attach")
 				}
 			},
@@ -309,18 +309,18 @@ func TestAttach(t *testing.T) {
 				attachDB := filepath.Join(dir, "ckpt.db")
 				setupAttachDB(t, attachDB)
 
-				mgr, err := New(mainDB).
+				manager, err := New(mainDB).
 					Attach("ckpt", attachDB, profile.Attached().WithJournalMode(profile.JournalWal)).
 					Open()
 				if err != nil {
 					t.Fatalf("Open: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
-				if _, err := mgr.Query("INSERT INTO ckpt.events (action) VALUES (?)", "data").Exec(); err != nil {
+				if _, err := manager.Query("INSERT INTO ckpt.events (action) VALUES (?)", "data").Exec(); err != nil {
 					t.Fatalf("insert: %v", err)
 				}
-				if err := mgr.Checkpoint("PASSIVE", "ckpt").Exec(); err != nil {
+				if err := manager.Checkpoint("PASSIVE", "ckpt").Exec(); err != nil {
 					t.Fatalf("per-schema checkpoint: %v", err)
 				}
 			},
@@ -374,16 +374,16 @@ func TestAttach(t *testing.T) {
 						}
 						setupAttachDB(t, dbPath)
 
-						mgr, err := New(mainDB).
+						manager, err := New(mainDB).
 							Writer(profile.WriteBalanced()).
 							Attach("ext", dbPath).
 							Open()
 						if err != nil {
 							t.Fatalf("Open failed for path %q: %v", tc.path, err)
 						}
-						defer mgr.Close()
+						defer manager.Close()
 
-						if _, err := mgr.Query("INSERT INTO ext.events (action) VALUES (?)", "test").Exec(); err != nil {
+						if _, err := manager.Query("INSERT INTO ext.events (action) VALUES (?)", "test").Exec(); err != nil {
 							t.Fatalf("insert failed for path %q: %v", tc.path, err)
 						}
 					})
@@ -398,20 +398,20 @@ func TestAttach(t *testing.T) {
 				attachDB := filepath.Join(dir, "profiled.db")
 				setupAttachDB(t, attachDB)
 
-				mgr, err := New(mainDB).Writer(profile.WriteBalanced()).Open()
+				manager, err := New(mainDB).Writer(profile.WriteBalanced()).Open()
 				if err != nil {
 					t.Fatalf("Open: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
 				prof := profile.Attached().
 					WithJournalMode(profile.JournalWal).
 					WithCacheSize(-30720)
 
-				if err := mgr.Attach("profiled", attachDB, prof); err != nil {
+				if err := manager.Attach("profiled", attachDB, prof); err != nil {
 					t.Fatalf("Attach with profile: %v", err)
 				}
-				if _, err := mgr.Query("INSERT INTO profiled.events (action) VALUES (?)", "with-profile").Exec(); err != nil {
+				if _, err := manager.Query("INSERT INTO profiled.events (action) VALUES (?)", "with-profile").Exec(); err != nil {
 					t.Fatalf("insert into profiled-attached db: %v", err)
 				}
 			},
@@ -426,13 +426,13 @@ func TestAttach(t *testing.T) {
 					t.Fatal("expected error for :memory: attach, got nil")
 				}
 
-				mgr, err := New(mainDB).Writer(profile.WriteBalanced()).Open()
+				manager, err := New(mainDB).Writer(profile.WriteBalanced()).Open()
 				if err != nil {
 					t.Fatalf("Open: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
-				if err := mgr.Attach("cache", ":memory:"); err == nil {
+				if err := manager.Attach("cache", ":memory:"); err == nil {
 					t.Fatal("expected error for runtime :memory: attach, got nil")
 				}
 			},
@@ -470,13 +470,13 @@ func TestAttach(t *testing.T) {
 				setupAttachDB(t, a)
 				setupAttachDB(t, b)
 
-				mgr, err := New(filepath.Join(dir, "main.db")).Attach("cache", a).Open()
+				manager, err := New(filepath.Join(dir, "main.db")).Attach("cache", a).Open()
 				if err != nil {
 					t.Fatalf("Open: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
-				if err := mgr.Attach("Cache", b); !errors.Is(err, ErrAttachDuplicateAlias) {
+				if err := manager.Attach("Cache", b); !errors.Is(err, ErrAttachDuplicateAlias) {
 					t.Errorf(`Attach("Cache") after "cache" err = %v, want ErrAttachDuplicateAlias`, err)
 				}
 			},
@@ -488,21 +488,21 @@ func TestAttach(t *testing.T) {
 				attachPath := filepath.Join(dir, "analytics.db")
 				setupAttachDB(t, attachPath)
 
-				mgr, err := New(filepath.Join(dir, "main.db")).
+				manager, err := New(filepath.Join(dir, "main.db")).
 					WithContext(context.Background()).
 					Open()
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
-				if err := mgr.Attach("analytics", attachPath); err != nil {
+				if err := manager.Attach("analytics", attachPath); err != nil {
 					t.Fatalf("Attach under a manager context: %v", err)
 				}
-				if err := mgr.ResetReaderPool(); err != nil {
+				if err := manager.ResetReaderPool(); err != nil {
 					t.Fatalf("reset reader pool: %v", err)
 				}
-				if n := readCount(t, mgr, "SELECT count(*) FROM analytics.events"); n != 0 {
+				if n := readCount(t, manager, "SELECT count(*) FROM analytics.events"); n != 0 {
 					t.Errorf("attached schema row count = %d, want 0", n)
 				}
 			},
@@ -527,15 +527,15 @@ func TestAttach(t *testing.T) {
 						setupAttachDB(t, attachPath)
 
 						ctx, cancel := context.WithCancel(context.Background())
-						mgr, err := New(filepath.Join(dir, "main.db")).WithContext(ctx).Open()
+						manager, err := New(filepath.Join(dir, "main.db")).WithContext(ctx).Open()
 						if err != nil {
 							cancel()
 							t.Fatalf("open: %v", err)
 						}
-						defer mgr.Close()
+						defer manager.Close()
 
 						if tc.occupyFirst {
-							if _, err := mgr.Query(slowSQL).Async(); err != nil {
+							if _, err := manager.Query(slowSQL).Async(); err != nil {
 								t.Fatalf("occupy actor: %v", err)
 							}
 							go cancel()
@@ -543,14 +543,14 @@ func TestAttach(t *testing.T) {
 							cancel()
 						}
 
-						attachErr := mgr.Attach("analytics", attachPath)
-						waitIdle(t, mgr)
+						attachErr := manager.Attach("analytics", attachPath)
+						waitIdle(t, manager)
 
-						mgr.attachMu.Lock()
-						recorded := len(mgr.attachments)
-						mgr.attachMu.Unlock()
+						manager.attachMu.Lock()
+						recorded := len(manager.attachments)
+						manager.attachMu.Unlock()
 
-						_, queryErr := mgr.Query("SELECT count(*) FROM analytics.events").
+						_, queryErr := manager.Query("SELECT count(*) FROM analytics.events").
 							WithContext(t.Context()).
 							Write()
 						live := queryErr == nil
@@ -581,20 +581,20 @@ func TestResetReaderPool(t *testing.T) {
 	attachDB := filepath.Join(dir, "concurrent.db")
 	setupAttachDB(t, attachDB)
 
-	mgr, err := New(mainDB).
+	manager, err := New(mainDB).
 		Reader(profile.ReadBalanced()).
 		Writer(profile.WriteBalanced()).
 		Open()
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	defer mgr.Close()
+	defer manager.Close()
 
-	if _, err := mgr.Query("CREATE TABLE items (id INTEGER PRIMARY KEY, val TEXT)").Exec(); err != nil {
+	if _, err := manager.Query("CREATE TABLE items (id INTEGER PRIMARY KEY, val TEXT)").Exec(); err != nil {
 		t.Fatalf("create table: %v", err)
 	}
 	for i := range 100 {
-		if _, err := mgr.Query("INSERT INTO items (val) VALUES (?)", i).Exec(); err != nil {
+		if _, err := manager.Query("INSERT INTO items (val) VALUES (?)", i).Exec(); err != nil {
 			t.Fatalf("insert: %v", err)
 		}
 	}
@@ -615,7 +615,7 @@ func TestResetReaderPool(t *testing.T) {
 				case <-done:
 					return
 				default:
-					rows, err := mgr.Query("SELECT val FROM items").Read()
+					rows, err := manager.Query("SELECT val FROM items").Read()
 					if err != nil {
 						continue
 					}
@@ -629,10 +629,10 @@ func TestResetReaderPool(t *testing.T) {
 		})
 	}
 
-	if err := mgr.Attach("concurrent", attachDB); err != nil {
+	if err := manager.Attach("concurrent", attachDB); err != nil {
 		t.Fatalf("Attach: %v", err)
 	}
-	if err := mgr.ResetReaderPool(); err != nil {
+	if err := manager.ResetReaderPool(); err != nil {
 		t.Fatalf("ResetReaderPool: %v", err)
 	}
 
@@ -645,10 +645,10 @@ func TestResetReaderPool(t *testing.T) {
 	default:
 	}
 
-	if count := readCount(t, mgr, "SELECT COUNT(*) FROM items"); count != 100 {
+	if count := readCount(t, manager, "SELECT COUNT(*) FROM items"); count != 100 {
 		t.Errorf("got count=%d, want 100", count)
 	}
-	if evtCount := readCount(t, mgr, "SELECT COUNT(*) FROM concurrent.events"); evtCount != 0 {
+	if evtCount := readCount(t, manager, "SELECT COUNT(*) FROM concurrent.events"); evtCount != 0 {
 		t.Errorf("got evtCount=%d, want 0", evtCount)
 	}
 }

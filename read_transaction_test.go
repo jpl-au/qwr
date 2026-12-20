@@ -16,20 +16,20 @@ func TestReadTransaction(t *testing.T) {
 		{
 			name: "consistent snapshot",
 			run: func(t *testing.T) {
-				mgr, err := New(filepath.Join(t.TempDir(), "test.db"), DefaultOptions).Open()
+				manager, err := New(filepath.Join(t.TempDir(), "test.db"), DefaultOptions).Open()
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer mgr.Close()
-				setupTable(t, mgr)
+				defer manager.Close()
+				setupTable(t, manager)
 
-				if _, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "alice").Exec(); err != nil {
+				if _, err := manager.Query("INSERT INTO users (name) VALUES (?)", "alice").Exec(); err != nil {
 					t.Fatalf("seed: %v", err)
 				}
 
 				var count int
 				var name string
-				err = mgr.ReadTransaction(func(tx *sql.Tx) error {
+				err = manager.ReadTransaction(func(tx *sql.Tx) error {
 					if err := tx.QueryRow("SELECT COUNT(*) FROM users").Scan(&count); err != nil {
 						return err
 					}
@@ -48,13 +48,13 @@ func TestReadTransaction(t *testing.T) {
 			run: func(t *testing.T) {
 				opts := DefaultOptions
 				opts.EnableReader = false
-				mgr, err := New(filepath.Join(t.TempDir(), "test.db"), opts).Open()
+				manager, err := New(filepath.Join(t.TempDir(), "test.db"), opts).Open()
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
-				err = mgr.ReadTransaction(func(tx *sql.Tx) error { return nil }).Run()
+				err = manager.ReadTransaction(func(tx *sql.Tx) error { return nil }).Run()
 				if !errors.Is(err, ErrReaderDisabled) {
 					t.Errorf("got %v, want ErrReaderDisabled", err)
 				}
@@ -63,15 +63,15 @@ func TestReadTransaction(t *testing.T) {
 		{
 			name: "callback error propagates",
 			run: func(t *testing.T) {
-				mgr, err := New(filepath.Join(t.TempDir(), "test.db"), DefaultOptions).Open()
+				manager, err := New(filepath.Join(t.TempDir(), "test.db"), DefaultOptions).Open()
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer mgr.Close()
-				setupTable(t, mgr)
+				defer manager.Close()
+				setupTable(t, manager)
 
 				sentinel := errors.New("callback boom")
-				err = mgr.ReadTransaction(func(tx *sql.Tx) error { return sentinel }).Run()
+				err = manager.ReadTransaction(func(tx *sql.Tx) error { return sentinel }).Run()
 				if !errors.Is(err, sentinel) {
 					t.Errorf("got %v, want sentinel", err)
 				}
@@ -80,11 +80,11 @@ func TestReadTransaction(t *testing.T) {
 		{
 			name: "honours TransactionTimeout under UseContexts",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, Options{UseContexts: true, TransactionTimeout: 50 * time.Millisecond})
-				defer mgr.Close()
-				setupTable(t, mgr)
+				manager := newTestManager(t, Options{UseContexts: true, TransactionTimeout: 50 * time.Millisecond})
+				defer manager.Close()
+				setupTable(t, manager)
 
-				err := mgr.ReadTransaction(func(tx *sql.Tx) error {
+				err := manager.ReadTransaction(func(tx *sql.Tx) error {
 					time.Sleep(200 * time.Millisecond)
 					var n int
 					return tx.QueryRow("SELECT COUNT(*) FROM users").Scan(&n)
@@ -97,10 +97,10 @@ func TestReadTransaction(t *testing.T) {
 		{
 			name: "callback panic wraps ErrJobPanicked",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, DefaultOptions)
-				defer mgr.Close()
+				manager := newTestManager(t, DefaultOptions)
+				defer manager.Close()
 
-				err := mgr.ReadTransaction(func(tx *sql.Tx) error {
+				err := manager.ReadTransaction(func(tx *sql.Tx) error {
 					panic("boom")
 				}).Run()
 				if !errors.Is(err, ErrJobPanicked) {

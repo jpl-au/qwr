@@ -30,22 +30,22 @@ func TestOptions(t *testing.T) {
 		{
 			name: "negative MaxSubmitStallDuration survives Open",
 			run: func(t *testing.T) {
-				mgr, err := New(testDSN(t), Options{MaxSubmitStallDuration: -1}).
+				manager, err := New(testDSN(t), Options{MaxSubmitStallDuration: -1}).
 					RetryQueue(RetryQueueConfig{MaxSize: 10, AutoRetry: true, BaseDelay: time.Second}).
 					Open()
 				if err != nil {
 					t.Fatalf("Open: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
-				if mgr.options.MaxSubmitStallDuration >= 0 {
-					t.Errorf("options.MaxSubmitStallDuration = %v, want negative (disabled)", mgr.options.MaxSubmitStallDuration)
+				if manager.options.MaxSubmitStallDuration >= 0 {
+					t.Errorf("options.MaxSubmitStallDuration = %v, want negative (disabled)", manager.options.MaxSubmitStallDuration)
 				}
-				if mgr.scheduler == nil {
+				if manager.scheduler == nil {
 					t.Fatal("expected scheduler when AutoRetry is enabled")
 				}
-				if mgr.scheduler.maxStall != 0 {
-					t.Errorf("scheduler.maxStall = %v, want 0 (unbounded)", mgr.scheduler.maxStall)
+				if manager.scheduler.maxStall != 0 {
+					t.Errorf("scheduler.maxStall = %v, want 0 (unbounded)", manager.scheduler.maxStall)
 				}
 			},
 		},
@@ -76,11 +76,11 @@ func TestOptions(t *testing.T) {
 		{
 			name: "accepts valid queue depth thresholds",
 			run: func(t *testing.T) {
-				mgr, err := New(testDSN(t), Options{WarnQueueDepthPercent: 60, CriticalQueueDepthPercent: 90}).Open()
+				manager, err := New(testDSN(t), Options{WarnQueueDepthPercent: 60, CriticalQueueDepthPercent: 90}).Open()
 				if err != nil {
 					t.Fatalf("valid thresholds rejected: %v", err)
 				}
-				mgr.Close()
+				manager.Close()
 			},
 		},
 	}
@@ -98,7 +98,7 @@ func TestBuilder(t *testing.T) {
 		{
 			name: "overrides defaults",
 			run: func(t *testing.T) {
-				mgr, err := New(testDSN(t)).
+				manager, err := New(testDSN(t)).
 					BatchSize(321).
 					JobTimeout(7 * time.Second).
 					Inline(InlineOff).
@@ -106,16 +106,16 @@ func TestBuilder(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
-				if mgr.options.BatchSize != 321 {
-					t.Errorf("BatchSize = %d, want 321", mgr.options.BatchSize)
+				if manager.options.BatchSize != 321 {
+					t.Errorf("BatchSize = %d, want 321", manager.options.BatchSize)
 				}
-				if mgr.options.JobTimeout != 7*time.Second {
-					t.Errorf("JobTimeout = %v, want 7s", mgr.options.JobTimeout)
+				if manager.options.JobTimeout != 7*time.Second {
+					t.Errorf("JobTimeout = %v, want 7s", manager.options.JobTimeout)
 				}
-				if mgr.options.Inline != InlineOff {
-					t.Errorf("Inline = %v, want InlineOff", mgr.options.Inline)
+				if manager.options.Inline != InlineOff {
+					t.Errorf("Inline = %v, want InlineOff", manager.options.Inline)
 				}
 			},
 		},
@@ -125,14 +125,14 @@ func TestBuilder(t *testing.T) {
 				opts := DefaultOptions
 				opts.BatchSize = 100
 
-				mgr, err := New(testDSN(t), opts).BatchSize(999).Open()
+				manager, err := New(testDSN(t), opts).BatchSize(999).Open()
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
-				if mgr.options.BatchSize != 999 {
-					t.Errorf("BatchSize = %d, want 999", mgr.options.BatchSize)
+				if manager.options.BatchSize != 999 {
+					t.Errorf("BatchSize = %d, want 999", manager.options.BatchSize)
 				}
 			},
 		},
@@ -141,7 +141,7 @@ func TestBuilder(t *testing.T) {
 			run: func(t *testing.T) {
 				rp := profile.ReadLight()
 				wp := profile.WriteLight()
-				mgr, err := New(testDSN(t)).
+				manager, err := New(testDSN(t)).
 					EnableReader(true).
 					EnableWriter(true).
 					WorkerQueueDepth(500).
@@ -161,9 +161,9 @@ func TestBuilder(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
-				o := mgr.options
+				o := manager.options
 				checks := []struct {
 					name string
 					got  any
@@ -188,10 +188,10 @@ func TestBuilder(t *testing.T) {
 						t.Errorf("%s = %v, want %v", c.name, c.got, c.want)
 					}
 				}
-				if mgr.ReaderProfile() != rp {
+				if manager.ReaderProfile() != rp {
 					t.Error("Reader() did not store supplied profile")
 				}
-				if mgr.WriterProfile() != wp {
+				if manager.WriterProfile() != wp {
 					t.Error("Writer() did not store supplied profile")
 				}
 			},

@@ -19,12 +19,12 @@ import (
 // consumes it on its own goroutine, so assertions on the queues must be paired
 // with eventually. dispatch lets a test exercise the router's sync/async
 // boundary even though the actor itself only ever forwards async failures.
-func injectFailure(mgr *Manager, jobID JobID, dispatch DispatchMode, err error) {
+func injectFailure(manager *Manager, jobID JobID, dispatch DispatchMode, err error) {
 	// Mirror processJob: the actor re-acquires before handing a completion to the
 	// router, and routeFailures releases once it has routed it. Acquiring here
 	// keeps the in-flight count balanced for the synthetic failure.
-	mgr.actor.acquire()
-	mgr.actor.done <- completion{
+	manager.actor.acquire()
+	manager.actor.done <- completion{
 		job:      bareQuery{query: query{id: jobID}},
 		result:   jobResult{id: jobID, err: err},
 		dispatch: dispatch,
@@ -34,9 +34,9 @@ func injectFailure(mgr *Manager, jobID JobID, dispatch DispatchMode, err error) 
 // injectCompletion pushes a synthetic completion for an arbitrary job through
 // the failure router. It mirrors injectFailure but lets a test choose the job
 // shape (ctx-tier, combined inline group, batch) rather than a bare query.
-func injectCompletion(mgr *Manager, j job, res jobResult, dispatch DispatchMode) {
-	mgr.actor.acquire()
-	mgr.actor.done <- completion{job: j, result: res, dispatch: dispatch}
+func injectCompletion(manager *Manager, j job, res jobResult, dispatch DispatchMode) {
+	manager.actor.acquire()
+	manager.actor.done <- completion{job: j, result: res, dispatch: dispatch}
 }
 
 // eventually polls cond until it returns true or a short deadline elapses,
@@ -53,18 +53,18 @@ func eventually(cond func() bool) bool {
 	return cond()
 }
 
-// newTestMgr creates a file-backed test manager and returns it. qwr targets
+// newTestManager creates a file-backed test manager and returns it. qwr targets
 // on-disk SQLite, so the default test manager runs against a real file (see
 // testDSN). Caller is responsible for closing the returned manager.
-func newTestMgr(t *testing.T, opts Options) *Manager {
+func newTestManager(t *testing.T, opts Options) *Manager {
 	t.Helper()
 
-	mgr, err := New(testDSN(t), opts).Open()
+	manager, err := New(testDSN(t), opts).Open()
 	if err != nil {
 		t.Fatalf("failed to create manager: %v", err)
 	}
 
-	return mgr
+	return manager
 }
 
 // testDSN returns a unique on-disk database path. Since qwr's primary target is
@@ -85,10 +85,10 @@ func memDSN(t *testing.T) string {
 }
 
 // setupTable creates a simple test table.
-func setupTable(t *testing.T, mgr *Manager) {
+func setupTable(t *testing.T, manager *Manager) {
 	t.Helper()
 
-	_, err := mgr.Query(
+	_, err := manager.Query(
 		"CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT)",
 	).Exec()
 	if err != nil {
@@ -99,9 +99,9 @@ func setupTable(t *testing.T, mgr *Manager) {
 // readCount runs a single-integer query (typically a COUNT) and returns the
 // value, failing the test on any query or scan error rather than leaving a
 // ReadRow failure to nil-panic at Scan or a Scan error to be silently dropped.
-func readCount(t *testing.T, mgr *Manager, query string, args ...any) int {
+func readCount(t *testing.T, manager *Manager, query string, args ...any) int {
 	t.Helper()
-	row, err := mgr.Query(query, args...).ReadRow()
+	row, err := manager.Query(query, args...).ReadRow()
 	if err != nil {
 		t.Fatalf("readCount query %q: %v", query, err)
 	}
@@ -117,10 +117,10 @@ func readCount(t *testing.T, mgr *Manager, query string, args ...any) int {
 // deterministic ordering point in place of a fixed sleep: once abandon is
 // closed, releasing an occupied actor leaves the queued jobs to be routed to
 // the dead-letter queue rather than drained.
-func waitForAbandon(t *testing.T, mgr *Manager) {
+func waitForAbandon(t *testing.T, manager *Manager) {
 	t.Helper()
 	select {
-	case <-mgr.actor.abandon:
+	case <-manager.actor.abandon:
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for the abandon signal")
 	}
@@ -185,17 +185,17 @@ func TestNewSQL(t *testing.T) {
 					t.Fatalf("open reader: %v", err)
 				}
 
-				mgr, err := NewSQL(reader, nil, Options{}).Open()
+				manager, err := NewSQL(reader, nil, Options{}).Open()
 				if err != nil {
 					t.Fatalf("NewSQL with nil writer: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
-				if _, err := mgr.Query("CREATE TABLE t (id INTEGER)").Exec(); !errors.Is(err, ErrWriterDisabled) {
+				if _, err := manager.Query("CREATE TABLE t (id INTEGER)").Exec(); !errors.Is(err, ErrWriterDisabled) {
 					t.Errorf("write with nil writer err = %v, want ErrWriterDisabled", err)
 				}
 
-				row, err := mgr.Query("SELECT 1").ReadRow()
+				row, err := manager.Query("SELECT 1").ReadRow()
 				if err != nil {
 					t.Fatalf("read with nil writer: %v", err)
 				}
@@ -280,9 +280,9 @@ func TestOpen(t *testing.T) {
 			name: "rejects private memory URI forms",
 			run: func(t *testing.T) {
 				for _, path := range []string{"file::memory:", "file:audit_mem?mode=memory"} {
-					mgr, err := New(path).Open()
+					manager, err := New(path).Open()
 					if err == nil {
-						mgr.Close()
+						manager.Close()
 					}
 					if !errors.Is(err, ErrMemoryPath) {
 						t.Errorf("New(%q).Open() = %v, want ErrMemoryPath", path, err)
@@ -294,11 +294,11 @@ func TestOpen(t *testing.T) {
 			name: "builder is single-use",
 			run: func(t *testing.T) {
 				b := New(testDSN(t))
-				mgr, err := b.Open()
+				manager, err := b.Open()
 				if err != nil {
 					t.Fatalf("first Open: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
 				if _, err := b.Open(); !errors.Is(err, ErrBuilderConsumed) {
 					t.Errorf("second Open err = %v, want ErrBuilderConsumed", err)
@@ -312,7 +312,7 @@ func TestOpen(t *testing.T) {
 
 				dir := t.TempDir()
 				path := "file:" + filepath.Join(dir, "sub", "app.db")
-				mgr, err := New(path).Open()
+				manager, err := New(path).Open()
 
 				if _, statErr := os.Stat("file:"); statErr == nil {
 					t.Error("Open created stray directory named file:")
@@ -320,9 +320,9 @@ func TestOpen(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Open: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
-				if _, err := mgr.Query("CREATE TABLE t (id INTEGER)").Exec(); err != nil {
+				if _, err := manager.Query("CREATE TABLE t (id INTEGER)").Exec(); err != nil {
 					t.Fatalf("write: %v", err)
 				}
 				if _, statErr := os.Stat(filepath.Join(dir, "sub", "app.db")); statErr != nil {
@@ -336,17 +336,17 @@ func TestOpen(t *testing.T) {
 				dir := t.TempDir()
 				path := filepath.Join(dir, "my?db.sqlite")
 
-				mgr, err := New(path).Reader(profile.New().WithMaxOpenConns(2)).Open()
+				manager, err := New(path).Reader(profile.New().WithMaxOpenConns(2)).Open()
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer mgr.Close()
-				setupTable(t, mgr)
-				if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (1, 'a')").Exec(); err != nil {
+				defer manager.Close()
+				setupTable(t, manager)
+				if _, err := manager.Query("INSERT INTO users (id, name) VALUES (1, 'a')").Exec(); err != nil {
 					t.Fatalf("insert: %v", err)
 				}
 
-				row, err := mgr.Query("SELECT COUNT(*) FROM users").ReadRow()
+				row, err := manager.Query("SELECT COUNT(*) FROM users").ReadRow()
 				if err != nil {
 					t.Fatalf("read: %v", err)
 				}
@@ -372,13 +372,13 @@ func TestOpen(t *testing.T) {
 					t.Fatal(err)
 				}
 
-				mgr, err := New(".llmd/test.db").Open()
+				manager, err := New(".llmd/test.db").Open()
 				if err != nil {
 					t.Fatalf("failed to open with relative path: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
-				if _, err := mgr.Query("CREATE TABLE t (id INTEGER)").Write(); err != nil {
+				if _, err := manager.Query("CREATE TABLE t (id INTEGER)").Write(); err != nil {
 					t.Fatalf("failed to create table: %v", err)
 				}
 				if _, err := os.Stat(filepath.Join(dir, ".llmd", "test.db")); err != nil {
@@ -390,13 +390,13 @@ func TestOpen(t *testing.T) {
 			name: "applies writer profile page size on fresh file",
 			run: func(t *testing.T) {
 				path := filepath.Join(t.TempDir(), "fresh.db")
-				mgr, err := New(path).Open()
+				manager, err := New(path).Open()
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
 
-				setupTable(t, mgr)
-				if err := mgr.Close(); err != nil {
+				setupTable(t, manager)
+				if err := manager.Close(); err != nil {
 					t.Fatalf("close: %v", err)
 				}
 
@@ -423,15 +423,15 @@ func TestOpen(t *testing.T) {
 		{
 			name: "forces writer max open connections to one",
 			run: func(t *testing.T) {
-				mgr, err := New(testDSN(t)).
+				manager, err := New(testDSN(t)).
 					Writer(profile.WriteBalanced().WithMaxOpenConns(5)).
 					Open()
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
-				if got := mgr.writer.Stats().MaxOpenConnections; got != 1 {
+				if got := manager.writer.Stats().MaxOpenConnections; got != 1 {
 					t.Errorf("writer MaxOpenConnections = %d, want 1", got)
 				}
 			},
@@ -449,12 +449,12 @@ func TestOpen(t *testing.T) {
 				var wg sync.WaitGroup
 				start := make(chan struct{})
 				errs := make([]error, openers)
-				mgrs := make([]*Manager, openers)
+				managers := make([]*Manager, openers)
 
 				for i := range openers {
 					wg.Go(func() {
 						<-start
-						mgrs[i], errs[i] = New(path).
+						managers[i], errs[i] = New(path).
 							Reader(profile.ReadBalanced()).
 							Writer(profile.WriteBalanced()).
 							Open()
@@ -473,7 +473,7 @@ func TestOpen(t *testing.T) {
 						}
 						continue
 					}
-					defer mgrs[i].Close()
+					defer managers[i].Close()
 				}
 				if failed > 0 {
 					t.Errorf("%d of %d openers failed on cold start", failed, openers)
@@ -508,7 +508,7 @@ func TestOpen(t *testing.T) {
 
 				for w := range writers {
 					wg.Go(func() {
-						mgr, err := New(path).
+						manager, err := New(path).
 							Reader(profile.ReadBalanced()).
 							Writer(profile.WriteBalanced()).
 							Open()
@@ -516,11 +516,11 @@ func TestOpen(t *testing.T) {
 							errs[w] = err
 							return
 						}
-						defer mgr.Close()
+						defer manager.Close()
 
 						<-start
 						for range perWriter {
-							if _, err := mgr.Query("INSERT INTO entries (writer) VALUES (?)", w).Exec(); err != nil {
+							if _, err := manager.Query("INSERT INTO entries (writer) VALUES (?)", w).Exec(); err != nil {
 								errs[w] = err
 								return
 							}

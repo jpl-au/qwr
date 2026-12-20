@@ -14,13 +14,13 @@ func TestPing(t *testing.T) {
 		{
 			name: "both healthy",
 			run: func(t *testing.T) {
-				mgr, err := New(testDSN(t), DefaultOptions).Open()
+				manager, err := New(testDSN(t), DefaultOptions).Open()
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
-				writerErr, readerErr := mgr.Ping()
+				writerErr, readerErr := manager.Ping()
 				if writerErr != nil {
 					t.Errorf("writerErr: got %v, want nil", writerErr)
 				}
@@ -35,13 +35,13 @@ func TestPing(t *testing.T) {
 				opts := DefaultOptions
 				opts.EnableReader = false
 
-				mgr, err := New(testDSN(t), opts).Open()
+				manager, err := New(testDSN(t), opts).Open()
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
-				writerErr, readerErr := mgr.Ping()
+				writerErr, readerErr := manager.Ping()
 				if writerErr != nil {
 					t.Errorf("writerErr: got %v, want nil", writerErr)
 				}
@@ -53,13 +53,13 @@ func TestPing(t *testing.T) {
 		{
 			name: "closed manager",
 			run: func(t *testing.T) {
-				mgr, err := New(testDSN(t), DefaultOptions).Open()
+				manager, err := New(testDSN(t), DefaultOptions).Open()
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				mgr.Close()
+				manager.Close()
 
-				writerErr, readerErr := mgr.Ping()
+				writerErr, readerErr := manager.Ping()
 				if !errors.Is(writerErr, ErrManagerClosed) {
 					t.Errorf("writerErr: got %v, want ErrManagerClosed", writerErr)
 				}
@@ -79,16 +79,16 @@ func TestWriterStats(t *testing.T) {
 	opts := DefaultOptions
 	opts.EnableReader = false
 
-	mgr, err := New(testDSN(t), opts).Open()
+	manager, err := New(testDSN(t), opts).Open()
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	defer mgr.Close()
+	defer manager.Close()
 
-	if got := mgr.WriterStats().MaxOpenConnections; got != 1 {
+	if got := manager.WriterStats().MaxOpenConnections; got != 1 {
 		t.Errorf("WriterStats().MaxOpenConnections: got %d, want 1", got)
 	}
-	if got := mgr.ReaderStats(); got != (sql.DBStats{}) {
+	if got := manager.ReaderStats(); got != (sql.DBStats{}) {
 		t.Errorf("ReaderStats with no reader: got %+v, want zero value", got)
 	}
 }

@@ -28,16 +28,16 @@ func TestWithContext(t *testing.T) {
 				opts := DefaultOptions
 				opts.UseContexts = true
 
-				mgr, err := New(testDSN(t), opts).WithContext(ctx).Open()
+				manager, err := New(testDSN(t), opts).WithContext(ctx).Open()
 				if err != nil {
 					t.Fatalf("failed to create manager: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
-				setupTable(t, mgr)
+				setupTable(t, manager)
 				cancel()
 
-				_, err = mgr.Query("SELECT * FROM users").Read()
+				_, err = manager.Query("SELECT * FROM users").Read()
 				if !errors.Is(err, context.Canceled) {
 					t.Errorf("read after cancel err = %v, want context.Canceled", err)
 				}
@@ -49,14 +49,14 @@ func TestWithContext(t *testing.T) {
 				opts := DefaultOptions
 				opts.UseContexts = true
 				opts.JobTimeout = time.Hour
-				mgr := newTestMgr(t, opts)
-				defer mgr.Close()
-				setupTable(t, mgr)
+				manager := newTestManager(t, opts)
+				defer manager.Close()
+				setupTable(t, manager)
 
 				ctx, cancel := context.WithCancel(t.Context())
 				done := make(chan error, 1)
 				go func() {
-					_, err := mgr.Query("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c").
+					_, err := manager.Query("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c").
 						WithContext(ctx).Exec()
 					done <- err
 				}()
@@ -75,7 +75,7 @@ func TestWithContext(t *testing.T) {
 
 				ctx2, cancel2 := context.WithTimeout(t.Context(), 3*time.Second)
 				defer cancel2()
-				if _, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "after").WithContext(ctx2).Exec(); err != nil {
+				if _, err := manager.Query("INSERT INTO users (name) VALUES (?)", "after").WithContext(ctx2).Exec(); err != nil {
 					t.Fatalf("writer wedged after cancellation (statement not interrupted): %v", err)
 				}
 			},
@@ -83,24 +83,24 @@ func TestWithContext(t *testing.T) {
 		{
 			name: "bare job executes to completion without cancellation",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, Options{})
-				t.Cleanup(func() { mgr.Close() })
-				setupTable(t, mgr)
+				manager := newTestManager(t, Options{})
+				t.Cleanup(func() { manager.Close() })
+				setupTable(t, manager)
 
-				release := occupyActor(t, mgr)
+				release := occupyActor(t, manager)
 				releaseOnce := sync.OnceFunc(func() { close(release) })
 				t.Cleanup(releaseOnce)
 
-				id, err := mgr.Query("INSERT INTO users (id, name) VALUES (1, 'bare')").Async()
+				id, err := manager.Query("INSERT INTO users (id, name) VALUES (1, 'bare')").Async()
 				if err != nil {
 					t.Fatalf("Async: %v", err)
 				}
 				releaseOnce()
 
-				if !eventually(func() bool { return readCount(t, mgr, "SELECT COUNT(*) FROM users WHERE id = 1") == 1 }) {
+				if !eventually(func() bool { return readCount(t, manager, "SELECT COUNT(*) FROM users WHERE id = 1") == 1 }) {
 					t.Fatal("accepted bare job did not execute")
 				}
-				if _, found := mgr.ErrorByID(id); found {
+				if _, found := manager.ErrorByID(id); found {
 					t.Error("bare job landed in the failure queues despite succeeding")
 				}
 			},
@@ -110,18 +110,18 @@ func TestWithContext(t *testing.T) {
 			run: func(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
-				mgr, err := New(testDSN(t)).WithContext(ctx).Open()
+				manager, err := New(testDSN(t)).WithContext(ctx).Open()
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				t.Cleanup(func() { mgr.Close() })
-				getEvents := collectEvents(mgr)
-				setupTable(t, mgr)
+				t.Cleanup(func() { manager.Close() })
+				getEvents := collectEvents(manager)
+				setupTable(t, manager)
 
-				release := occupyActor(t, mgr)
+				release := occupyActor(t, manager)
 				releaseOnce := sync.OnceFunc(func() { close(release) })
 				t.Cleanup(releaseOnce)
-				if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (1, 'queued')").Async(); err != nil {
+				if _, err := manager.Query("INSERT INTO users (id, name) VALUES (1, 'queued')").Async(); err != nil {
 					t.Fatalf("Async: %v", err)
 				}
 
@@ -143,12 +143,12 @@ func TestWithContext(t *testing.T) {
 			name: "does not emit EventUncancellableWork when idle",
 			run: func(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
-				mgr, err := New(testDSN(t)).WithContext(ctx).Open()
+				manager, err := New(testDSN(t)).WithContext(ctx).Open()
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer mgr.Close()
-				getEvents := collectEvents(mgr)
+				defer manager.Close()
+				getEvents := collectEvents(manager)
 
 				cancel()
 				time.Sleep(50 * time.Millisecond)
@@ -178,18 +178,18 @@ func TestCheckpoint(t *testing.T) {
 				dbPath := filepath.Join(tmpDir, "test.db")
 				walPath := dbPath + "-wal"
 
-				mgr, err := New(dbPath).
+				manager, err := New(dbPath).
 					Checkpoint(checkpoint.Truncate).
 					Open()
 				if err != nil {
 					t.Fatalf("failed to create manager: %v", err)
 				}
 
-				if _, err := mgr.Query("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)").Exec(); err != nil {
+				if _, err := manager.Query("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)").Exec(); err != nil {
 					t.Fatalf("failed to create table: %v", err)
 				}
 				for i := range 100 {
-					if _, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "User").Exec(); err != nil {
+					if _, err := manager.Query("INSERT INTO users (name) VALUES (?)", "User").Exec(); err != nil {
 						t.Fatalf("insert %d failed: %v", i, err)
 					}
 				}
@@ -203,7 +203,7 @@ func TestCheckpoint(t *testing.T) {
 				}
 				t.Attr("wal_size_bytes", strconv.FormatInt(walInfo.Size(), 10))
 
-				if err := mgr.Close(); err != nil {
+				if err := manager.Close(); err != nil {
 					t.Fatalf("close failed: %v", err)
 				}
 
@@ -264,13 +264,13 @@ func TestManager(t *testing.T) {
 					mu.Unlock()
 				}
 
-				mgr, err := New("file::memory:?cache=shared", DefaultOptions).
+				manager, err := New("file::memory:?cache=shared", DefaultOptions).
 					Subscribe(handler).
 					Open()
 				if err != nil {
 					t.Fatalf("failed to create manager: %v", err)
 				}
-				if err := mgr.Close(); err != nil {
+				if err := manager.Close(); err != nil {
 					t.Fatalf("close failed: %v", err)
 				}
 
@@ -303,12 +303,12 @@ func TestManager(t *testing.T) {
 			name: "reports database name",
 			run: func(t *testing.T) {
 				path := filepath.Join(t.TempDir(), "mydb.sqlite")
-				mgr, err := New(path).Open()
+				manager, err := New(path).Open()
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer mgr.Close()
-				if got := mgr.Database(); got != "mydb.sqlite" {
+				defer manager.Close()
+				if got := manager.Database(); got != "mydb.sqlite" {
 					t.Errorf("Database() = %q, want mydb.sqlite", got)
 				}
 			},
@@ -316,28 +316,28 @@ func TestManager(t *testing.T) {
 		{
 			name: "exposes profiles and empty error state",
 			run: func(t *testing.T) {
-				mgr, err := New(testDSN(t)).
+				manager, err := New(testDSN(t)).
 					Reader(profile.ReadBalanced()).
 					Writer(profile.WriteBalanced()).
 					Open()
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
-				if mgr.ReaderProfile() == nil {
+				if manager.ReaderProfile() == nil {
 					t.Error("ReaderProfile() returned nil")
 				}
-				if mgr.WriterProfile() == nil {
+				if manager.WriterProfile() == nil {
 					t.Error("WriterProfile() returned nil")
 				}
-				if errs := mgr.Errors(); len(errs) != 0 {
+				if errs := manager.Errors(); len(errs) != 0 {
 					t.Errorf("Errors() = %d entries, want 0", len(errs))
 				}
-				if _, found := mgr.ErrorByID("999"); found {
+				if _, found := manager.ErrorByID("999"); found {
 					t.Error("ErrorByID should not find absent ID")
 				}
-				status, err := mgr.JobStatus("999")
+				status, err := manager.JobStatus("999")
 				if err != nil {
 					t.Errorf("JobStatus: %v", err)
 				}
@@ -349,12 +349,12 @@ func TestManager(t *testing.T) {
 		{
 			name: "toggles secure delete",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, Options{})
-				defer mgr.Close()
-				if err := mgr.SetSecureDelete(true); err != nil {
+				manager := newTestManager(t, Options{})
+				defer manager.Close()
+				if err := manager.SetSecureDelete(true); err != nil {
 					t.Errorf("SetSecureDelete(true): %v", err)
 				}
-				if err := mgr.SetSecureDelete(false); err != nil {
+				if err := manager.SetSecureDelete(false); err != nil {
 					t.Errorf("SetSecureDelete(false): %v", err)
 				}
 

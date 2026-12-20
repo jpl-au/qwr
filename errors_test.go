@@ -204,11 +204,11 @@ func TestClassifyError(t *testing.T) {
 		{
 			name: "backup error preserves driver code through wrapping",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, DefaultOptions)
-				defer mgr.Close()
-				setupTable(t, mgr)
+				manager := newTestManager(t, DefaultOptions)
+				defer manager.Close()
+				setupTable(t, manager)
 
-				err := mgr.Backup(t.TempDir()+"/no/such/dir/backup.db", backup.Vacuum).Write()
+				err := manager.Backup(t.TempDir()+"/no/such/dir/backup.db", backup.Vacuum).Write()
 				if err == nil {
 					t.Fatal("backup into a nonexistent directory succeeded")
 				}

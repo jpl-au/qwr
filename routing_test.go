@@ -269,25 +269,25 @@ func TestRoute(t *testing.T) {
 			name: "sync ignored and async retryable captured across backends",
 			run: func(t *testing.T) {
 				eachBackend(t, func(t *testing.T, dsn string) {
-					mgr, err := New(dsn).
+					manager, err := New(dsn).
 						RetryQueue(RetryQueueConfig{MaxSize: 100, AutoRetry: true, MaxRetries: 3, BaseDelay: time.Hour}).
 						Open()
 					if err != nil {
 						t.Fatalf("open: %v", err)
 					}
-					defer mgr.Close()
+					defer manager.Close()
 
 					busy := codedError{code: 5, msg: "database is locked"}
-					injectFailure(mgr, "1", DispatchSync, busy)
-					injectFailure(mgr, "2", DispatchAsync, busy)
+					injectFailure(manager, "1", DispatchSync, busy)
+					injectFailure(manager, "2", DispatchAsync, busy)
 
-					if !eventually(func() bool { _, found := mgr.RetryByID("2"); return found }) {
+					if !eventually(func() bool { _, found := manager.RetryByID("2"); return found }) {
 						t.Error("async retryable failure not captured in retry queue")
 					}
-					if _, found := mgr.RetryByID("1"); found {
+					if _, found := manager.RetryByID("1"); found {
 						t.Error("sync failure entered retry queue")
 					}
-					if _, found := mgr.ErrorByID("1"); found {
+					if _, found := manager.ErrorByID("1"); found {
 						t.Error("sync failure entered dead-letter queue")
 					}
 				})
@@ -297,22 +297,22 @@ func TestRoute(t *testing.T) {
 			name: "terminal failure routed to dead-letter across backends",
 			run: func(t *testing.T) {
 				eachBackend(t, func(t *testing.T, dsn string) {
-					mgr, err := New(dsn).
+					manager, err := New(dsn).
 						RetryQueue(RetryQueueConfig{MaxSize: 100}).
 						ErrorQueue(QueueConfig{MaxSize: 100}).
 						Open()
 					if err != nil {
 						t.Fatalf("open: %v", err)
 					}
-					defer mgr.Close()
+					defer manager.Close()
 
 					constraint := codedError{code: 19, msg: "UNIQUE constraint failed"}
-					injectFailure(mgr, "7", DispatchAsync, constraint)
+					injectFailure(manager, "7", DispatchAsync, constraint)
 
-					if !eventually(func() bool { _, found := mgr.ErrorByID("7"); return found }) {
+					if !eventually(func() bool { _, found := manager.ErrorByID("7"); return found }) {
 						t.Error("terminal failure not captured in dead-letter queue")
 					}
-					if _, found := mgr.RetryByID("7"); found {
+					if _, found := manager.RetryByID("7"); found {
 						t.Error("terminal failure entered retry queue")
 					}
 				})
@@ -321,14 +321,14 @@ func TestRoute(t *testing.T) {
 		{
 			name: "captures query statement details in dead-letter queue",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, Options{})
-				defer mgr.Close()
-				setupTable(t, mgr)
+				manager := newTestManager(t, Options{})
+				defer manager.Close()
+				setupTable(t, manager)
 
-				if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", 1, "alice").Exec(); err != nil {
+				if _, err := manager.Query("INSERT INTO users (id, name) VALUES (?, ?)", 1, "alice").Exec(); err != nil {
 					t.Fatalf("seed: %v", err)
 				}
-				id, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", 1, "bob").Async()
+				id, err := manager.Query("INSERT INTO users (id, name) VALUES (?, ?)", 1, "bob").Async()
 				if err != nil {
 					t.Fatalf("async: %v", err)
 				}
@@ -336,7 +336,7 @@ func TestRoute(t *testing.T) {
 				var je JobError
 				if !eventually(func() bool {
 					var ok bool
-					je, ok = mgr.ErrorByID(id)
+					je, ok = manager.ErrorByID(id)
 					return ok
 				}) {
 					t.Fatal("constraint failure not captured in dead-letter queue")
@@ -371,15 +371,15 @@ func TestRoute(t *testing.T) {
 		{
 			name: "captures transaction statements as one dead-letter entry",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, Options{})
-				defer mgr.Close()
-				setupTable(t, mgr)
+				manager := newTestManager(t, Options{})
+				defer manager.Close()
+				setupTable(t, manager)
 
-				if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", 1, "alice").Exec(); err != nil {
+				if _, err := manager.Query("INSERT INTO users (id, name) VALUES (?, ?)", 1, "alice").Exec(); err != nil {
 					t.Fatalf("seed: %v", err)
 				}
 
-				tx := mgr.Transaction().
+				tx := manager.Transaction().
 					Add("INSERT INTO users (id, name) VALUES (?, ?)", 2, "bob").
 					Add("INSERT INTO users (id, name) VALUES (?, ?)", 1, "carol")
 				id := tx.ID()
@@ -388,7 +388,7 @@ func TestRoute(t *testing.T) {
 				var je JobError
 				if !eventually(func() bool {
 					var ok bool
-					je, ok = mgr.ErrorByID(id)
+					je, ok = manager.ErrorByID(id)
 					return ok
 				}) {
 					t.Fatal("failed transaction not captured in dead-letter queue")
@@ -408,17 +408,17 @@ func TestRoute(t *testing.T) {
 		{
 			name: "captures operation failure without statements",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, Options{})
-				defer mgr.Close()
+				manager := newTestManager(t, Options{})
+				defer manager.Close()
 
-				op := &opJob{jobID: "4242", events: mgr.events}
-				mgr.route(completion{
+				op := &opJob{jobID: "4242", events: manager.events}
+				manager.route(completion{
 					job:      op,
 					result:   jobResult{id: "4242", err: errors.New("vacuum failed")},
 					dispatch: DispatchAsync,
 				})
 
-				je, found := mgr.ErrorByID("4242")
+				je, found := manager.ErrorByID("4242")
 				if !found {
 					t.Fatal("operation failure not captured in dead-letter queue")
 				}
@@ -544,14 +544,14 @@ func TestFanOutInlined(t *testing.T) {
 func routingManager(t *testing.T) *Manager {
 	t.Helper()
 
-	mgr, err := New(testDSN(t)).
+	manager, err := New(testDSN(t)).
 		RetryQueue(RetryQueueConfig{MaxSize: 100}).
 		ErrorQueue(QueueConfig{MaxSize: 100}).
 		Open()
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	return mgr
+	return manager
 }
 
 // mustDeadLetter fetches a dead-letter entry, failing the test when it is absent.

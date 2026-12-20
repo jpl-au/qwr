@@ -19,10 +19,10 @@ func TestWrite(t *testing.T) {
 				opts := DefaultOptions
 				opts.UseContexts = true
 				opts.JobTimeout = time.Millisecond
-				mgr := newTestMgr(t, opts)
-				defer mgr.Close()
+				manager := newTestManager(t, opts)
+				defer manager.Close()
 
-				_, err := mgr.Query("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c LIMIT 1000000) SELECT count(*) FROM c").Write()
+				_, err := manager.Query("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c LIMIT 1000000) SELECT count(*) FROM c").Write()
 				if !errors.Is(err, context.DeadlineExceeded) {
 					t.Errorf("Write() = %v, want context.DeadlineExceeded", err)
 				}
@@ -31,18 +31,18 @@ func TestWrite(t *testing.T) {
 		{
 			name: "emits DispatchDirect",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, DefaultOptions)
-				defer mgr.Close()
-				setupTable(t, mgr)
+				manager := newTestManager(t, DefaultOptions)
+				defer manager.Close()
+				setupTable(t, manager)
 
 				var got DispatchMode = -1
-				mgr.Subscribe(func(e Event) {
+				manager.Subscribe(func(e Event) {
 					if e.Type == EventDirectWriteCompleted {
 						got = e.Dispatch
 					}
 				})
 
-				if _, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "alice").Write(); err != nil {
+				if _, err := manager.Query("INSERT INTO users (name) VALUES (?)", "alice").Write(); err != nil {
 					t.Fatalf("Write: %v", err)
 				}
 				if got != DispatchDirect {
@@ -65,15 +65,15 @@ func TestExec(t *testing.T) {
 		{
 			name: "inserts and reads back row",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, DefaultOptions)
-				defer mgr.Close()
-				setupTable(t, mgr)
+				manager := newTestManager(t, DefaultOptions)
+				defer manager.Close()
+				setupTable(t, manager)
 
-				if _, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "Alice").Exec(); err != nil {
+				if _, err := manager.Query("INSERT INTO users (name) VALUES (?)", "Alice").Exec(); err != nil {
 					t.Fatalf("insert failed: %v", err)
 				}
 
-				row, err := mgr.Query("SELECT name FROM users WHERE id = ?", 1).ReadRow()
+				row, err := manager.Query("SELECT name FROM users WHERE id = ?", 1).ReadRow()
 				if err != nil {
 					t.Fatalf("select failed: %v", err)
 				}
@@ -92,18 +92,18 @@ func TestExec(t *testing.T) {
 				opts := DefaultOptions
 				opts.UsePreparedStatements = true
 
-				mgr := newTestMgr(t, opts)
-				defer mgr.Close()
-				setupTable(t, mgr)
+				manager := newTestManager(t, opts)
+				defer manager.Close()
+				setupTable(t, manager)
 
-				qb := mgr.Query("INSERT INTO users (name) VALUES (?)", "Alice")
+				qb := manager.Query("INSERT INTO users (name) VALUES (?)", "Alice")
 				if !qb.query.prepared {
 					t.Error("expected query to use prepared statements when UsePreparedStatements=true")
 				}
 				if _, err := qb.Exec(); err != nil {
 					t.Fatalf("execute failed: %v", err)
 				}
-				if count := readCount(t, mgr, "SELECT COUNT(*) FROM users"); count != 1 {
+				if count := readCount(t, manager, "SELECT COUNT(*) FROM users"); count != 1 {
 					t.Errorf("got %d rows, want 1", count)
 				}
 			},
@@ -113,19 +113,19 @@ func TestExec(t *testing.T) {
 			run: func(t *testing.T) {
 				opts := DefaultOptions
 				opts.UseContexts = true
-				mgr := newTestMgr(t, opts)
-				defer mgr.Close()
+				manager := newTestManager(t, opts)
+				defer manager.Close()
 
-				qb := mgr.Query("SELECT 1")
+				qb := manager.Query("SELECT 1")
 				if qb.effectiveCtx() == nil {
 					t.Error("query effectiveCtx = nil with UseContexts on")
 				}
 				qb.Release()
 
-				if mgr.Transaction().effectiveCtx() == nil {
+				if manager.Transaction().effectiveCtx() == nil {
 					t.Error("transaction effectiveCtx = nil with UseContexts on")
 				}
-				if mgr.TransactionFunc(func(tx *sql.Tx) (any, error) { return nil, nil }).effectiveCtx() == nil {
+				if manager.TransactionFunc(func(tx *sql.Tx) (any, error) { return nil, nil }).effectiveCtx() == nil {
 					t.Error("transaction-func effectiveCtx = nil with UseContexts on")
 				}
 			},
@@ -136,11 +136,11 @@ func TestExec(t *testing.T) {
 				opts := DefaultOptions
 				opts.UseContexts = true
 				opts.JobTimeout = 100 * time.Millisecond
-				mgr := newTestMgr(t, opts)
-				defer mgr.Close()
+				manager := newTestManager(t, opts)
+				defer manager.Close()
 
 				start := time.Now()
-				_, err := mgr.Query("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c").Exec()
+				_, err := manager.Query("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c").Exec()
 				if err == nil {
 					t.Fatal("runaway query returned nil error; JobTimeout did not apply")
 				}
@@ -154,10 +154,10 @@ func TestExec(t *testing.T) {
 			run: func(t *testing.T) {
 				opts := DefaultOptions
 				opts.JobTimeout = time.Millisecond
-				mgr := newTestMgr(t, opts)
-				defer mgr.Close()
+				manager := newTestManager(t, opts)
+				defer manager.Close()
 
-				_, err := mgr.Query("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c LIMIT 1000000) SELECT count(*) FROM c").Exec()
+				_, err := manager.Query("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c LIMIT 1000000) SELECT count(*) FROM c").Exec()
 				if err != nil {
 					t.Fatalf("bare job failed: %v (JobTimeout must not apply on the non-context path)", err)
 				}
@@ -178,15 +178,15 @@ func TestRead(t *testing.T) {
 		{
 			name: "reads rows in order",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, DefaultOptions)
-				defer mgr.Close()
-				setupTable(t, mgr)
+				manager := newTestManager(t, DefaultOptions)
+				defer manager.Close()
+				setupTable(t, manager)
 
-				if _, err := mgr.Query("INSERT INTO users (name) VALUES (?), (?)", "Alice", "Bob").Exec(); err != nil {
+				if _, err := manager.Query("INSERT INTO users (name) VALUES (?), (?)", "Alice", "Bob").Exec(); err != nil {
 					t.Fatalf("setup failed: %v", err)
 				}
 
-				rows, err := mgr.Query("SELECT name FROM users ORDER BY id").Read()
+				rows, err := manager.Query("SELECT name FROM users ORDER BY id").Read()
 				if err != nil {
 					t.Fatalf("query failed: %v", err)
 				}
@@ -212,16 +212,16 @@ func TestRead(t *testing.T) {
 		{
 			name: "validates SQL before reader enabled check",
 			run: func(t *testing.T) {
-				mgr, err := New(testDSN(t), Options{EnableReader: false, EnableWriter: true}).Open()
+				manager, err := New(testDSN(t), Options{EnableReader: false, EnableWriter: true}).Open()
 				if err != nil {
 					t.Fatalf("Open: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
-				if _, err := mgr.Query("").Read(); !errors.Is(err, ErrInvalidQuery) {
+				if _, err := manager.Query("").Read(); !errors.Is(err, ErrInvalidQuery) {
 					t.Errorf("Read(\"\") = %v, want ErrInvalidQuery", err)
 				}
-				if _, err := mgr.Query("").ReadRow(); !errors.Is(err, ErrInvalidQuery) {
+				if _, err := manager.Query("").ReadRow(); !errors.Is(err, ErrInvalidQuery) {
 					t.Errorf("ReadRow(\"\") = %v, want ErrInvalidQuery", err)
 				}
 			},
@@ -234,16 +234,16 @@ func TestRead(t *testing.T) {
 }
 
 func TestReadClose(t *testing.T) {
-	mgr := newTestMgr(t, DefaultOptions)
-	defer mgr.Close()
-	setupTable(t, mgr)
+	manager := newTestManager(t, DefaultOptions)
+	defer manager.Close()
+	setupTable(t, manager)
 
-	if _, err := mgr.Query("INSERT INTO users (name) VALUES (?), (?), (?)", "Alice", "Bob", "Charlie").Exec(); err != nil {
+	if _, err := manager.Query("INSERT INTO users (name) VALUES (?), (?), (?)", "Alice", "Bob", "Charlie").Exec(); err != nil {
 		t.Fatalf("setup failed: %v", err)
 	}
 
 	var names []string
-	err := mgr.Query("SELECT name FROM users ORDER BY id").ReadClose(func(rows *sql.Rows) error {
+	err := manager.Query("SELECT name FROM users ORDER BY id").ReadClose(func(rows *sql.Rows) error {
 		for rows.Next() {
 			var name string
 			if err := rows.Scan(&name); err != nil {
@@ -273,15 +273,15 @@ func TestQueryBuilder(t *testing.T) {
 		{
 			name: "double release is a no-op",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, DefaultOptions)
-				defer mgr.Close()
+				manager := newTestManager(t, DefaultOptions)
+				defer manager.Close()
 
-				qb := mgr.Query("SELECT 1")
+				qb := manager.Query("SELECT 1")
 				releaseQueryBuilder(qb)
 				releaseQueryBuilder(qb)
 
-				a := mgr.Query("SELECT 1")
-				b := mgr.Query("SELECT 2")
+				a := manager.Query("SELECT 1")
+				b := manager.Query("SELECT 2")
 				if a == b {
 					t.Fatal("pool handed the same builder to two live queries after a double release")
 				}
@@ -292,11 +292,11 @@ func TestQueryBuilder(t *testing.T) {
 		{
 			name: "GenID fixes job ID across verbs",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, Options{})
-				defer mgr.Close()
-				setupTable(t, mgr)
+				manager := newTestManager(t, Options{})
+				defer manager.Close()
+				setupTable(t, manager)
 
-				qa := mgr.Query("INSERT INTO users (name) VALUES (?)", "a").GenID()
+				qa := manager.Query("INSERT INTO users (name) VALUES (?)", "a").GenID()
 				want := qa.ID()
 				if want == "" {
 					t.Fatal("GenID assigned no id")
@@ -309,7 +309,7 @@ func TestQueryBuilder(t *testing.T) {
 					t.Errorf("Async ran under id %s, want the pre-set %s", got, want)
 				}
 
-				qw := mgr.Query("INSERT INTO users (name) VALUES (?)", "b").GenID()
+				qw := manager.Query("INSERT INTO users (name) VALUES (?)", "b").GenID()
 				wid := qw.ID()
 				res, err := qw.Write()
 				if err != nil {
@@ -319,7 +319,7 @@ func TestQueryBuilder(t *testing.T) {
 					t.Errorf("Write result id = %s, want the pre-set %s", res.ID(), wid)
 				}
 
-				if auto, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "c").Async(); err != nil {
+				if auto, err := manager.Query("INSERT INTO users (name) VALUES (?)", "c").Async(); err != nil {
 					t.Fatalf("Async auto: %v", err)
 				} else if auto == "" {
 					t.Error("auto-assigned id is empty")
@@ -329,15 +329,15 @@ func TestQueryBuilder(t *testing.T) {
 		{
 			name: "GenID preserves ID in error queue",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, Options{})
-				defer mgr.Close()
+				manager := newTestManager(t, Options{})
+				defer manager.Close()
 
-				qb := mgr.Query("INSERT INTO missing_table (x) VALUES (?)", 1).GenID()
+				qb := manager.Query("INSERT INTO missing_table (x) VALUES (?)", 1).GenID()
 				id := qb.ID()
 				if _, err := qb.Async(); err != nil {
 					t.Fatalf("Async: %v", err)
 				}
-				if !eventually(func() bool { _, found := mgr.ErrorByID(id); return found }) {
+				if !eventually(func() bool { _, found := manager.ErrorByID(id); return found }) {
 					t.Errorf("failed async job not findable via ErrorByID(%s) under the pre-set id", id)
 				}
 			},
@@ -345,22 +345,22 @@ func TestQueryBuilder(t *testing.T) {
 		{
 			name: "validation wins over writer disabled",
 			run: func(t *testing.T) {
-				mgr, err := New(testDSN(t), Options{EnableReader: true, EnableWriter: false}).Open()
+				manager, err := New(testDSN(t), Options{EnableReader: true, EnableWriter: false}).Open()
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
-				if _, err := mgr.Query("").Exec(); !errors.Is(err, ErrInvalidQuery) {
+				if _, err := manager.Query("").Exec(); !errors.Is(err, ErrInvalidQuery) {
 					t.Errorf("Exec = %v, want ErrInvalidQuery", err)
 				}
-				if _, err := mgr.Query("").Async(); !errors.Is(err, ErrInvalidQuery) {
+				if _, err := manager.Query("").Async(); !errors.Is(err, ErrInvalidQuery) {
 					t.Errorf("Async = %v, want ErrInvalidQuery", err)
 				}
-				if _, err := mgr.Query("").Submit().Wait(); !errors.Is(err, ErrInvalidQuery) {
+				if _, err := manager.Query("").Submit().Wait(); !errors.Is(err, ErrInvalidQuery) {
 					t.Errorf("Submit = %v, want ErrInvalidQuery", err)
 				}
-				if _, err := mgr.Query("").Batch(); !errors.Is(err, ErrInvalidQuery) {
+				if _, err := manager.Query("").Batch(); !errors.Is(err, ErrInvalidQuery) {
 					t.Errorf("Batch = %v, want ErrInvalidQuery", err)
 				}
 			},
@@ -368,31 +368,31 @@ func TestQueryBuilder(t *testing.T) {
 		{
 			name: "writer disabled across verbs",
 			run: func(t *testing.T) {
-				mgr, err := New(testDSN(t), Options{EnableReader: true, EnableWriter: false}).Open()
+				manager, err := New(testDSN(t), Options{EnableReader: true, EnableWriter: false}).Open()
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
-				if _, err := mgr.Query("INSERT INTO t VALUES (1)").Write(); !errors.Is(err, ErrWriterDisabled) {
+				if _, err := manager.Query("INSERT INTO t VALUES (1)").Write(); !errors.Is(err, ErrWriterDisabled) {
 					t.Errorf("Write = %v, want ErrWriterDisabled", err)
 				}
-				if _, err := mgr.Query("INSERT INTO t VALUES (1)").Exec(); !errors.Is(err, ErrWriterDisabled) {
+				if _, err := manager.Query("INSERT INTO t VALUES (1)").Exec(); !errors.Is(err, ErrWriterDisabled) {
 					t.Errorf("Exec = %v, want ErrWriterDisabled", err)
 				}
-				if _, err := mgr.Query("INSERT INTO t VALUES (1)").Async(); !errors.Is(err, ErrWriterDisabled) {
+				if _, err := manager.Query("INSERT INTO t VALUES (1)").Async(); !errors.Is(err, ErrWriterDisabled) {
 					t.Errorf("Async = %v, want ErrWriterDisabled", err)
 				}
-				if _, err := mgr.Query("INSERT INTO t VALUES (1)").Batch(); !errors.Is(err, ErrWriterDisabled) {
+				if _, err := manager.Query("INSERT INTO t VALUES (1)").Batch(); !errors.Is(err, ErrWriterDisabled) {
 					t.Errorf("Batch = %v, want ErrWriterDisabled", err)
 				}
-				if _, err := mgr.Query("INSERT INTO t VALUES (1)").Submit().Wait(); !errors.Is(err, ErrWriterDisabled) {
+				if _, err := manager.Query("INSERT INTO t VALUES (1)").Submit().Wait(); !errors.Is(err, ErrWriterDisabled) {
 					t.Errorf("Submit = %v, want ErrWriterDisabled", err)
 				}
-				if _, err := mgr.Transaction().Add("INSERT INTO t VALUES (1)").Exec(); !errors.Is(err, ErrWriterDisabled) {
+				if _, err := manager.Transaction().Add("INSERT INTO t VALUES (1)").Exec(); !errors.Is(err, ErrWriterDisabled) {
 					t.Errorf("Transaction.Exec = %v, want ErrWriterDisabled", err)
 				}
-				if _, err := mgr.Transaction().Add("INSERT INTO t VALUES (1)").Write(); !errors.Is(err, ErrWriterDisabled) {
+				if _, err := manager.Transaction().Add("INSERT INTO t VALUES (1)").Write(); !errors.Is(err, ErrWriterDisabled) {
 					t.Errorf("Transaction.Write = %v, want ErrWriterDisabled", err)
 				}
 			},

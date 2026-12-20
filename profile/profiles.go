@@ -227,13 +227,13 @@ func (p *Profile) DSNPragmas() []string {
 // statements are harmless: page_size and auto_vacuum no longer apply, and
 // journal_mode re-states the mode every pooled connection sets anyway.
 func (p *Profile) InitStatements() []string {
-	var stmts []string
+	var statements []string
 	for _, name := range []Pragma{PragmaPageSize, PragmaAutoVacuum, PragmaJournalMode} {
 		if value, ok := p.pragmas[name]; ok && validPragmaValue(value) {
-			stmts = append(stmts, fmt.Sprintf("PRAGMA %s = %v", name, value))
+			statements = append(statements, fmt.Sprintf("PRAGMA %s = %v", name, value))
 		}
 	}
-	return stmts
+	return statements
 }
 
 // SchemaStatements returns the profile's PRAGMAs as schema-qualified SQL

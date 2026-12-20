@@ -16,20 +16,20 @@ import (
 // occupyActor submits a blocking operation that holds the actor until release
 // is closed, so a test can queue jobs behind it and control when the drain
 // runs. It returns once the operation is actually executing.
-func occupyActor(t *testing.T, mgr *Manager) (release chan struct{}) {
+func occupyActor(t *testing.T, manager *Manager) (release chan struct{}) {
 	t.Helper()
 	started := make(chan struct{})
 	release = make(chan struct{})
 	op := &opJob{
 		jobID:  nextJobID(),
-		events: mgr.events,
+		events: manager.events,
 		exec: func(execEnv) error {
 			close(started)
 			<-release
 			return nil
 		},
 	}
-	if _, err := mgr.actor.submit(nil, op, DispatchAsync); err != nil {
+	if _, err := manager.actor.submit(nil, op, DispatchAsync); err != nil {
 		t.Fatalf("submit blocking op: %v", err)
 	}
 	<-started
@@ -55,21 +55,21 @@ func TestClose(t *testing.T) {
 		{
 			name: "drains queued jobs cleanly",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, Options{})
-				defer mgr.Abort()
-				setupTable(t, mgr)
+				manager := newTestManager(t, Options{})
+				defer manager.Abort()
+				setupTable(t, manager)
 
 				const n = 4
 				for i := range n {
-					if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", i, "x").Async(); err != nil {
+					if _, err := manager.Query("INSERT INTO users (id, name) VALUES (?, ?)", i, "x").Async(); err != nil {
 						t.Fatalf("Async %d: %v", i, err)
 					}
 				}
 
-				if err := mgr.Close(); err != nil {
+				if err := manager.Close(); err != nil {
 					t.Fatalf("Close: %v", err)
 				}
-				if got := mgr.errorQueue.count(); got != 0 {
+				if got := manager.errorQueue.count(); got != 0 {
 					t.Errorf("dead-letter count = %d, want 0 after a clean drain", got)
 				}
 			},
@@ -77,18 +77,18 @@ func TestClose(t *testing.T) {
 		{
 			name: "is idempotent across close shapes",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, Options{})
+				manager := newTestManager(t, Options{})
 
-				if err := mgr.Close(); err != nil {
+				if err := manager.Close(); err != nil {
 					t.Fatalf("Close: %v", err)
 				}
-				if err := mgr.Close(); err != nil {
+				if err := manager.Close(); err != nil {
 					t.Errorf("second Close: %v", err)
 				}
-				if err := mgr.Abort(); err != nil {
+				if err := manager.Abort(); err != nil {
 					t.Errorf("Abort after Close: %v", err)
 				}
-				if err := mgr.CloseContext(t.Context()); err != nil {
+				if err := manager.CloseContext(t.Context()); err != nil {
 					t.Errorf("CloseContext after Close: %v", err)
 				}
 			},
@@ -97,19 +97,19 @@ func TestClose(t *testing.T) {
 			name: "executes pending batch buffer",
 			run: func(t *testing.T) {
 				path := filepath.Join(t.TempDir(), "close_batch.db")
-				mgr, err := New(path, Options{BatchSize: 100, BatchTimeout: time.Hour}).Open()
+				manager, err := New(path, Options{BatchSize: 100, BatchTimeout: time.Hour}).Open()
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				setupTable(t, mgr)
+				setupTable(t, manager)
 
 				for i := range 2 {
-					if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", i, "x").Batch(); err != nil {
+					if _, err := manager.Query("INSERT INTO users (id, name) VALUES (?, ?)", i, "x").Batch(); err != nil {
 						t.Fatalf("Batch %d: %v", i, err)
 					}
 				}
 
-				if err := mgr.Close(); err != nil {
+				if err := manager.Close(); err != nil {
 					t.Fatalf("Close: %v", err)
 				}
 
@@ -130,9 +130,9 @@ func TestClose(t *testing.T) {
 		{
 			name: "accounts for concurrent submissions",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, Options{})
-				getEvents := collectEvents(mgr)
-				setupTable(t, mgr)
+				manager := newTestManager(t, Options{})
+				getEvents := collectEvents(manager)
+				setupTable(t, manager)
 
 				var mu sync.Mutex
 				var accepted []JobID
@@ -141,7 +141,7 @@ func TestClose(t *testing.T) {
 				for range 4 {
 					wg.Go(func() {
 						for {
-							id, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "x").Async()
+							id, err := manager.Query("INSERT INTO users (name) VALUES (?)", "x").Async()
 							if err != nil {
 								return
 							}
@@ -153,7 +153,7 @@ func TestClose(t *testing.T) {
 				}
 
 				time.Sleep(10 * time.Millisecond)
-				if err := mgr.Close(); err != nil {
+				if err := manager.Close(); err != nil {
 					t.Fatalf("Close: %v", err)
 				}
 				wg.Wait()
@@ -170,7 +170,7 @@ func TestClose(t *testing.T) {
 					if completed[id] {
 						continue
 					}
-					if _, found := mgr.ErrorByID(id); !found {
+					if _, found := manager.ErrorByID(id); !found {
 						t.Errorf("job %s accepted but neither executed nor dead-lettered (stranded)", id)
 					}
 				}
@@ -179,28 +179,28 @@ func TestClose(t *testing.T) {
 		{
 			name: "routes queued jobs to dead-letter on CloseDeadline expiry",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, Options{CloseDeadline: 50 * time.Millisecond})
-				setupTable(t, mgr)
+				manager := newTestManager(t, Options{CloseDeadline: 50 * time.Millisecond})
+				setupTable(t, manager)
 
-				release := occupyActor(t, mgr)
+				release := occupyActor(t, manager)
 
 				const n = 3
 				for i := range n {
-					if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", i, "x").Async(); err != nil {
+					if _, err := manager.Query("INSERT INTO users (id, name) VALUES (?, ?)", i, "x").Async(); err != nil {
 						t.Fatalf("Async %d: %v", i, err)
 					}
 				}
 
 				done := make(chan error, 1)
-				go func() { done <- mgr.Close() }()
+				go func() { done <- manager.Close() }()
 
-				waitForAbandon(t, mgr)
+				waitForAbandon(t, manager)
 				close(release)
 
 				if err := <-done; err != nil {
 					t.Fatalf("Close: %v", err)
 				}
-				if got := mgr.errorQueue.count(); got != n {
+				if got := manager.errorQueue.count(); got != n {
 					t.Errorf("dead-letter count = %d, want %d after CloseDeadline expiry", got, n)
 				}
 			},
@@ -208,23 +208,23 @@ func TestClose(t *testing.T) {
 		{
 			name: "checkpoint shares drain deadline",
 			run: func(t *testing.T) {
-				mgr, err := New(testDSN(t), Options{CloseDeadline: 300 * time.Millisecond}).
+				manager, err := New(testDSN(t), Options{CloseDeadline: 300 * time.Millisecond}).
 					Checkpoint(checkpoint.Truncate).
 					Open()
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				getEvents := collectEvents(mgr)
-				setupTable(t, mgr)
+				getEvents := collectEvents(manager)
+				setupTable(t, manager)
 
-				release := occupyActor(t, mgr)
+				release := occupyActor(t, manager)
 				releaseOnce := sync.OnceFunc(func() { close(release) })
 				t.Cleanup(releaseOnce)
 
 				const queued = 3
 				ids := make(map[JobID]bool, queued)
 				for i := range queued {
-					id, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", i+100, "x").Async()
+					id, err := manager.Query("INSERT INTO users (id, name) VALUES (?, ?)", i+100, "x").Async()
 					if err != nil {
 						t.Fatalf("Async %d: %v", i, err)
 					}
@@ -232,7 +232,7 @@ func TestClose(t *testing.T) {
 				}
 
 				done := make(chan error, 1)
-				go func() { done <- mgr.Close() }()
+				go func() { done <- manager.Close() }()
 
 				time.Sleep(600 * time.Millisecond)
 				releaseOnce()
@@ -258,29 +258,29 @@ func TestClose(t *testing.T) {
 		{
 			name: "resolves abandoned sync Exec without dead-lettering",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, Options{})
-				setupTable(t, mgr)
+				manager := newTestManager(t, Options{})
+				setupTable(t, manager)
 
-				release := occupyActor(t, mgr)
+				release := occupyActor(t, manager)
 
-				asyncID, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "async").Async()
+				asyncID, err := manager.Query("INSERT INTO users (name) VALUES (?)", "async").Async()
 				if err != nil {
 					t.Fatalf("Async: %v", err)
 				}
 
 				execErr := make(chan error, 1)
 				go func() {
-					_, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "sync").Exec()
+					_, err := manager.Query("INSERT INTO users (name) VALUES (?)", "sync").Exec()
 					execErr <- err
 				}()
 
-				if !eventually(func() bool { return len(mgr.actor.queue) == 2 }) {
+				if !eventually(func() bool { return len(manager.actor.queue) == 2 }) {
 					t.Fatal("queued jobs did not land on the actor queue")
 				}
 
 				done := make(chan error, 1)
-				go func() { done <- mgr.Abort() }()
-				waitForAbandon(t, mgr)
+				go func() { done <- manager.Abort() }()
+				waitForAbandon(t, manager)
 				close(release)
 				if err := <-done; err != nil {
 					t.Fatalf("Abort: %v", err)
@@ -295,10 +295,10 @@ func TestClose(t *testing.T) {
 					t.Fatal("abandoned Exec never returned; its sink was not resolved")
 				}
 
-				if _, found := mgr.ErrorByID(asyncID); !found {
+				if _, found := manager.ErrorByID(asyncID); !found {
 					t.Error("abandoned async job missing from the dead-letter queue")
 				}
-				if got := mgr.errorQueue.count(); got != 1 {
+				if got := manager.errorQueue.count(); got != 1 {
 					t.Errorf("dead-letter count = %d, want 1 (async only)", got)
 				}
 			},
@@ -306,8 +306,8 @@ func TestClose(t *testing.T) {
 		{
 			name: "verbs return ErrManagerClosed after close",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, DefaultOptions)
-				if err := mgr.Close(); err != nil {
+				manager := newTestManager(t, DefaultOptions)
+				if err := manager.Close(); err != nil {
 					t.Fatalf("close: %v", err)
 				}
 
@@ -319,31 +319,31 @@ func TestClose(t *testing.T) {
 					name string
 					call func() error
 				}{
-					{"Query.Write", func() error { _, err := mgr.Query(insert).Write(); return err }},
-					{"Query.Exec", func() error { _, err := mgr.Query(insert).Exec(); return err }},
-					{"Query.Async", func() error { _, err := mgr.Query(insert).Async(); return err }},
-					{"Query.Submit", func() error { _, err := mgr.Query(insert).Submit().Wait(); return err }},
-					{"Query.Batch", func() error { _, err := mgr.Query(insert).Batch(); return err }},
-					{"Query.Read", func() error { _, err := mgr.Query("SELECT 1").Read(); return err }},
-					{"Query.ReadRow", func() error { _, err := mgr.Query("SELECT 1").ReadRow(); return err }},
-					{"Transaction.Write", func() error { _, err := mgr.Transaction().Add(insert).Write(); return err }},
-					{"Transaction.Exec", func() error { _, err := mgr.Transaction().Add(insert).Exec(); return err }},
-					{"Transaction.Submit", func() error { _, err := mgr.Transaction().Add(insert).Submit().Wait(); return err }},
-					{"TransactionFunc.Write", func() error { _, err := mgr.TransactionFunc(noop).Write(); return err }},
-					{"TransactionFunc.Exec", func() error { _, err := mgr.TransactionFunc(noop).Exec(); return err }},
-					{"ReadTransaction.Run", func() error { return mgr.ReadTransaction(func(*sql.Tx) error { return nil }).Run() }},
-					{"Vacuum.Exec", func() error { return mgr.Vacuum().Exec() }},
-					{"Vacuum.Async", func() error { _, err := mgr.Vacuum().Async(); return err }},
-					{"IncrementalVacuum.Exec", func() error { return mgr.IncrementalVacuum(0).Exec() }},
-					{"Checkpoint.Exec", func() error { return mgr.Checkpoint(checkpoint.Passive).Exec() }},
-					{"Checkpoint.Submit", func() error { _, err := mgr.Checkpoint(checkpoint.Passive).Submit().Wait(); return err }},
-					{"Backup.Write", func() error { return mgr.Backup(dest, backup.Default).Write() }},
-					{"Backup.Async", func() error { _, err := mgr.Backup(dest, backup.Default).Async(); return err }},
-					{"Backup.Submit", func() error { _, err := mgr.Backup(dest, backup.Default).Submit().Wait(); return err }},
-					{"SetSecureDelete", func() error { return mgr.SetSecureDelete(true) }},
-					{"Attach", func() error { return mgr.Attach("extra", "extra.db") }},
-					{"ResetReaderPool", func() error { return mgr.ResetReaderPool() }},
-					{"RetryJob", func() error { return mgr.RetryJob("missing") }},
+					{"Query.Write", func() error { _, err := manager.Query(insert).Write(); return err }},
+					{"Query.Exec", func() error { _, err := manager.Query(insert).Exec(); return err }},
+					{"Query.Async", func() error { _, err := manager.Query(insert).Async(); return err }},
+					{"Query.Submit", func() error { _, err := manager.Query(insert).Submit().Wait(); return err }},
+					{"Query.Batch", func() error { _, err := manager.Query(insert).Batch(); return err }},
+					{"Query.Read", func() error { _, err := manager.Query("SELECT 1").Read(); return err }},
+					{"Query.ReadRow", func() error { _, err := manager.Query("SELECT 1").ReadRow(); return err }},
+					{"Transaction.Write", func() error { _, err := manager.Transaction().Add(insert).Write(); return err }},
+					{"Transaction.Exec", func() error { _, err := manager.Transaction().Add(insert).Exec(); return err }},
+					{"Transaction.Submit", func() error { _, err := manager.Transaction().Add(insert).Submit().Wait(); return err }},
+					{"TransactionFunc.Write", func() error { _, err := manager.TransactionFunc(noop).Write(); return err }},
+					{"TransactionFunc.Exec", func() error { _, err := manager.TransactionFunc(noop).Exec(); return err }},
+					{"ReadTransaction.Run", func() error { return manager.ReadTransaction(func(*sql.Tx) error { return nil }).Run() }},
+					{"Vacuum.Exec", func() error { return manager.Vacuum().Exec() }},
+					{"Vacuum.Async", func() error { _, err := manager.Vacuum().Async(); return err }},
+					{"IncrementalVacuum.Exec", func() error { return manager.IncrementalVacuum(0).Exec() }},
+					{"Checkpoint.Exec", func() error { return manager.Checkpoint(checkpoint.Passive).Exec() }},
+					{"Checkpoint.Submit", func() error { _, err := manager.Checkpoint(checkpoint.Passive).Submit().Wait(); return err }},
+					{"Backup.Write", func() error { return manager.Backup(dest, backup.Default).Write() }},
+					{"Backup.Async", func() error { _, err := manager.Backup(dest, backup.Default).Async(); return err }},
+					{"Backup.Submit", func() error { _, err := manager.Backup(dest, backup.Default).Submit().Wait(); return err }},
+					{"SetSecureDelete", func() error { return manager.SetSecureDelete(true) }},
+					{"Attach", func() error { return manager.Attach("extra", "extra.db") }},
+					{"ResetReaderPool", func() error { return manager.ResetReaderPool() }},
+					{"RetryJob", func() error { return manager.RetryJob("missing") }},
 				}
 
 				for _, v := range verbs {
@@ -361,15 +361,15 @@ func TestClose(t *testing.T) {
 }
 
 func TestCloseContext(t *testing.T) {
-	mgr := newTestMgr(t, Options{})
-	getEvents := collectEvents(mgr)
-	setupTable(t, mgr)
+	manager := newTestManager(t, Options{})
+	getEvents := collectEvents(manager)
+	setupTable(t, manager)
 
-	release := occupyActor(t, mgr)
+	release := occupyActor(t, manager)
 
 	const n = 3
 	for i := range n {
-		if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", i, "x").Async(); err != nil {
+		if _, err := manager.Query("INSERT INTO users (id, name) VALUES (?, ?)", i, "x").Async(); err != nil {
 			t.Fatalf("Async %d: %v", i, err)
 		}
 	}
@@ -378,16 +378,16 @@ func TestCloseContext(t *testing.T) {
 	cancel()
 
 	done := make(chan error, 1)
-	go func() { done <- mgr.CloseContext(ctx) }()
+	go func() { done <- manager.CloseContext(ctx) }()
 
-	waitForAbandon(t, mgr)
+	waitForAbandon(t, manager)
 	close(release)
 
 	if err := <-done; err != nil {
 		t.Fatalf("CloseContext: %v", err)
 	}
 
-	if got := mgr.errorQueue.count(); got != n {
+	if got := manager.errorQueue.count(); got != n {
 		t.Errorf("dead-letter count = %d, want %d", got, n)
 	}
 
@@ -411,33 +411,33 @@ func TestAbort(t *testing.T) {
 		{
 			name: "routes queued async jobs to dead-letter queue",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, Options{})
-				getEvents := collectEvents(mgr)
-				setupTable(t, mgr)
+				manager := newTestManager(t, Options{})
+				getEvents := collectEvents(manager)
+				setupTable(t, manager)
 
-				release := occupyActor(t, mgr)
+				release := occupyActor(t, manager)
 
 				const n = 5
 				for i := range n {
-					if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", i, "x").Async(); err != nil {
+					if _, err := manager.Query("INSERT INTO users (id, name) VALUES (?, ?)", i, "x").Async(); err != nil {
 						t.Fatalf("Async %d: %v", i, err)
 					}
 				}
 
 				done := make(chan error, 1)
-				go func() { done <- mgr.Abort() }()
+				go func() { done <- manager.Abort() }()
 
-				waitForAbandon(t, mgr)
+				waitForAbandon(t, manager)
 				close(release)
 
 				if err := <-done; err != nil {
 					t.Fatalf("Abort: %v", err)
 				}
 
-				if got := mgr.errorQueue.count(); got != n {
+				if got := manager.errorQueue.count(); got != n {
 					t.Errorf("dead-letter count = %d, want %d", got, n)
 				}
-				for _, je := range mgr.errorQueue.all() {
+				for _, je := range manager.errorQueue.all() {
 					if !errors.Is(je.Err, ErrManagerClosed) {
 						t.Errorf("dead-letter entry err = %v, want ErrManagerClosed", je.Err)
 					}
@@ -458,33 +458,33 @@ func TestAbort(t *testing.T) {
 		{
 			name: "releases in-flight count for WaitForIdle",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, Options{})
-				setupTable(t, mgr)
+				manager := newTestManager(t, Options{})
+				setupTable(t, manager)
 
-				release := occupyActor(t, mgr)
+				release := occupyActor(t, manager)
 
 				for i := range 3 {
-					if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", i, "x").Async(); err != nil {
+					if _, err := manager.Query("INSERT INTO users (id, name) VALUES (?, ?)", i, "x").Async(); err != nil {
 						t.Fatalf("Async %d: %v", i, err)
 					}
 				}
 
 				done := make(chan error, 1)
-				go func() { done <- mgr.Abort() }()
+				go func() { done <- manager.Abort() }()
 
-				waitForAbandon(t, mgr)
+				waitForAbandon(t, manager)
 				close(release)
 
 				if err := <-done; err != nil {
 					t.Fatalf("Abort: %v", err)
 				}
 
-				if got := mgr.actor.inFlight.Load(); got != 0 {
+				if got := manager.actor.inFlight.Load(); got != 0 {
 					t.Errorf("inFlight = %d after Abort, want 0", got)
 				}
 				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 				defer cancel()
-				if err := mgr.WaitForIdle(ctx); err != nil {
+				if err := manager.WaitForIdle(ctx); err != nil {
 					t.Errorf("WaitForIdle after Abort: %v", err)
 				}
 			},
@@ -492,15 +492,15 @@ func TestAbort(t *testing.T) {
 		{
 			name: "routes pending batch buffer to dead-letter queue",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, Options{BatchSize: 100, BatchTimeout: time.Hour})
-				setupTable(t, mgr)
+				manager := newTestManager(t, Options{BatchSize: 100, BatchTimeout: time.Hour})
+				setupTable(t, manager)
 
-				release := occupyActor(t, mgr)
+				release := occupyActor(t, manager)
 
 				const n = 3
 				ids := make([]JobID, 0, n)
 				for i := range n {
-					id, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", i, "x").Batch()
+					id, err := manager.Query("INSERT INTO users (id, name) VALUES (?, ?)", i, "x").Batch()
 					if err != nil {
 						t.Fatalf("Batch %d: %v", i, err)
 					}
@@ -508,9 +508,9 @@ func TestAbort(t *testing.T) {
 				}
 
 				done := make(chan error, 1)
-				go func() { done <- mgr.Abort() }()
+				go func() { done <- manager.Abort() }()
 
-				waitForAbandon(t, mgr)
+				waitForAbandon(t, manager)
 				close(release)
 
 				if err := <-done; err != nil {
@@ -518,7 +518,7 @@ func TestAbort(t *testing.T) {
 				}
 
 				for _, id := range ids {
-					je, found := mgr.ErrorByID(id)
+					je, found := manager.ErrorByID(id)
 					if !found {
 						t.Errorf("batched query %s missing from dead-letter queue", id)
 						continue
@@ -532,26 +532,26 @@ func TestAbort(t *testing.T) {
 		{
 			name: "routes declarative transaction as one grouped entry",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, Options{})
-				setupTable(t, mgr)
+				manager := newTestManager(t, Options{})
+				setupTable(t, manager)
 
-				release := occupyActor(t, mgr)
+				release := occupyActor(t, manager)
 
-				tx := mgr.Transaction().
+				tx := manager.Transaction().
 					Add("INSERT INTO users (name) VALUES (?)", "a").
 					Add("INSERT INTO users (name) VALUES (?)", "b")
 				txID := tx.ID()
 				tx.Submit()
 
 				done := make(chan error, 1)
-				go func() { done <- mgr.Abort() }()
-				waitForAbandon(t, mgr)
+				go func() { done <- manager.Abort() }()
+				waitForAbandon(t, manager)
 				close(release)
 				if err := <-done; err != nil {
 					t.Fatalf("Abort: %v", err)
 				}
 
-				je, found := mgr.ErrorByID(txID)
+				je, found := manager.ErrorByID(txID)
 				if !found {
 					t.Fatalf("abandoned transaction %s missing from dead-letter queue", txID)
 				}

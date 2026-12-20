@@ -4,7 +4,7 @@
 // real cost of begin/commit with disk I/O. Exec routes through the
 // serialised worker queue; Write bypasses it for direct execution.
 //
-// Shared benchmark helpers (benchMgr, setupBenchTable) live here because
+// Shared benchmark helpers (benchManager, setupBenchTable) live here because
 // this file was the first benchmark file in the package.
 
 package qwr
@@ -20,13 +20,13 @@ import (
 func BenchmarkTransaction(b *testing.B) {
 	tests := []struct {
 		name string
-		run  func(b *testing.B, mgr *Manager)
+		run  func(b *testing.B, manager *Manager)
 	}{
 		{
 			name: "exec",
-			run: func(b *testing.B, mgr *Manager) {
+			run: func(b *testing.B, manager *Manager) {
 				for b.Loop() {
-					mgr.Transaction().
+					manager.Transaction().
 						Add("INSERT INTO bench (name) VALUES (?)", "alice").
 						Add("INSERT INTO bench (name) VALUES (?)", "bob").
 						Exec()
@@ -35,9 +35,9 @@ func BenchmarkTransaction(b *testing.B) {
 		},
 		{
 			name: "write",
-			run: func(b *testing.B, mgr *Manager) {
+			run: func(b *testing.B, manager *Manager) {
 				for b.Loop() {
-					mgr.Transaction().
+					manager.Transaction().
 						Add("INSERT INTO bench (name) VALUES (?)", "alice").
 						Add("INSERT INTO bench (name) VALUES (?)", "bob").
 						Write()
@@ -46,10 +46,10 @@ func BenchmarkTransaction(b *testing.B) {
 		},
 		{
 			name: "exec with context",
-			run: func(b *testing.B, mgr *Manager) {
+			run: func(b *testing.B, manager *Manager) {
 				ctx := b.Context()
 				for b.Loop() {
-					mgr.Transaction().
+					manager.Transaction().
 						WithContext(ctx).
 						Add("INSERT INTO bench (name) VALUES (?)", "alice").
 						Add("INSERT INTO bench (name) VALUES (?)", "bob").
@@ -61,10 +61,10 @@ func BenchmarkTransaction(b *testing.B) {
 
 	for _, tt := range tests {
 		b.Run(tt.name, func(b *testing.B) {
-			mgr := benchMgr(b, nil, nil)
-			defer mgr.Close()
-			setupBenchTable(b, mgr)
-			tt.run(b, mgr)
+			manager := benchManager(b, nil, nil)
+			defer manager.Close()
+			setupBenchTable(b, manager)
+			tt.run(b, manager)
 		})
 	}
 }
@@ -72,13 +72,13 @@ func BenchmarkTransaction(b *testing.B) {
 func BenchmarkTransactionFunc(b *testing.B) {
 	tests := []struct {
 		name string
-		run  func(b *testing.B, mgr *Manager)
+		run  func(b *testing.B, manager *Manager)
 	}{
 		{
 			name: "exec",
-			run: func(b *testing.B, mgr *Manager) {
+			run: func(b *testing.B, manager *Manager) {
 				for b.Loop() {
-					mgr.TransactionFunc(func(tx *sql.Tx) (any, error) {
+					manager.TransactionFunc(func(tx *sql.Tx) (any, error) {
 						tx.Exec("INSERT INTO bench (name) VALUES (?)", "alice")
 						tx.Exec("INSERT INTO bench (name) VALUES (?)", "bob")
 						return nil, nil
@@ -88,9 +88,9 @@ func BenchmarkTransactionFunc(b *testing.B) {
 		},
 		{
 			name: "write",
-			run: func(b *testing.B, mgr *Manager) {
+			run: func(b *testing.B, manager *Manager) {
 				for b.Loop() {
-					mgr.TransactionFunc(func(tx *sql.Tx) (any, error) {
+					manager.TransactionFunc(func(tx *sql.Tx) (any, error) {
 						tx.Exec("INSERT INTO bench (name) VALUES (?)", "alice")
 						tx.Exec("INSERT INTO bench (name) VALUES (?)", "bob")
 						return nil, nil
@@ -100,10 +100,10 @@ func BenchmarkTransactionFunc(b *testing.B) {
 		},
 		{
 			name: "exec with context",
-			run: func(b *testing.B, mgr *Manager) {
+			run: func(b *testing.B, manager *Manager) {
 				ctx := b.Context()
 				for b.Loop() {
-					mgr.TransactionFunc(func(tx *sql.Tx) (any, error) {
+					manager.TransactionFunc(func(tx *sql.Tx) (any, error) {
 						tx.Exec("INSERT INTO bench (name) VALUES (?)", "alice")
 						tx.Exec("INSERT INTO bench (name) VALUES (?)", "bob")
 						return nil, nil
@@ -115,18 +115,18 @@ func BenchmarkTransactionFunc(b *testing.B) {
 
 	for _, tt := range tests {
 		b.Run(tt.name, func(b *testing.B) {
-			mgr := benchMgr(b, nil, nil)
-			defer mgr.Close()
-			setupBenchTable(b, mgr)
-			tt.run(b, mgr)
+			manager := benchManager(b, nil, nil)
+			defer manager.Close()
+			setupBenchTable(b, manager)
+			tt.run(b, manager)
 		})
 	}
 }
 
-// benchMgr creates a file-backed manager for benchmarks. Pass nil for
+// benchManager creates a file-backed manager for benchmarks. Pass nil for
 // either profile to use defaults. All benchmarks use real disk I/O to
 // measure actual SQLite write costs including WAL and fsync overhead.
-func benchMgr(b *testing.B, r *profile.Profile, w *profile.Profile) *Manager {
+func benchManager(b *testing.B, r *profile.Profile, w *profile.Profile) *Manager {
 	b.Helper()
 	path := filepath.Join(b.TempDir(), "bench.db")
 	builder := New(path)
@@ -136,16 +136,16 @@ func benchMgr(b *testing.B, r *profile.Profile, w *profile.Profile) *Manager {
 	if w != nil {
 		builder = builder.Writer(w)
 	}
-	mgr, err := builder.Open()
+	manager, err := builder.Open()
 	if err != nil {
 		b.Fatalf("failed to create manager: %v", err)
 	}
-	return mgr
+	return manager
 }
 
-func setupBenchTable(b *testing.B, mgr *Manager) {
+func setupBenchTable(b *testing.B, manager *Manager) {
 	b.Helper()
-	_, err := mgr.Query(
+	_, err := manager.Query(
 		"CREATE TABLE IF NOT EXISTS bench (id INTEGER PRIMARY KEY, name TEXT)",
 	).Exec()
 	if err != nil {

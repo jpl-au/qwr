@@ -182,11 +182,11 @@ type txJob interface {
 
 // statementsOf converts a query slice into the JobError Statement slice.
 func statementsOf(queries []query) []Statement {
-	stmts := make([]Statement, len(queries))
+	statements := make([]Statement, len(queries))
 	for i, q := range queries {
-		stmts[i] = Statement{SQL: q.SQL, Args: copyArgs(q.Args)}
+		statements[i] = Statement{SQL: q.SQL, Args: copyArgs(q.Args)}
 	}
-	return stmts
+	return statements
 }
 
 // copyArgs returns a shallow copy of args so a JobError handed to the caller

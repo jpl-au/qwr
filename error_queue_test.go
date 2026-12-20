@@ -21,7 +21,7 @@ func TestErrorQueue(t *testing.T) {
 				eachBackend(t, func(t *testing.T, dsn string) {
 					queueDB := filepath.Join(t.TempDir(), "retry.db")
 
-					mgr, err := New(dsn).
+					manager, err := New(dsn).
 						RetryQueue(RetryQueueConfig{MaxSize: 100, DBPath: queueDB}).
 						Open()
 					if err != nil {
@@ -29,10 +29,10 @@ func TestErrorQueue(t *testing.T) {
 					}
 
 					busy := codedError{code: 5, msg: "database is locked"}
-					injectFailure(mgr, "1", DispatchAsync, busy)
-					injectFailure(mgr, "2", DispatchAsync, busy)
+					injectFailure(manager, "1", DispatchAsync, busy)
+					injectFailure(manager, "2", DispatchAsync, busy)
 
-					if err := mgr.Close(); err != nil {
+					if err := manager.Close(); err != nil {
 						t.Fatalf("close: %v", err)
 					}
 
@@ -48,17 +48,17 @@ func TestErrorQueue(t *testing.T) {
 				eachBackend(t, func(t *testing.T, dsn string) {
 					queueDB := filepath.Join(t.TempDir(), "errors.db")
 
-					mgr, err := New(dsn).
+					manager, err := New(dsn).
 						ErrorQueue(QueueConfig{MaxSize: 2, DBPath: queueDB}).
 						Open()
 					if err != nil {
 						t.Fatalf("open: %v", err)
 					}
-					defer mgr.Close()
+					defer manager.Close()
 
 					constraint := codedError{code: 19, msg: "constraint failed"}
 					for i := 1; i <= 5; i++ {
-						injectFailure(mgr, JobID(fmt.Sprintf("%d", i)), DispatchAsync, constraint)
+						injectFailure(manager, JobID(fmt.Sprintf("%d", i)), DispatchAsync, constraint)
 					}
 
 					if !eventually(func() bool { return countErrorLog(t, queueDB) == 3 }) {
@@ -72,14 +72,14 @@ func TestErrorQueue(t *testing.T) {
 			run: func(t *testing.T) {
 				queueDB := filepath.Join(t.TempDir(), "nested", "errors.db")
 
-				mgr, err := New(testDSN(t)).
+				manager, err := New(testDSN(t)).
 					ErrorQueue(QueueConfig{MaxSize: 10, DBPath: queueDB}).
 					Open()
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				injectFailure(mgr, "1", DispatchAsync, codedError{code: 19, msg: "constraint failed"})
-				if err := mgr.Close(); err != nil {
+				injectFailure(manager, "1", DispatchAsync, codedError{code: 19, msg: "constraint failed"})
+				if err := manager.Close(); err != nil {
 					t.Fatalf("close: %v", err)
 				}
 
@@ -115,19 +115,19 @@ func TestErrorQueue(t *testing.T) {
 				}
 				badPath := filepath.Join(roDir, "errors.db")
 
-				mgr, err := New(testDSN(t)).
+				manager, err := New(testDSN(t)).
 					ErrorQueue(QueueConfig{MaxSize: 10, DBPath: badPath}).
 					Open()
 				if err != nil {
 					t.Fatalf("manager should open despite unwritable queue DB: %v", err)
 				}
 
-				injectFailure(mgr, "1", DispatchAsync, codedError{code: 19, msg: "constraint"})
+				injectFailure(manager, "1", DispatchAsync, codedError{code: 19, msg: "constraint"})
 
-				if !eventually(func() bool { _, found := mgr.ErrorByID("1"); return found }) {
+				if !eventually(func() bool { _, found := manager.ErrorByID("1"); return found }) {
 					t.Error("failure not captured in memory when queue DB is unwritable")
 				}
-				if err := mgr.Close(); err != nil {
+				if err := manager.Close(); err != nil {
 					t.Errorf("close returned error: %v", err)
 				}
 			},
@@ -135,21 +135,21 @@ func TestErrorQueue(t *testing.T) {
 		{
 			name: "RemoveError deletes stored entry",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, Options{})
-				defer mgr.Close()
+				manager := newTestManager(t, Options{})
+				defer manager.Close()
 
 				id := nextJobID()
-				mgr.errorQueue.store(JobError{JobID: id, Err: errors.New("boom")})
-				if _, found := mgr.ErrorByID(id); !found {
+				manager.errorQueue.store(JobError{JobID: id, Err: errors.New("boom")})
+				if _, found := manager.ErrorByID(id); !found {
 					t.Fatal("precondition: error not stored")
 				}
-				if !mgr.RemoveError(id) {
+				if !manager.RemoveError(id) {
 					t.Error("RemoveError returned false for existing entry")
 				}
-				if _, found := mgr.ErrorByID(id); found {
+				if _, found := manager.ErrorByID(id); found {
 					t.Error("error still present after RemoveError")
 				}
-				if mgr.RemoveError(id) {
+				if manager.RemoveError(id) {
 					t.Error("RemoveError returned true for absent entry")
 				}
 			},

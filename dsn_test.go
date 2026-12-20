@@ -130,9 +130,9 @@ func TestResolveDSNParams(t *testing.T) {
 		{
 			name: "conflicts when key set in both path and builder",
 			run: func(t *testing.T) {
-				mgr, err := New("file:/tmp/app.db?mode=ro").Param("mode", "rw").Open()
+				manager, err := New("file:/tmp/app.db?mode=ro").Param("mode", "rw").Open()
 				if err == nil {
-					mgr.Close()
+					manager.Close()
 				}
 				if !errors.Is(err, ErrDSNParamConflict) {
 					t.Errorf("Open() err = %v, want ErrDSNParamConflict", err)
@@ -149,9 +149,9 @@ func TestResolveDSNParams(t *testing.T) {
 		{
 			name: "rejects empty Param key",
 			run: func(t *testing.T) {
-				mgr, err := New(testDSN(t)).Param("", "value").Open()
+				manager, err := New(testDSN(t)).Param("", "value").Open()
 				if err == nil {
-					mgr.Close()
+					manager.Close()
 				}
 				if !errors.Is(err, ErrDSNParamKeyEmpty) {
 					t.Errorf("Open() err = %v, want ErrDSNParamKeyEmpty", err)
@@ -177,9 +177,9 @@ func TestResolveDSNParams(t *testing.T) {
 						if err != nil {
 							t.Fatalf("open reader: %v", err)
 						}
-						mgr, err := tc.apply(NewSQL(db, nil)).Open()
+						manager, err := tc.apply(NewSQL(db, nil)).Open()
 						if err == nil {
-							mgr.Close()
+							manager.Close()
 						}
 						if !errors.Is(err, ErrDSNParamsNotSupported) {
 							t.Errorf("NewSQL(...).%s(...).Open() err = %v, want ErrDSNParamsNotSupported", tc.name, err)
@@ -191,9 +191,9 @@ func TestResolveDSNParams(t *testing.T) {
 		{
 			name: "rejects private memory mode via Param",
 			run: func(t *testing.T) {
-				mgr, err := New("file:audit_mem").Param("mode", "memory").Open()
+				manager, err := New("file:audit_mem").Param("mode", "memory").Open()
 				if err == nil {
-					mgr.Close()
+					manager.Close()
 				}
 				if !errors.Is(err, ErrMemoryPath) {
 					t.Errorf("Open() err = %v, want ErrMemoryPath", err)
@@ -205,7 +205,7 @@ func TestResolveDSNParams(t *testing.T) {
 			run: func(t *testing.T) {
 				path := seedForeignDB(t)
 
-				mgr, err := New(path).
+				manager, err := New(path).
 					Param("mode", "ro").
 					EnableWriter(false).
 					Reader(profile.New()).
@@ -213,13 +213,13 @@ func TestResolveDSNParams(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open with Param(\"mode\", \"ro\"): %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
-				if count := readCount(t, mgr, "SELECT COUNT(*) FROM msg"); count != 2 {
+				if count := readCount(t, manager, "SELECT COUNT(*) FROM msg"); count != 2 {
 					t.Errorf("read %d rows, want 2", count)
 				}
 
-				reader, _ := mgr.readerPool()
+				reader, _ := manager.readerPool()
 				if _, err := reader.Exec("INSERT INTO msg(body) VALUES ('x')"); err == nil {
 					t.Error("write through a mode=ro connection succeeded")
 				}
@@ -284,9 +284,9 @@ func TestBuildDSN(t *testing.T) {
 			run: func(t *testing.T) {
 				path := seedForeignDB(t)
 
-				mgr, err := New(path).Param("mode", "ro").Open()
+				manager, err := New(path).Param("mode", "ro").Open()
 				if err == nil {
-					mgr.Close()
+					manager.Close()
 					t.Fatal("Open with a write profile on a mode=ro database succeeded, want an error")
 				}
 				if !strings.Contains(err.Error(), "PRAGMA journal_mode") {
@@ -302,13 +302,13 @@ func TestBuildDSN(t *testing.T) {
 			run: func(t *testing.T) {
 				malicious := filepath.Join(t.TempDir(), "data.db") + "?_pragma=user_version(999)"
 
-				mgr, err := New(malicious).Open()
+				manager, err := New(malicious).Open()
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
-				if v := readCount(t, mgr, "PRAGMA user_version"); v == 999 {
+				if v := readCount(t, manager, "PRAGMA user_version"); v == 999 {
 					t.Errorf("smuggled _pragma=user_version(999) was honoured; DSN injection not prevented")
 				}
 			},
@@ -316,18 +316,18 @@ func TestBuildDSN(t *testing.T) {
 		{
 			name: "read transaction ignores immediate txlock",
 			run: func(t *testing.T) {
-				mgr, err := New(testDSN(t)).Reader(profile.ReadOnly()).Open()
+				manager, err := New(testDSN(t)).Reader(profile.ReadOnly()).Open()
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer mgr.Close()
-				setupTable(t, mgr)
-				if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (1, 'a')").Exec(); err != nil {
+				defer manager.Close()
+				setupTable(t, manager)
+				if _, err := manager.Query("INSERT INTO users (id, name) VALUES (1, 'a')").Exec(); err != nil {
 					t.Fatalf("insert: %v", err)
 				}
 
 				var count int
-				err = mgr.ReadTransaction(func(tx *sql.Tx) error {
+				err = manager.ReadTransaction(func(tx *sql.Tx) error {
 					return tx.QueryRow("SELECT COUNT(*) FROM users").Scan(&count)
 				}).Run()
 				if err != nil {
@@ -337,7 +337,7 @@ func TestBuildDSN(t *testing.T) {
 					t.Errorf("read transaction saw %d rows, want 1", count)
 				}
 
-				reader, _ := mgr.readerPool()
+				reader, _ := manager.readerPool()
 				tx, err := reader.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: false})
 				if err == nil {
 					tx.Rollback()

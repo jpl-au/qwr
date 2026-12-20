@@ -16,12 +16,12 @@ func TestStmtCache(t *testing.T) {
 		{
 			name: "prepare failure wraps driver error",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, DefaultOptions)
-				defer mgr.Close()
+				manager := newTestManager(t, DefaultOptions)
+				defer manager.Close()
 
 				const missing = "INSERT INTO no_such_table (v) VALUES (?)"
 
-				_, err := mgr.Query(missing, 1).Prepared().Exec()
+				_, err := manager.Query(missing, 1).Prepared().Exec()
 				if !errors.Is(err, ErrFailedToPrepareStatement) {
 					t.Errorf("prepared Exec on a missing table = %v, want ErrFailedToPrepareStatement", err)
 				}
@@ -29,7 +29,7 @@ func TestStmtCache(t *testing.T) {
 					t.Errorf("category = %s, want schema (the driver error must stay wrapped)", got)
 				}
 
-				_, err = mgr.Query("SELECT v FROM no_such_table").Prepared().Read()
+				_, err = manager.Query("SELECT v FROM no_such_table").Prepared().Read()
 				if !errors.Is(err, ErrFailedToPrepareStatement) {
 					t.Errorf("prepared Read on a missing table = %v, want ErrFailedToPrepareStatement", err)
 				}
@@ -38,13 +38,13 @@ func TestStmtCache(t *testing.T) {
 		{
 			name: "negative size disables cache and falls back to direct execution",
 			run: func(t *testing.T) {
-				on := newTestMgr(t, DefaultOptions)
+				on := newTestManager(t, DefaultOptions)
 				defer on.Close()
 				if on.writeStmtCache == nil || on.readStmtCache == nil {
 					t.Error("default config should have the statement cache enabled")
 				}
 
-				partial := newTestMgr(t, Options{BatchSize: 50})
+				partial := newTestManager(t, Options{BatchSize: 50})
 				defer partial.Close()
 				if partial.writeStmtCache == nil || partial.readStmtCache == nil {
 					t.Error("omitted StmtCacheMaxSize should default to enabled cache")
@@ -84,23 +84,23 @@ func TestStmtCache(t *testing.T) {
 		{
 			name: "ResetCaches evicts cached statements",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, DefaultOptions)
-				defer mgr.Close()
-				setupTable(t, mgr)
+				manager := newTestManager(t, DefaultOptions)
+				defer manager.Close()
+				setupTable(t, manager)
 
 				var evicted atomic.Int64
-				mgr.SubscribeFiltered(
+				manager.SubscribeFiltered(
 					func(e Event) { evicted.Add(1) },
 					func(et EventType) bool { return et == EventCacheEvicted },
 				)
 
 				for _, name := range []string{"a", "b", "c", "d", "e"} {
-					if _, err := mgr.Query("INSERT INTO users (name) VALUES (?) -- "+name, name).Prepared().Exec(); err != nil {
+					if _, err := manager.Query("INSERT INTO users (name) VALUES (?) -- "+name, name).Prepared().Exec(); err != nil {
 						t.Fatalf("prepared insert %q: %v", name, err)
 					}
 				}
 
-				mgr.ResetCaches()
+				manager.ResetCaches()
 
 				if evicted.Load() == 0 {
 					t.Error("ResetCaches evicted 0 statements; Clear did not evict (would leak *sql.Stmt)")
@@ -110,20 +110,20 @@ func TestStmtCache(t *testing.T) {
 		{
 			name: "re-prepares safely under capacity pressure",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, Options{StmtCacheMaxSize: 2})
-				defer mgr.Close()
-				setupTable(t, mgr)
+				manager := newTestManager(t, Options{StmtCacheMaxSize: 2})
+				defer manager.Close()
+				setupTable(t, manager)
 
 				for round := range 2 {
 					for i := range 20 {
 						q := fmt.Sprintf("INSERT INTO users (name) VALUES (?) -- v%d", i)
-						if _, err := mgr.Query(q, "n").Prepared().Exec(); err != nil {
+						if _, err := manager.Query(q, "n").Prepared().Exec(); err != nil {
 							t.Fatalf("round %d statement %d: %v", round, i, err)
 						}
 					}
 				}
 
-				if n := readCount(t, mgr, "SELECT COUNT(*) FROM users"); n != 40 {
+				if n := readCount(t, manager, "SELECT COUNT(*) FROM users"); n != 40 {
 					t.Errorf("got %d rows, want 40", n)
 				}
 			},
@@ -131,17 +131,17 @@ func TestStmtCache(t *testing.T) {
 		{
 			name: "evicted statement stays usable while leased",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, Options{StmtCacheMaxSize: 1})
-				defer mgr.Close()
-				setupTable(t, mgr)
+				manager := newTestManager(t, Options{StmtCacheMaxSize: 1})
+				defer manager.Close()
+				setupTable(t, manager)
 
 				var evicted atomic.Int64
-				mgr.SubscribeFiltered(
+				manager.SubscribeFiltered(
 					func(e Event) { evicted.Add(1) },
 					func(et EventType) bool { return et == EventCacheEvicted },
 				)
 
-				cache, db := mgr.writeStmtCache, mgr.writer
+				cache, db := manager.writeStmtCache, manager.writer
 
 				leaseA, err := cache.Get(db, "INSERT INTO users (name) VALUES (?) -- a")
 				if err != nil {
@@ -171,11 +171,11 @@ func TestStmtCache(t *testing.T) {
 		{
 			name: "concurrent churn under race detector",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, Options{StmtCacheMaxSize: 2})
-				defer mgr.Close()
-				setupTable(t, mgr)
+				manager := newTestManager(t, Options{StmtCacheMaxSize: 2})
+				defer manager.Close()
+				setupTable(t, manager)
 
-				if _, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "alice").Exec(); err != nil {
+				if _, err := manager.Query("INSERT INTO users (name) VALUES (?)", "alice").Exec(); err != nil {
 					t.Fatalf("seed: %v", err)
 				}
 
@@ -185,7 +185,7 @@ func TestStmtCache(t *testing.T) {
 					wg.Go(func() {
 						for i := range 25 {
 							q := fmt.Sprintf("SELECT COUNT(*) FROM users -- v%d", i%10)
-							row, err := mgr.Query(q).Prepared().ReadRow()
+							row, err := manager.Query(q).Prepared().ReadRow()
 							if err != nil {
 								errCh <- err
 								return

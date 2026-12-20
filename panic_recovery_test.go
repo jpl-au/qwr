@@ -75,17 +75,17 @@ func TestRunJob(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open writer: %v", err)
 				}
-				mgr, err := NewSQL(nil, writer).Open()
+				manager, err := NewSQL(nil, writer).Open()
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
-				_, err = mgr.Query("INSERT INTO t (a) VALUES (?) /* "+panicSentinel+" */", 1).Exec()
+				_, err = manager.Query("INSERT INTO t (a) VALUES (?) /* "+panicSentinel+" */", 1).Exec()
 				if !errors.Is(err, ErrJobPanicked) {
 					t.Fatalf("got %v, want ErrJobPanicked", err)
 				}
-				if _, err := mgr.Query("INSERT INTO t (a) VALUES (?)", 2).Exec(); err != nil {
+				if _, err := manager.Query("INSERT INTO t (a) VALUES (?)", 2).Exec(); err != nil {
 					t.Fatalf("follow-up job after panic failed: %v", err)
 				}
 			},
@@ -93,18 +93,18 @@ func TestRunJob(t *testing.T) {
 		{
 			name: "panicked batch routes member statements to dead-letter queue",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, Options{})
-				defer mgr.Close()
+				manager := newTestManager(t, Options{})
+				defer manager.Close()
 
 				q1 := query{id: nextJobID(), SQL: "INSERT INTO users (id) VALUES (1)"}
 				q2 := query{id: nextJobID(), SQL: "INSERT INTO users (id) VALUES (2)"}
-				injectCompletion(mgr,
+				injectCompletion(manager,
 					bareBatch{batch: batchJob{Queries: []query{q1, q2}, id: nextJobID()}},
 					jobResult{err: ErrJobPanicked}, DispatchAsync)
 
 				if !eventually(func() bool {
-					_, f1 := mgr.ErrorByID(q1.id)
-					_, f2 := mgr.ErrorByID(q2.id)
+					_, f1 := manager.ErrorByID(q1.id)
+					_, f2 := manager.ErrorByID(q2.id)
 					return f1 && f2
 				}) {
 					t.Fatal("panicked batch members not captured in failure queue")

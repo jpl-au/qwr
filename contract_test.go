@@ -101,15 +101,15 @@ func writeShapes() []writeShape {
 func TestErrorByID(t *testing.T) {
 	for _, s := range writeShapes() {
 		t.Run(s.name, func(t *testing.T) {
-			mgr := contractManager(t)
-			defer mgr.Close()
-			seedConflict(t, mgr)
+			manager := contractManager(t)
+			defer manager.Close()
+			seedConflict(t, manager)
 
-			id := s.submitFailing(t, mgr)
-			waitIdle(t, mgr)
+			id := s.submitFailing(t, manager)
+			waitIdle(t, manager)
 
-			_, inDeadLetter := mgr.ErrorByID(id)
-			_, inRetry := mgr.RetryByID(id)
+			_, inDeadLetter := manager.ErrorByID(id)
+			_, inRetry := manager.RetryByID(id)
 
 			if s.callerOwns {
 				if inDeadLetter || inRetry {
@@ -131,14 +131,14 @@ func TestErrorByID(t *testing.T) {
 func TestWaitForIdle(t *testing.T) {
 	for _, s := range writeShapes() {
 		t.Run(s.name, func(t *testing.T) {
-			mgr := contractManager(t)
-			defer mgr.Close()
-			seedConflict(t, mgr)
+			manager := contractManager(t)
+			defer manager.Close()
+			seedConflict(t, manager)
 
-			s.submitFailing(t, mgr)
-			waitIdle(t, mgr)
+			s.submitFailing(t, manager)
+			waitIdle(t, manager)
 
-			if n := mgr.actor.inFlight.Load(); n != 0 {
+			if n := manager.actor.inFlight.Load(); n != 0 {
 				t.Errorf("in-flight count = %d after WaitForIdle returned, want 0", n)
 			}
 		})
@@ -187,7 +187,7 @@ func TestResolveCtx(t *testing.T) {
 		{
 			name: "opted out stays bare",
 			run: func(t *testing.T) {
-				m := newTestMgr(t, contractOptions(false))
+				m := newTestManager(t, contractOptions(false))
 				defer m.Close()
 				if ctx := m.resolveCtx(nil); ctx != nil {
 					t.Errorf("resolveCtx(nil) = %v, want nil when UseContexts is clear", ctx)
@@ -197,7 +197,7 @@ func TestResolveCtx(t *testing.T) {
 		{
 			name: "opted out honours explicit call context",
 			run: func(t *testing.T) {
-				m := newTestMgr(t, contractOptions(false))
+				m := newTestManager(t, contractOptions(false))
 				defer m.Close()
 				if ctx := m.resolveCtx(callCtx); ctx != callCtx {
 					t.Errorf("resolveCtx(callCtx) = %v, want the caller's own context", ctx)
@@ -207,7 +207,7 @@ func TestResolveCtx(t *testing.T) {
 		{
 			name: "opted in falls back to background",
 			run: func(t *testing.T) {
-				m := newTestMgr(t, contractOptions(true))
+				m := newTestManager(t, contractOptions(true))
 				defer m.Close()
 				if ctx := m.resolveCtx(nil); ctx == nil {
 					t.Error("resolveCtx(nil) = nil, want a context when UseContexts is set")
@@ -217,7 +217,7 @@ func TestResolveCtx(t *testing.T) {
 		{
 			name: "opted in honours explicit call context",
 			run: func(t *testing.T) {
-				m := newTestMgr(t, contractOptions(true))
+				m := newTestManager(t, contractOptions(true))
 				defer m.Close()
 				if ctx := m.resolveCtx(callCtx); ctx != callCtx {
 					t.Errorf("resolveCtx(callCtx) = %v, want the caller's own context", ctx)
@@ -227,17 +227,17 @@ func TestResolveCtx(t *testing.T) {
 		{
 			name: "WithContext alone leaves UseContexts flag off",
 			run: func(t *testing.T) {
-				mgr, err := New(testDSN(t)).WithContext(context.Background()).Open()
+				manager, err := New(testDSN(t)).WithContext(context.Background()).Open()
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
-				if mgr.options.UseContexts {
+				if manager.options.UseContexts {
 					t.Error("WithContext turned UseContexts on as a side effect; the two settings must stay independent")
 				}
 				for _, s := range ctxShapes() {
-					if s.resolve(t, mgr) == nil {
+					if s.resolve(t, manager) == nil {
 						t.Errorf("%s ignored the supplied manager context", s.name)
 					}
 				}
@@ -246,17 +246,17 @@ func TestResolveCtx(t *testing.T) {
 		{
 			name: "UseContexts false still uses supplied manager context",
 			run: func(t *testing.T) {
-				mgr, err := New(testDSN(t)).
+				manager, err := New(testDSN(t)).
 					WithContext(context.Background()).
 					UseContexts(false).
 					Open()
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer mgr.Close()
+				defer manager.Close()
 
 				for _, s := range ctxShapes() {
-					if s.resolve(t, mgr) == nil {
+					if s.resolve(t, manager) == nil {
 						t.Errorf("%s ignored the supplied manager context", s.name)
 					}
 				}
@@ -270,13 +270,13 @@ func TestResolveCtx(t *testing.T) {
 
 	for _, s := range ctxShapes() {
 		t.Run("shape/"+s.name, func(t *testing.T) {
-			on := newTestMgr(t, contractOptions(true))
+			on := newTestManager(t, contractOptions(true))
 			defer on.Close()
 			if s.resolve(t, on) == nil {
 				t.Error("UseContexts is set but the shape resolved no context; it would run on the bare path")
 			}
 
-			off := newTestMgr(t, contractOptions(false))
+			off := newTestManager(t, contractOptions(false))
 			defer off.Close()
 			if ctx := s.resolve(t, off); ctx != nil {
 				t.Errorf("UseContexts is clear but the shape resolved %v; contexts are opt-in", ctx)
@@ -286,16 +286,16 @@ func TestResolveCtx(t *testing.T) {
 }
 
 func TestSetSecureDelete(t *testing.T) {
-	mgr, err := New(testDSN(t)).WithContext(context.Background()).Open()
+	manager, err := New(testDSN(t)).WithContext(context.Background()).Open()
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	defer mgr.Close()
+	defer manager.Close()
 
-	if err := mgr.SetSecureDelete(true); err != nil {
+	if err := manager.SetSecureDelete(true); err != nil {
 		t.Errorf("SetSecureDelete(true) under a manager context: %v", err)
 	}
-	if err := mgr.SetSecureDelete(false); err != nil {
+	if err := manager.SetSecureDelete(false); err != nil {
 		t.Errorf("SetSecureDelete(false) under a manager context: %v", err)
 	}
 }
@@ -312,32 +312,32 @@ func contractManager(t *testing.T) *Manager {
 	opts := DefaultOptions
 	opts.BatchSize = 1
 
-	mgr, err := New(testDSN(t), opts).
+	manager, err := New(testDSN(t), opts).
 		RetryQueue(RetryQueueConfig{MaxSize: 100}).
 		ErrorQueue(QueueConfig{MaxSize: 100}).
 		Open()
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	return mgr
+	return manager
 }
 
-func seedConflict(t *testing.T, mgr *Manager) {
+func seedConflict(t *testing.T, manager *Manager) {
 	t.Helper()
 
-	setupTable(t, mgr)
-	if _, err := mgr.Query("INSERT INTO users (id, name) VALUES (?, ?)", 1, "seed").Exec(); err != nil {
+	setupTable(t, manager)
+	if _, err := manager.Query("INSERT INTO users (id, name) VALUES (?, ?)", 1, "seed").Exec(); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 }
 
-func waitIdle(t *testing.T, mgr *Manager) {
+func waitIdle(t *testing.T, manager *Manager) {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
-	if err := mgr.WaitForIdle(ctx); err != nil {
+	if err := manager.WaitForIdle(ctx); err != nil {
 		t.Fatalf("WaitForIdle: %v", err)
 	}
 }

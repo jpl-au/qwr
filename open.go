@@ -486,8 +486,8 @@ func initialiseDatabase(path string, p *profile.Profile, params []dsnParam) erro
 	if memoryDSN(path, params) {
 		return nil
 	}
-	stmts := p.InitStatements()
-	if len(stmts) == 0 {
+	statements := p.InitStatements()
+	if len(statements) == 0 {
 		return nil
 	}
 
@@ -498,7 +498,7 @@ func initialiseDatabase(path string, p *profile.Profile, params []dsnParam) erro
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 
-	stmt, err := execInitStatements(db, stmts)
+	stmt, err := execInitStatements(db, statements)
 	if err != nil {
 		return fmt.Errorf("%s: %w (qwr applies page_size, auto_vacuum and journal_mode to the "+
 			"file before its pools open; use profile.ReadOnly(), or any profile omitting those "+
@@ -509,11 +509,11 @@ func initialiseDatabase(path string, p *profile.Profile, params []dsnParam) erro
 
 // execInitStatements runs the initialisation pragmas, retrying the whole
 // sequence while another process holds the database locked.
-func execInitStatements(db *sql.DB, stmts []string) (string, error) {
+func execInitStatements(db *sql.DB, statements []string) (string, error) {
 	deadline := time.Now().Add(initLockWait * time.Millisecond)
 
 	for attempt := 0; ; attempt++ {
-		failed, err := execAll(db, stmts)
+		failed, err := execAll(db, statements)
 		if err == nil {
 			return "", nil
 		}
@@ -526,8 +526,8 @@ func execInitStatements(db *sql.DB, stmts []string) (string, error) {
 }
 
 // execAll runs every statement in order, returning the first one to fail.
-func execAll(db *sql.DB, stmts []string) (string, error) {
-	for _, stmt := range stmts {
+func execAll(db *sql.DB, statements []string) (string, error) {
+	for _, stmt := range statements {
 		if _, err := db.Exec(stmt); err != nil {
 			return stmt, err
 		}

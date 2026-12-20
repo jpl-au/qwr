@@ -415,7 +415,7 @@ func (qb *QueryBuilder) Read() (*sql.Rows, error) {
 // Example:
 //
 //	var users []User
-//	err := mgr.Query("SELECT id, name FROM users").ReadClose(func(rows *sql.Rows) error {
+//	err := manager.Query("SELECT id, name FROM users").ReadClose(func(rows *sql.Rows) error {
 //	    for rows.Next() {
 //	        var u User
 //	        if err := rows.Scan(&u.ID, &u.Name); err != nil {

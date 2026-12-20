@@ -10,16 +10,16 @@ func TestTransaction(t *testing.T) {
 		{
 			name: "commit",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, DefaultOptions)
-				defer mgr.Close()
-				setupTable(t, mgr)
+				manager := newTestManager(t, DefaultOptions)
+				defer manager.Close()
+				setupTable(t, manager)
 
-				tx := mgr.Transaction()
+				tx := manager.Transaction()
 				tx.Add("INSERT INTO users (name) VALUES (?)", "Alice")
 				if _, err := tx.Exec(); err != nil {
 					t.Fatalf("exec failed: %v", err)
 				}
-				if count := readCount(t, mgr, "SELECT COUNT(*) FROM users"); count != 1 {
+				if count := readCount(t, manager, "SELECT COUNT(*) FROM users"); count != 1 {
 					t.Errorf("got %d rows after commit, want 1", count)
 				}
 			},
@@ -27,17 +27,17 @@ func TestTransaction(t *testing.T) {
 		{
 			name: "rollback on constraint error",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, DefaultOptions)
-				defer mgr.Close()
-				setupTable(t, mgr)
+				manager := newTestManager(t, DefaultOptions)
+				defer manager.Close()
+				setupTable(t, manager)
 
-				tx := mgr.Transaction().
+				tx := manager.Transaction().
 					Add("INSERT INTO users (id, name) VALUES (?, ?)", 1, "Alice").
 					Add("INSERT INTO users (id, name) VALUES (?, ?)", 1, "Bob")
 				if _, err := tx.Exec(); err == nil {
 					t.Fatal("expected constraint-violating transaction to fail")
 				}
-				if count := readCount(t, mgr, "SELECT COUNT(*) FROM users"); count != 0 {
+				if count := readCount(t, manager, "SELECT COUNT(*) FROM users"); count != 0 {
 					t.Errorf("got %d rows after rollback, want 0", count)
 				}
 			},
@@ -45,11 +45,11 @@ func TestTransaction(t *testing.T) {
 		{
 			name: "partial failure returns no nil result holes",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, DefaultOptions)
-				defer mgr.Close()
-				setupTable(t, mgr)
+				manager := newTestManager(t, DefaultOptions)
+				defer manager.Close()
+				setupTable(t, manager)
 
-				res, err := mgr.Transaction().
+				res, err := manager.Transaction().
 					Add("INSERT INTO users (id, name) VALUES (1, 'a')").
 					Add("INSERT INTO nope (id) VALUES (1)").
 					Add("INSERT INTO users (id, name) VALUES (2, 'b')").

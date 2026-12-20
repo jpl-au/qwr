@@ -189,9 +189,9 @@ func (t *Transaction) execute(ctx context.Context, db *sql.DB) *TransactionResul
 
 	// Leases are held for the whole transaction so cache eviction cannot
 	// close a statement between fetch and use.
-	preparedStmts := t.fetchPreparedStmts(db)
+	preparedStatements := t.fetchPreparedStatements(db)
 	defer func() {
-		for _, lease := range preparedStmts {
+		for _, lease := range preparedStatements {
 			lease.Release()
 		}
 	}()
@@ -217,7 +217,7 @@ func (t *Transaction) execute(ctx context.Context, db *sql.DB) *TransactionResul
 		qStart := time.Now()
 		qr := &QueryResult{id: q.ID()}
 
-		sqlResult, err := t.execQuery(ctx, tx, q, preparedStmts)
+		sqlResult, err := t.execQuery(ctx, tx, q, preparedStatements)
 		qr.duration = time.Since(qStart)
 		if err != nil {
 			rollbackTx(tx, t.manager.options.Logger)
@@ -249,29 +249,29 @@ func (t *Transaction) beginTx(ctx context.Context, db *sql.DB) (*sql.Tx, error) 
 	return db.BeginTx(ctx, &sql.TxOptions{ReadOnly: false})
 }
 
-// fetchPreparedStmts pre-fetches cached prepared statement leases for all
+// fetchPreparedStatements pre-fetches cached prepared statement leases for all
 // queries that request them. Called before beginning the transaction
 // to avoid cache lookups inside the critical section. The caller releases
 // every lease once the transaction has completed.
-func (t *Transaction) fetchPreparedStmts(db *sql.DB) map[string]*stmtLease {
-	stmts := make(map[string]*stmtLease)
+func (t *Transaction) fetchPreparedStatements(db *sql.DB) map[string]*stmtLease {
+	statements := make(map[string]*stmtLease)
 	for _, query := range t.queries {
 		if query.prepared && t.manager.writeStmtCache != nil {
-			if _, exists := stmts[query.SQL]; !exists {
+			if _, exists := statements[query.SQL]; !exists {
 				if lease, err := t.manager.writeStmtCache.Get(db, query.SQL); err == nil {
-					stmts[query.SQL] = lease
+					statements[query.SQL] = lease
 				}
 			}
 		}
 	}
-	return stmts
+	return statements
 }
 
 // execQuery runs a single query within a transaction, using context-aware
 // methods when ctx is non-nil.
-func (t *Transaction) execQuery(ctx context.Context, tx *sql.Tx, q query, stmts map[string]*stmtLease) (sql.Result, error) {
+func (t *Transaction) execQuery(ctx context.Context, tx *sql.Tx, q query, statements map[string]*stmtLease) (sql.Result, error) {
 	if q.prepared {
-		if lease, exists := stmts[q.SQL]; exists {
+		if lease, exists := statements[q.SQL]; exists {
 			if ctx != nil {
 				txStmt := tx.StmtContext(ctx, lease.Stmt())
 				defer txStmt.Close()

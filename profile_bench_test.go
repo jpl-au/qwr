@@ -26,25 +26,25 @@ func BenchmarkProfiles(b *testing.B) {
 
 	for _, p := range profiles {
 		b.Run(p.name, func(b *testing.B) {
-			mgr := benchMgr(b, p.reader, p.writer)
-			defer mgr.Close()
-			setupBenchTable(b, mgr)
+			manager := benchManager(b, p.reader, p.writer)
+			defer manager.Close()
+			setupBenchTable(b, manager)
 
 			b.Run("Write", func(b *testing.B) {
 				for b.Loop() {
-					mgr.Query("INSERT INTO bench (name) VALUES (?)", "alice").Write()
+					manager.Query("INSERT INTO bench (name) VALUES (?)", "alice").Write()
 				}
 			})
 
 			b.Run("Exec", func(b *testing.B) {
 				for b.Loop() {
-					mgr.Query("INSERT INTO bench (name) VALUES (?)", "alice").Exec()
+					manager.Query("INSERT INTO bench (name) VALUES (?)", "alice").Exec()
 				}
 			})
 
 			b.Run("Transaction", func(b *testing.B) {
 				for b.Loop() {
-					mgr.Transaction().
+					manager.Transaction().
 						Add("INSERT INTO bench (name) VALUES (?)", "alice").
 						Add("INSERT INTO bench (name) VALUES (?)", "bob").
 						Write()
@@ -53,7 +53,7 @@ func BenchmarkProfiles(b *testing.B) {
 
 			b.Run("TransactionFunc", func(b *testing.B) {
 				for b.Loop() {
-					mgr.TransactionFunc(func(tx *sql.Tx) (any, error) {
+					manager.TransactionFunc(func(tx *sql.Tx) (any, error) {
 						tx.Exec("INSERT INTO bench (name) VALUES (?)", "alice")
 						tx.Exec("INSERT INTO bench (name) VALUES (?)", "bob")
 						return nil, nil
@@ -63,12 +63,12 @@ func BenchmarkProfiles(b *testing.B) {
 
 			// Seed rows so read benchmarks operate on a non-trivial dataset.
 			for i := range 500 {
-				mgr.Query("INSERT INTO bench (name) VALUES (?)", i).Write()
+				manager.Query("INSERT INTO bench (name) VALUES (?)", i).Write()
 			}
 
 			b.Run("ReadRow", func(b *testing.B) {
 				for b.Loop() {
-					row, _ := mgr.Query("SELECT name FROM bench WHERE id = ?", 1).ReadRow()
+					row, _ := manager.Query("SELECT name FROM bench WHERE id = ?", 1).ReadRow()
 					var name string
 					row.Scan(&name)
 				}
@@ -76,14 +76,14 @@ func BenchmarkProfiles(b *testing.B) {
 
 			b.Run("Read", func(b *testing.B) {
 				for b.Loop() {
-					rows, _ := mgr.Query("SELECT id, name FROM bench LIMIT 100").Read()
+					rows, _ := manager.Query("SELECT id, name FROM bench LIMIT 100").Read()
 					rows.Close()
 				}
 			})
 
 			b.Run("ReadClose", func(b *testing.B) {
 				for b.Loop() {
-					mgr.Query("SELECT id, name FROM bench LIMIT 100").ReadClose(func(rows *sql.Rows) error {
+					manager.Query("SELECT id, name FROM bench LIMIT 100").ReadClose(func(rows *sql.Rows) error {
 						for rows.Next() {
 							var id int
 							var name string
@@ -100,7 +100,7 @@ func BenchmarkProfiles(b *testing.B) {
 			b.Run("MixedWorkload", func(b *testing.B) {
 				ctx := b.Context()
 				for b.Loop() {
-					mgr.TransactionFunc(func(tx *sql.Tx) (any, error) {
+					manager.TransactionFunc(func(tx *sql.Tx) (any, error) {
 						var maxID int
 						tx.QueryRow("SELECT COALESCE(MAX(id), 0) FROM bench").Scan(&maxID)
 						tx.Exec("INSERT INTO bench (name) VALUES (?)", "mixed")

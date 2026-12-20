@@ -15,11 +15,11 @@ func TestTransactionFunc(t *testing.T) {
 		{
 			name: "commit",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, DefaultOptions)
-				defer mgr.Close()
-				setupTable(t, mgr)
+				manager := newTestManager(t, DefaultOptions)
+				defer manager.Close()
+				setupTable(t, manager)
 
-				result, err := mgr.TransactionFunc(func(tx *sql.Tx) (any, error) {
+				result, err := manager.TransactionFunc(func(tx *sql.Tx) (any, error) {
 					if _, err := tx.Exec("INSERT INTO users (name) VALUES (?)", "Alice"); err != nil {
 						return nil, err
 					}
@@ -35,7 +35,7 @@ func TestTransactionFunc(t *testing.T) {
 				if result.Value.(int) != 1 {
 					t.Errorf("value = %v, want 1", result.Value)
 				}
-				if count := readCount(t, mgr, "SELECT COUNT(*) FROM users"); count != 1 {
+				if count := readCount(t, manager, "SELECT COUNT(*) FROM users"); count != 1 {
 					t.Errorf("got %d rows, want 1", count)
 				}
 			},
@@ -43,19 +43,19 @@ func TestTransactionFunc(t *testing.T) {
 		{
 			name: "rollback on callback error",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, DefaultOptions)
-				defer mgr.Close()
-				setupTable(t, mgr)
+				manager := newTestManager(t, DefaultOptions)
+				defer manager.Close()
+				setupTable(t, manager)
 
 				sentinel := errors.New("intentional error")
-				_, err := mgr.TransactionFunc(func(tx *sql.Tx) (any, error) {
+				_, err := manager.TransactionFunc(func(tx *sql.Tx) (any, error) {
 					tx.Exec("INSERT INTO users (name) VALUES (?)", "Bob")
 					return nil, sentinel
 				}).Exec()
 				if !errors.Is(err, sentinel) {
 					t.Fatalf("err = %v, want sentinel", err)
 				}
-				if count := readCount(t, mgr, "SELECT COUNT(*) FROM users"); count != 0 {
+				if count := readCount(t, manager, "SELECT COUNT(*) FROM users"); count != 0 {
 					t.Errorf("got %d rows, want 0", count)
 				}
 			},
@@ -63,13 +63,13 @@ func TestTransactionFunc(t *testing.T) {
 		{
 			name: "interleaved read and write",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, DefaultOptions)
-				defer mgr.Close()
-				setupTable(t, mgr)
+				manager := newTestManager(t, DefaultOptions)
+				defer manager.Close()
+				setupTable(t, manager)
 
-				mgr.Query("INSERT INTO users (name) VALUES (?)", "seed").Exec()
+				manager.Query("INSERT INTO users (name) VALUES (?)", "seed").Exec()
 
-				result, err := mgr.TransactionFunc(func(tx *sql.Tx) (any, error) {
+				result, err := manager.TransactionFunc(func(tx *sql.Tx) (any, error) {
 					var maxID int
 					if err := tx.QueryRow("SELECT COALESCE(MAX(id), 0) FROM users").Scan(&maxID); err != nil {
 						return nil, err
@@ -87,7 +87,7 @@ func TestTransactionFunc(t *testing.T) {
 				if insertedID < 100 {
 					t.Errorf("inserted id = %d, want >= 100", insertedID)
 				}
-				row, err := mgr.Query("SELECT name FROM users WHERE id = ?", insertedID).ReadRow()
+				row, err := manager.Query("SELECT name FROM users WHERE id = ?", insertedID).ReadRow()
 				if err != nil {
 					t.Fatalf("read derived row: %v", err)
 				}
@@ -103,11 +103,11 @@ func TestTransactionFunc(t *testing.T) {
 		{
 			name: "direct Write",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, DefaultOptions)
-				defer mgr.Close()
-				setupTable(t, mgr)
+				manager := newTestManager(t, DefaultOptions)
+				defer manager.Close()
+				setupTable(t, manager)
 
-				result, err := mgr.TransactionFunc(func(tx *sql.Tx) (any, error) {
+				result, err := manager.TransactionFunc(func(tx *sql.Tx) (any, error) {
 					_, err := tx.Exec("INSERT INTO users (name) VALUES (?)", "direct")
 					return "ok", err
 				}).Write()
@@ -122,11 +122,11 @@ func TestTransactionFunc(t *testing.T) {
 		{
 			name: "with context",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, DefaultOptions)
-				defer mgr.Close()
-				setupTable(t, mgr)
+				manager := newTestManager(t, DefaultOptions)
+				defer manager.Close()
+				setupTable(t, manager)
 
-				result, err := mgr.TransactionFunc(func(tx *sql.Tx) (any, error) {
+				result, err := manager.TransactionFunc(func(tx *sql.Tx) (any, error) {
 					_, err := tx.Exec("INSERT INTO users (name) VALUES (?)", "ctx")
 					return "done", err
 				}).WithContext(t.Context()).Exec()
@@ -141,18 +141,18 @@ func TestTransactionFunc(t *testing.T) {
 		{
 			name: "panic on Write rolls back and wraps ErrJobPanicked",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, DefaultOptions)
-				defer mgr.Close()
-				setupTable(t, mgr)
+				manager := newTestManager(t, DefaultOptions)
+				defer manager.Close()
+				setupTable(t, manager)
 
-				_, err := mgr.TransactionFunc(func(tx *sql.Tx) (any, error) {
+				_, err := manager.TransactionFunc(func(tx *sql.Tx) (any, error) {
 					tx.Exec("INSERT INTO users (name) VALUES (?)", "panic")
 					panic("boom")
 				}).Write()
 				if !errors.Is(err, ErrJobPanicked) || !strings.Contains(err.Error(), "panicked") {
 					t.Fatalf("err = %v, want ErrJobPanicked", err)
 				}
-				if count := readCount(t, mgr, "SELECT COUNT(*) FROM users"); count != 0 {
+				if count := readCount(t, manager, "SELECT COUNT(*) FROM users"); count != 0 {
 					t.Errorf("got %d rows, want 0", count)
 				}
 			},
@@ -160,11 +160,11 @@ func TestTransactionFunc(t *testing.T) {
 		{
 			name: "panic on Exec keeps worker alive",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, DefaultOptions)
-				defer mgr.Close()
-				setupTable(t, mgr)
+				manager := newTestManager(t, DefaultOptions)
+				defer manager.Close()
+				setupTable(t, manager)
 
-				_, err := mgr.TransactionFunc(func(tx *sql.Tx) (any, error) {
+				_, err := manager.TransactionFunc(func(tx *sql.Tx) (any, error) {
 					tx.Exec("INSERT INTO users (name) VALUES (?)", "panic")
 					panic("boom")
 				}).Exec()
@@ -172,10 +172,10 @@ func TestTransactionFunc(t *testing.T) {
 					t.Fatalf("err = %v, want ErrJobPanicked", err)
 				}
 
-				if _, err := mgr.Query("INSERT INTO users (name) VALUES (?)", "after-panic").Exec(); err != nil {
+				if _, err := manager.Query("INSERT INTO users (name) VALUES (?)", "after-panic").Exec(); err != nil {
 					t.Fatalf("worker died after panic: %v", err)
 				}
-				if count := readCount(t, mgr, "SELECT COUNT(*) FROM users WHERE name = ?", "after-panic"); count != 1 {
+				if count := readCount(t, manager, "SELECT COUNT(*) FROM users WHERE name = ?", "after-panic"); count != 1 {
 					t.Errorf("got %d rows, want 1", count)
 				}
 			},
@@ -183,11 +183,11 @@ func TestTransactionFunc(t *testing.T) {
 		{
 			name: "result metadata",
 			run: func(t *testing.T) {
-				mgr := newTestMgr(t, DefaultOptions)
-				defer mgr.Close()
-				setupTable(t, mgr)
+				manager := newTestManager(t, DefaultOptions)
+				defer manager.Close()
+				setupTable(t, manager)
 
-				result, err := mgr.TransactionFunc(func(tx *sql.Tx) (any, error) {
+				result, err := manager.TransactionFunc(func(tx *sql.Tx) (any, error) {
 					return 42, nil
 				}).Exec()
 				if err != nil {
