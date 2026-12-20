@@ -249,12 +249,22 @@ func TestRetryJob(t *testing.T) {
 					t.Fatalf("Async filler: %v", err)
 				}
 
+				var queueFull atomic.Bool
+				manager.SubscribeFiltered(func(e Event) {
+					if e.Type == EventQueueFull {
+						queueFull.Store(true)
+					}
+				}, QueueEvents())
+
 				err := manager.RetryJob(jobID)
 				if !errors.Is(err, ErrRetrySubmissionFailed) {
 					t.Errorf("RetryJob err = %v, want ErrRetrySubmissionFailed", err)
 				}
 				if !errors.Is(err, ErrQueueTimeout) {
 					t.Errorf("RetryJob err = %v, want wrapped ErrQueueTimeout", err)
+				}
+				if !queueFull.Load() {
+					t.Error("expected EventQueueFull when RetryJob times out on a saturated queue")
 				}
 				if _, found := manager.RetryByID(jobID); !found {
 					t.Error("entry should be restored to retry backlog after submission failure")

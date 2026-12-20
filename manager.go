@@ -392,10 +392,7 @@ func (m *Manager) RetryJob(jobID JobID) error {
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), m.options.QueueSubmitTimeout)
-	defer cancel()
-
-	if _, err := m.actor.submit(ctx, j, DispatchAsync); err != nil {
+	if _, err := m.actor.submit(nil, j, DispatchAsync); err != nil {
 		// Put the entry back, so the failure can still be inspected and retried
 		// later.
 		m.retryQueue.store(jobError)
