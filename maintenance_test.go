@@ -1,6 +1,7 @@
 package qwr
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -89,6 +90,26 @@ func TestMaintenanceOp(t *testing.T) {
 					if err := manager.Checkpoint(checkpoint.Passive, s).Exec(); !errors.Is(err, ErrInvalidSchema) {
 						t.Errorf("Checkpoint(%q) = %v, want ErrInvalidSchema", s, err)
 					}
+				}
+			},
+		},
+		{
+			name: "WithContext cancels execution",
+			run: func(t *testing.T) {
+				manager := newTestManager(t, DefaultOptions)
+				defer closeResource(t, manager)
+
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
+
+				if err := manager.Vacuum().WithContext(ctx).Exec(); !errors.Is(err, context.Canceled) {
+					t.Errorf("Vacuum with cancelled ctx = %v, want context.Canceled", err)
+				}
+				if err := manager.IncrementalVacuum(1).WithContext(ctx).Exec(); !errors.Is(err, context.Canceled) {
+					t.Errorf("IncrementalVacuum with cancelled ctx = %v, want context.Canceled", err)
+				}
+				if err := manager.Checkpoint(checkpoint.Passive).WithContext(ctx).Exec(); !errors.Is(err, context.Canceled) {
+					t.Errorf("Checkpoint with cancelled ctx = %v, want context.Canceled", err)
 				}
 			},
 		},

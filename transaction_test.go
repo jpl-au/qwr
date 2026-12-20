@@ -1,6 +1,11 @@
 package qwr
 
-import "testing"
+import (
+	"context"
+	"errors"
+	"sync/atomic"
+	"testing"
+)
 
 func TestTransaction(t *testing.T) {
 	tests := []struct {
@@ -21,6 +26,69 @@ func TestTransaction(t *testing.T) {
 				}
 				if count := readCount(t, manager, "SELECT COUNT(*) FROM users"); count != 1 {
 					t.Errorf("got %d rows after commit, want 1", count)
+				}
+			},
+		},
+		{
+			name: "AddPrepared bare and with context",
+			run: func(t *testing.T) {
+				manager := newTestManager(t, DefaultOptions)
+				defer closeResource(t, manager)
+				setupTable(t, manager)
+
+				var hits, misses atomic.Int64
+				manager.SubscribeFiltered(func(e Event) {
+					switch e.Type {
+					case EventCacheHit:
+						hits.Add(1)
+					case EventCacheMiss:
+						misses.Add(1)
+					}
+				}, CacheEvents())
+
+				const insertSQL = "INSERT INTO users (name) VALUES (?)"
+				if _, err := manager.Transaction().
+					AddPrepared(insertSQL, "Alice").
+					AddPrepared(insertSQL, "Bob").
+					Exec(); err != nil {
+					t.Fatalf("bare AddPrepared tx: %v", err)
+				}
+
+				if _, err := manager.Transaction().
+					WithContext(t.Context()).
+					AddPrepared(insertSQL, "Charlie").
+					AddPrepared(insertSQL, "Diana").
+					Exec(); err != nil {
+					t.Fatalf("ctx AddPrepared tx: %v", err)
+				}
+
+				if count := readCount(t, manager, "SELECT COUNT(*) FROM users"); count != 4 {
+					t.Errorf("got %d rows, want 4", count)
+				}
+				if misses.Load() < 1 || hits.Load() < 1 {
+					t.Errorf("expected cache miss and hit across AddPrepared transactions, got misses=%d hits=%d", misses.Load(), hits.Load())
+				}
+			},
+		},
+		{
+			name: "WithContext cancels execution",
+			run: func(t *testing.T) {
+				manager := newTestManager(t, DefaultOptions)
+				defer closeResource(t, manager)
+				setupTable(t, manager)
+
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
+
+				_, err := manager.Transaction().
+					WithContext(ctx).
+					Add("INSERT INTO users (name) VALUES (?)", "cancelled").
+					Exec()
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("err = %v, want context.Canceled", err)
+				}
+				if count := readCount(t, manager, "SELECT COUNT(*) FROM users"); count != 0 {
+					t.Errorf("got %d rows after cancelled tx, want 0", count)
 				}
 			},
 		},

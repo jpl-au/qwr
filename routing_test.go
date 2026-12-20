@@ -195,6 +195,30 @@ func routingCases() []routingCase {
 			},
 		},
 		{
+			name: "txFunc/bare produces no failure queue entry",
+			setup: func(t *testing.T, m *Manager) (job, jobResult, DispatchMode) {
+				tf := &TransactionFunc{id: "tf-bare-1", manager: m}
+				return bareTxFunc{tf: tf}, jobResult{id: tf.id, err: ErrManagerClosed}, DispatchAsync
+			},
+			check: func(t *testing.T, m *Manager, j job) {
+				if n := len(m.Errors()) + len(m.Retryable()); n != 0 {
+					t.Errorf("bareTxFunc produced %d failure entries, want 0", n)
+				}
+			},
+		},
+		{
+			name: "txFunc/ctx produces no failure queue entry",
+			setup: func(t *testing.T, m *Manager) (job, jobResult, DispatchMode) {
+				tf := &TransactionFunc{id: "tf-ctx-1", manager: m}
+				return ctxTxFunc{tf: tf, ctx: t.Context()}, jobResult{id: tf.id, err: ErrManagerClosed}, DispatchAsync
+			},
+			check: func(t *testing.T, m *Manager, j job) {
+				if n := len(m.Errors()) + len(m.Retryable()); n != 0 {
+					t.Errorf("ctxTxFunc produced %d failure entries, want 0", n)
+				}
+			},
+		},
+		{
 			name: "successful jobs are never routed",
 			setup: func(t *testing.T, m *Manager) (job, jobResult, DispatchMode) {
 				q := query{id: "ok-1", SQL: "INSERT INTO users (id) VALUES (?)", Args: []any{50}}

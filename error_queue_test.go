@@ -183,6 +183,46 @@ func TestErrorQueue(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "audit log write failure emits EventErrorPersistFailed",
+			run: func(t *testing.T) {
+				events := newEventBus(nil)
+				defer events.close()
+
+				var mu sync.Mutex
+				var persistFailed []Event
+				events.subscribeFiltered(func(e Event) {
+					if e.Type == EventErrorPersistFailed {
+						mu.Lock()
+						persistFailed = append(persistFailed, e)
+						mu.Unlock()
+					}
+				}, ErrorEvents())
+
+				dbPath := filepath.Join(t.TempDir(), "audit.db")
+				eq := newErrorQueue(events, nil, "errors", 10, dbPath)
+				// Drop the error_log table so persisting on close fails cleanly.
+				if _, err := eq.db.Exec("DROP TABLE error_log"); err != nil {
+					t.Fatalf("drop error_log: %v", err)
+				}
+
+				id := nextJobID()
+				eq.store(queryJobError(query{SQL: "INSERT INTO t VALUES (1)", id: id}, errors.New("boom"), 0))
+
+				if err := eq.close(); err == nil {
+					t.Fatal("expected eq.close() to return persist error")
+				}
+
+				mu.Lock()
+				defer mu.Unlock()
+				if len(persistFailed) != 1 {
+					t.Fatalf("EventErrorPersistFailed count = %d, want 1", len(persistFailed))
+				}
+				if persistFailed[0].JobID != id || persistFailed[0].Err == nil {
+					t.Errorf("unexpected EventErrorPersistFailed payload: %+v", persistFailed[0])
+				}
+			},
+		},
 	}
 
 	for _, tt := range tests {

@@ -1,6 +1,7 @@
 package qwr
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"path/filepath"
@@ -91,6 +92,25 @@ func TestReadTransaction(t *testing.T) {
 				}).Run()
 				if err == nil {
 					t.Fatal("read transaction outlived TransactionTimeout")
+				}
+			},
+		},
+		{
+			name: "WithContext cancels execution",
+			run: func(t *testing.T) {
+				manager := newTestManager(t, DefaultOptions)
+				defer closeResource(t, manager)
+				setupTable(t, manager)
+
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
+
+				err := manager.ReadTransaction(func(tx *sql.Tx) error {
+					var n int
+					return tx.QueryRow("SELECT COUNT(*) FROM users").Scan(&n)
+				}).WithContext(ctx).Run()
+				if !errors.Is(err, context.Canceled) {
+					t.Errorf("got %v, want context.Canceled", err)
 				}
 			},
 		},
