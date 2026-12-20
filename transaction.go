@@ -272,13 +272,20 @@ func (t *Transaction) fetchPreparedStatements(db *sql.DB) map[string]*stmtLease 
 func (t *Transaction) execQuery(ctx context.Context, tx *sql.Tx, q query, statements map[string]*stmtLease) (sql.Result, error) {
 	if q.prepared {
 		if lease, exists := statements[q.SQL]; exists {
+			var txStmt *sql.Stmt
 			if ctx != nil {
-				txStmt := tx.StmtContext(ctx, lease.Stmt())
-				defer txStmt.Close()
+				txStmt = tx.StmtContext(ctx, lease.Stmt())
+			} else {
+				txStmt = tx.Stmt(lease.Stmt())
+			}
+			defer func() {
+				if closeErr := txStmt.Close(); closeErr != nil {
+					loggerOrDefault(t.manager.options.Logger).Warn("qwr: failed to close transaction statement", "error", closeErr)
+				}
+			}()
+			if ctx != nil {
 				return txStmt.ExecContext(ctx, q.Args...)
 			}
-			txStmt := tx.Stmt(lease.Stmt())
-			defer txStmt.Close()
 			return txStmt.Exec(q.Args...)
 		}
 	}

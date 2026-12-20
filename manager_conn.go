@@ -129,7 +129,11 @@ func (m *Manager) attachOnWriter(att attachment) error {
 			if err != nil {
 				return fmt.Errorf("failed to acquire writer connection for attach: %w", err)
 			}
-			defer conn.Close()
+			defer func() {
+				if closeErr := conn.Close(); closeErr != nil {
+					loggerOrDefault(m.options.Logger).Warn("qwr: failed to close writer connection after attach", "error", closeErr)
+				}
+			}()
 
 			if _, err := conn.ExecContext(ctx, att.attachSQL, att.path); err != nil {
 				return fmt.Errorf("failed to attach %q on writer: %w", att.alias, err)

@@ -4,6 +4,7 @@ import (
 	"container/list"
 	"database/sql"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 )
@@ -16,6 +17,7 @@ import (
 // database call or while an event is emitted.
 type stmtCache struct {
 	events  *eventBus
+	logger  *slog.Logger
 	maxSize int
 
 	mu      sync.Mutex
@@ -37,8 +39,15 @@ type cacheEntry struct {
 type cachedStmt struct {
 	mu      sync.Mutex
 	stmt    *sql.Stmt
+	logger  *slog.Logger
 	refs    int
 	evicted bool
+}
+
+func closeCachedStmt(stmt *sql.Stmt, logger *slog.Logger) {
+	if err := stmt.Close(); err != nil {
+		loggerOrDefault(logger).Warn("qwr: failed to close cached statement", "error", err)
+	}
 }
 
 // acquire records one more lease on the statement.
@@ -56,7 +65,7 @@ func (cs *cachedStmt) release() {
 	last := cs.refs == 0 && cs.evicted
 	cs.mu.Unlock()
 	if last {
-		cs.stmt.Close()
+		closeCachedStmt(cs.stmt, cs.logger)
 	}
 }
 
@@ -73,7 +82,7 @@ func (cs *cachedStmt) evict() {
 	idle := cs.refs == 0
 	cs.mu.Unlock()
 	if idle {
-		cs.stmt.Close()
+		closeCachedStmt(cs.stmt, cs.logger)
 	}
 }
 
@@ -112,6 +121,7 @@ func newStmtCache(events *eventBus, options Options) (*stmtCache, error) {
 
 	return &stmtCache{
 		events:  events,
+		logger:  options.Logger,
 		maxSize: options.StmtCacheMaxSize,
 		entries: make(map[string]*list.Element),
 		lru:     list.New(),
@@ -156,7 +166,7 @@ func (c *stmtCache) Get(db *sql.DB, query string) (*stmtLease, error) {
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
-		stmt.Close()
+		closeCachedStmt(stmt, c.logger)
 		return nil, ErrCacheClosed
 	}
 
@@ -168,14 +178,14 @@ func (c *stmtCache) Get(db *sql.DB, query string) (*stmtLease, error) {
 		cs := elem.Value.(*cacheEntry).cs
 		cs.acquire()
 		c.mu.Unlock()
-		stmt.Close()
+		closeCachedStmt(stmt, c.logger)
 		c.events.emit(Event{Type: EventCacheHit, CacheQuery: query})
 		return &stmtLease{cs: cs}, nil
 	}
 
 	// Insert the entry with one lease already held, so that even an immediate
 	// eviction cannot close the statement before this caller has used it.
-	cs := &cachedStmt{stmt: stmt, refs: 1}
+	cs := &cachedStmt{stmt: stmt, logger: c.logger, refs: 1}
 	c.entries[query] = c.lru.PushBack(&cacheEntry{key: query, cs: cs})
 
 	// Evict the least recently used entries beyond the maximum size. The

@@ -199,7 +199,7 @@ func (mb *Builder) openWriter(params []dsnParam) error {
 	}
 
 	if mb.m.writer == nil {
-		if err := initializeDatabase(mb.path, mb.m.writerProfile, params); err != nil {
+		if err := initializeDatabase(mb.path, mb.m.writerProfile, params, mb.m.options.Logger); err != nil {
 			return fmt.Errorf("failed to initialise database: %w", err)
 		}
 		var err error
@@ -232,7 +232,7 @@ func (mb *Builder) openReader(params []dsnParam) error {
 	if mb.m.reader == nil {
 		// With no writer, the reader profile owns a fresh file's on-disk parameters.
 		if !mb.m.options.EnableWriter {
-			if err := initializeDatabase(mb.path, mb.m.readerProfile, params); err != nil {
+			if err := initializeDatabase(mb.path, mb.m.readerProfile, params, mb.m.options.Logger); err != nil {
 				return fmt.Errorf("failed to initialise database: %w", err)
 			}
 		}
@@ -385,7 +385,9 @@ func openWithConnector(path string, p *profile.Profile, params []dsnParam, attac
 
 	// Verify the connection works (this also triggers the first ATTACH).
 	if err := db.Ping(); err != nil {
-		db.Close()
+		if closeErr := db.Close(); closeErr != nil {
+			loggerOrDefault(logger).Warn("qwr: failed to close database after ping error", "error", closeErr)
+		}
 		return nil, nil, fmt.Errorf("failed to open database: %w", err)
 	}
 
@@ -481,7 +483,7 @@ func fileURI(path string, params []dsnParam) string {
 // initializeDatabase applies the profile's initialisation-sensitive pragmas
 // (page_size, auto_vacuum, journal_mode, in order) on a short-lived plain
 // connection before the pools open.
-func initializeDatabase(path string, p *profile.Profile, params []dsnParam) error {
+func initializeDatabase(path string, p *profile.Profile, params []dsnParam, logger *slog.Logger) error {
 	if memoryDSN(path, params) {
 		return nil
 	}
@@ -494,7 +496,11 @@ func initializeDatabase(path string, p *profile.Profile, params []dsnParam) erro
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer func() {
+		if closeErr := db.Close(); closeErr != nil {
+			loggerOrDefault(logger).Warn("qwr: failed to close initialisation connection", "error", closeErr)
+		}
+	}()
 	db.SetMaxOpenConns(1)
 
 	stmt, err := execInitStatements(db, statements)

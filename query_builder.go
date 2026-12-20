@@ -426,13 +426,18 @@ func (qb *QueryBuilder) Read() (*sql.Rows, error) {
 //	    return nil
 //	})
 //
-// Returns any error from the query execution, the callback function, or row iteration.
-func (qb *QueryBuilder) ReadClose(fn func(*sql.Rows) error) error {
+// Returns any error from query execution, the callback function, row iteration,
+// or closing the rows (an earlier error takes precedence over a close error).
+func (qb *QueryBuilder) ReadClose(fn func(*sql.Rows) error) (err error) {
 	rows, err := qb.Read()
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil && err == nil {
+			err = closeErr
+		}
+	}()
 
 	if err := fn(rows); err != nil {
 		return err

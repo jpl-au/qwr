@@ -232,7 +232,11 @@ func (m *Manager) backupAPI(ctx context.Context, dest string, db *sql.DB) error 
 		m.events.emit(Event{Type: EventBackupFailed, BackupMethod: "api", BackupDest: dest, Err: err})
 		return err
 	}
-	defer conn.Close()
+	defer func() {
+		if closeErr := conn.Close(); closeErr != nil {
+			loggerOrDefault(m.options.Logger).Warn("qwr: failed to close backup connection", "error", closeErr)
+		}
+	}()
 
 	err = conn.Raw(func(dc any) error {
 		bc, ok := dc.(backupConn)

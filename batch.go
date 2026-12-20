@@ -97,7 +97,9 @@ func (bc *batchCollector) startBatchTimer() {
 		bc.mutex.Unlock()
 
 		if ok {
-			bc.dispatchBatch(bj, "timeout") // error emitted via EventBatchSubmitFailed
+			if err := bc.dispatchBatch(bj, "timeout"); err != nil {
+				loggerOrDefault(bc.options.Logger).Warn("qwr: batch timeout flush failed", "error", err)
+			}
 		}
 	})
 	bc.timer = t
