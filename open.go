@@ -307,8 +307,7 @@ func (mb *Builder) startWriterComponents() error {
 		mb.m.scheduler.start()
 	}
 
-	mb.m.routerWg.Add(1)
-	go mb.m.routeFailures()
+	mb.m.routerWg.Go(mb.m.routeFailures)
 
 	mb.m.batcher = newBatchCollector(
 		mb.m.internalCtx,

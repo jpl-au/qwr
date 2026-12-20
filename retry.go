@@ -71,8 +71,7 @@ func newScheduler(a *actor, events *eventBus, retryQueue, errorQueue *errorQueue
 
 // start runs the scheduler loop in its own goroutine.
 func (s *scheduler) start() {
-	s.wg.Add(1)
-	go s.run()
+	s.wg.Go(s.run)
 }
 
 // stop ends the scheduler loop and records every retry still pending in the
@@ -98,8 +97,6 @@ func (s *scheduler) schedule(e *retryEntry) {
 // run is the scheduler loop. It waits for whichever comes first: the earliest
 // entry coming due, a new entry arriving, or shutdown.
 func (s *scheduler) run() {
-	defer s.wg.Done()
-
 	for {
 		var timer *time.Timer
 		var wait <-chan time.Time

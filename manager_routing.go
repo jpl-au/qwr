@@ -12,7 +12,6 @@ import "time"
 // so that the actor never waits on disk writes or on a slow event subscriber.
 // It exits when the actor's done channel is closed during shutdown.
 func (m *Manager) routeFailures() {
-	defer m.routerWg.Done()
 	for c := range m.actor.done {
 		m.route(c)
 		// The actor took one in-flight hold before handing over this
