@@ -21,8 +21,21 @@ func TestTransaction(t *testing.T) {
 
 				tx := manager.Transaction()
 				tx.Add("INSERT INTO users (name) VALUES (?)", "Alice")
-				if _, err := tx.Exec(); err != nil {
+				res, err := tx.Exec()
+				if err != nil {
 					t.Fatalf("exec failed: %v", err)
+				}
+				if res.ID() == "" {
+					t.Error("expected non-empty TransactionResult.ID")
+				}
+				if res.Error() != nil {
+					t.Errorf("TransactionResult.Error() = %v, want nil", res.Error())
+				}
+				if res.Duration() <= 0 {
+					t.Errorf("TransactionResult.Duration() = %v, want positive", res.Duration())
+				}
+				if len(res.Results) != 1 || res.Results[0].Duration() <= 0 {
+					t.Errorf("expected positive QueryResult.Duration(), got %+v", res.Results)
 				}
 				if count := readCount(t, manager, "SELECT COUNT(*) FROM users"); count != 1 {
 					t.Errorf("got %d rows after commit, want 1", count)

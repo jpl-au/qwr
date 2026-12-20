@@ -514,3 +514,16 @@ func TestLockingMode(t *testing.T) {
 		}
 	}
 }
+
+func TestAttached(t *testing.T) {
+	p := Attached().WithJournalMode(JournalWal).WithCacheSize(-1024)
+	if p.MaxOpenConns != 0 || p.MaxIdleConns != 0 || p.ConnMaxLifetime != 0 {
+		t.Errorf("Attached profile should leave pool settings at zero, got (%d, %d, %v)", p.MaxOpenConns, p.MaxIdleConns, p.ConnMaxLifetime)
+	}
+	if got := p.pragmas["cache_size"]; got != -1024 {
+		t.Errorf("cache_size = %v, want -1024", got)
+	}
+	if got := p.pragmas["journal_mode"]; got != string(JournalWal) {
+		t.Errorf("journal_mode = %v, want %q", got, string(JournalWal))
+	}
+}

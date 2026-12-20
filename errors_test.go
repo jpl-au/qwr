@@ -236,13 +236,90 @@ func TestErrorCategory(t *testing.T) {
 	}
 }
 
-func TestErrorEvents(t *testing.T) {
-	filter := ErrorEvents()
-	if !filter(EventErrorPersistFailed) {
-		t.Error("ErrorEvents() should match EventErrorPersistFailed")
+func TestClassifiedError(t *testing.T) {
+	sentinel := errors.New("database is locked")
+	ce := ClassifyError(sentinel, "exec")
+
+	if !errors.Is(ce, sentinel) {
+		t.Errorf("errors.Is(ce, sentinel) = false, want true")
 	}
-	if filter(EventErrorPersisted) {
-		t.Error("ErrorEvents() should not match EventErrorPersisted")
+	if !errors.Is(ce.Unwrap(), sentinel) {
+		t.Errorf("Unwrap() = %v, want %v", ce.Unwrap(), sentinel)
+	}
+	if got := ce.Error(); got != sentinel.Error() {
+		t.Errorf("ClassifiedError.Error() = %q, want %q", got, sentinel.Error())
+	}
+	if got := (&ClassifiedError{}).Error(); got != "unknown qwr error" {
+		t.Errorf("empty ClassifiedError.Error() = %q, want %q", got, "unknown qwr error")
+	}
+}
+
+func TestEventFilter(t *testing.T) {
+	tests := []struct {
+		name    string
+		filter  EventFilter
+		match   []EventType
+		noMatch []EventType
+	}{
+		{
+			name:    "ErrorEvents",
+			filter:  ErrorEvents(),
+			match:   []EventType{EventJobFailed, EventErrorPersistFailed, EventErrorQueueOverflow},
+			noMatch: []EventType{EventErrorPersisted, EventJobCompleted},
+		},
+		{
+			name:    "CacheEvents",
+			filter:  CacheEvents(),
+			match:   []EventType{EventCacheHit, EventCacheMiss, EventCacheEvicted, EventCachePrepError},
+			noMatch: []EventType{EventJobCompleted, EventManagerOpened},
+		},
+		{
+			name:    "WriteEvents",
+			filter:  WriteEvents(),
+			match:   []EventType{EventJobQueued, EventJobStarted, EventJobCompleted, EventJobFailed, EventDirectWriteCompleted, EventDirectWriteFailed},
+			noMatch: []EventType{EventReaderQueryCompleted, EventCacheHit},
+		},
+		{
+			name:    "LifecycleEvents",
+			filter:  LifecycleEvents(),
+			match:   []EventType{EventManagerOpened, EventShutdownStarted, EventShutdownComplete, EventShutdownAborted, EventWorkerStarted, EventWorkerStopped, EventUncancellableWork},
+			noMatch: []EventType{EventJobCompleted, EventCacheMiss},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, et := range tt.match {
+				if !tt.filter(et) {
+					t.Errorf("%s should match %s", tt.name, et)
+				}
+			}
+			for _, et := range tt.noMatch {
+				if tt.filter(et) {
+					t.Errorf("%s should not match %s", tt.name, et)
+				}
+			}
+		})
+	}
+}
+
+func TestDispatchMode(t *testing.T) {
+	tests := []struct {
+		mode DispatchMode
+		want string
+	}{
+		{DispatchSync, "sync"},
+		{DispatchAsync, "async"},
+		{DispatchDirect, "direct"},
+		{DispatchMode(99), "unknown"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.want, func(t *testing.T) {
+			if got := tt.mode.String(); got != tt.want {
+				t.Errorf("DispatchMode(%d).String() = %q, want %q", tt.mode, got, tt.want)
+			}
+		})
 	}
 }
 

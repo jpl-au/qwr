@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestErrorQueue(t *testing.T) {
@@ -223,10 +225,64 @@ func TestErrorQueue(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "ClearErrors and ClearRetryable empty their queues",
+			run: func(t *testing.T) {
+				manager := newTestManager(t, Options{})
+				defer closeResource(t, manager)
+
+				manager.errorQueue.store(JobError{JobID: nextJobID(), Err: errors.New("terminal")})
+				manager.retryQueue.store(JobError{JobID: nextJobID(), Err: errors.New("retryable")})
+
+				if len(manager.Errors()) != 1 || len(manager.Retryable()) != 1 {
+					t.Fatalf("precondition: errors=%d retryable=%d, want 1 each", len(manager.Errors()), len(manager.Retryable()))
+				}
+
+				manager.ClearErrors()
+				if got := len(manager.Errors()); got != 0 {
+					t.Errorf("Errors after ClearErrors = %d, want 0", got)
+				}
+				if got := len(manager.Retryable()); got != 1 {
+					t.Errorf("Retryable affected by ClearErrors = %d, want 1", got)
+				}
+
+				manager.ClearRetryable()
+				if got := len(manager.Retryable()); got != 0 {
+					t.Errorf("Retryable after ClearRetryable = %d, want 0", got)
+				}
+			},
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, tt.run)
+	}
+}
+
+func TestJobError(t *testing.T) {
+	je := JobError{
+		JobID:     "job-42",
+		JobType:   JobTypeQuery,
+		Err:       errors.New("database is locked"),
+		Attempt:   2,
+		timestamp: time.Now().Add(-50 * time.Millisecond),
+		strategy:  RetryStrategyExponential,
+	}
+
+	got := je.String()
+	for _, want := range []string{"job-42", "query", "database is locked", "Attempt:2"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("JobError.String() = %q, missing %q", got, want)
+		}
+	}
+	if age := je.Age(); age < 40*time.Millisecond {
+		t.Errorf("JobError.Age() = %v, want >= 40ms", age)
+	}
+	if je.Strategy() != RetryStrategyExponential {
+		t.Errorf("JobError.Strategy() = %v, want RetryStrategyExponential", je.Strategy())
+	}
+	if !je.Retryable() {
+		t.Error("JobError.Retryable() = false, want true")
 	}
 }
 

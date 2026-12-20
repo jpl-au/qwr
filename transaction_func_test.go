@@ -195,14 +195,18 @@ func TestTransactionFunc(t *testing.T) {
 				defer closeResource(t, manager)
 				setupTable(t, manager)
 
-				result, err := manager.TransactionFunc(func(tx *sql.Tx) (any, error) {
+				tf := manager.TransactionFunc(func(tx *sql.Tx) (any, error) {
 					return 42, nil
-				}).Exec()
+				})
+				if tf.ID() == "" {
+					t.Error("expected non-empty TransactionFunc.ID")
+				}
+				result, err := tf.Exec()
 				if err != nil {
 					t.Fatalf("exec failed: %v", err)
 				}
-				if result.ID() == "" {
-					t.Error("expected non-empty ID")
+				if result.ID() != tf.ID() {
+					t.Errorf("result.ID() = %q, want %q", result.ID(), tf.ID())
 				}
 				if result.Duration() <= 0 {
 					t.Errorf("Duration() = %v, want positive", result.Duration())

@@ -113,6 +113,27 @@ func TestMaintenanceOp(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "Submit returns OpResult metadata",
+			run: func(t *testing.T) {
+				manager := newTestManager(t, DefaultOptions)
+				defer closeResource(t, manager)
+
+				res, err := manager.Vacuum().Submit().Wait()
+				if err != nil {
+					t.Fatalf("Vacuum.Submit: %v", err)
+				}
+				if res.ID() == "" {
+					t.Error("expected non-empty OpResult.ID")
+				}
+				if res.Error() != nil {
+					t.Errorf("OpResult.Error() = %v, want nil", res.Error())
+				}
+				if res.Duration() <= 0 {
+					t.Errorf("OpResult.Duration() = %v, want positive", res.Duration())
+				}
+			},
+		},
 	}
 
 	for _, tt := range tests {
