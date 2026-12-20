@@ -32,7 +32,7 @@ func TestWithContext(t *testing.T) {
 				if err != nil {
 					t.Fatalf("failed to create manager: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				setupTable(t, manager)
 				cancel()
@@ -50,7 +50,7 @@ func TestWithContext(t *testing.T) {
 				opts.UseContexts = true
 				opts.JobTimeout = time.Hour
 				manager := newTestManager(t, opts)
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				ctx, cancel := context.WithCancel(t.Context())
@@ -84,7 +84,7 @@ func TestWithContext(t *testing.T) {
 			name: "bare job executes to completion without cancellation",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{})
-				t.Cleanup(func() { manager.Close() })
+				t.Cleanup(func() { closeResource(t, manager) })
 				setupTable(t, manager)
 
 				release := occupyActor(t, manager)
@@ -114,7 +114,7 @@ func TestWithContext(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				t.Cleanup(func() { manager.Close() })
+				t.Cleanup(func() { closeResource(t, manager) })
 				getEvents := collectEvents(manager)
 				setupTable(t, manager)
 
@@ -147,7 +147,7 @@ func TestWithContext(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 				getEvents := collectEvents(manager)
 
 				cancel()
@@ -307,7 +307,7 @@ func TestManager(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 				if got := manager.Database(); got != "mydb.sqlite" {
 					t.Errorf("Database() = %q, want mydb.sqlite", got)
 				}
@@ -323,7 +323,7 @@ func TestManager(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				if manager.ReaderProfile() == nil {
 					t.Error("ReaderProfile() returned nil")
@@ -350,7 +350,7 @@ func TestManager(t *testing.T) {
 			name: "toggles secure delete",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{})
-				defer manager.Close()
+				defer closeResource(t, manager)
 				if err := manager.SetSecureDelete(true); err != nil {
 					t.Errorf("SetSecureDelete(true): %v", err)
 				}
@@ -362,7 +362,7 @@ func TestManager(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open reader-only: %v", err)
 				}
-				defer ro.Close()
+				defer closeResource(t, ro)
 				if err := ro.SetSecureDelete(true); !errors.Is(err, ErrWriterDisabled) {
 					t.Errorf("SetSecureDelete on reader-only = %v, want ErrWriterDisabled", err)
 				}

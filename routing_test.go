@@ -213,7 +213,7 @@ func TestRoute(t *testing.T) {
 	for _, tc := range routingCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			m := routingManager(t)
-			defer m.Close()
+			defer closeResource(t, m)
 
 			j, res, dispatch := tc.setup(t, m)
 			m.route(completion{job: j, result: res, dispatch: dispatch})
@@ -229,7 +229,7 @@ func TestRoute(t *testing.T) {
 			name: "inlined group terminal failure surfaces per-row IDs",
 			run: func(t *testing.T) {
 				m := routingManager(t)
-				defer m.Close()
+				defer closeResource(t, m)
 				setupTable(t, m)
 
 				if _, err := m.Query("INSERT INTO users (id, name) VALUES (?, ?)", 1, "seed").Exec(); err != nil {
@@ -275,7 +275,7 @@ func TestRoute(t *testing.T) {
 					if err != nil {
 						t.Fatalf("open: %v", err)
 					}
-					defer manager.Close()
+					defer closeResource(t, manager)
 
 					busy := codedError{code: 5, msg: "database is locked"}
 					injectFailure(manager, "1", DispatchSync, busy)
@@ -304,7 +304,7 @@ func TestRoute(t *testing.T) {
 					if err != nil {
 						t.Fatalf("open: %v", err)
 					}
-					defer manager.Close()
+					defer closeResource(t, manager)
 
 					constraint := codedError{code: 19, msg: "UNIQUE constraint failed"}
 					injectFailure(manager, "7", DispatchAsync, constraint)
@@ -322,7 +322,7 @@ func TestRoute(t *testing.T) {
 			name: "captures query statement details in dead-letter queue",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{})
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				if _, err := manager.Query("INSERT INTO users (id, name) VALUES (?, ?)", 1, "alice").Exec(); err != nil {
@@ -372,7 +372,7 @@ func TestRoute(t *testing.T) {
 			name: "captures transaction statements as one dead-letter entry",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{})
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				if _, err := manager.Query("INSERT INTO users (id, name) VALUES (?, ?)", 1, "alice").Exec(); err != nil {
@@ -409,7 +409,7 @@ func TestRoute(t *testing.T) {
 			name: "captures operation failure without statements",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{})
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				op := &opJob{jobID: "4242", events: manager.events}
 				manager.route(completion{
@@ -446,7 +446,7 @@ func TestRouteAbandoned(t *testing.T) {
 			name: "expands inlined group to caller IDs",
 			run: func(t *testing.T) {
 				m := routingManager(t)
-				defer m.Close()
+				defer closeResource(t, m)
 
 				const q = "INSERT INTO users (id, name) VALUES (?, ?)"
 				rowA := query{id: "ab-a", SQL: q, Args: []any{1, "a"}}

@@ -16,7 +16,7 @@ func TestTransactionFunc(t *testing.T) {
 			name: "commit",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, DefaultOptions)
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				result, err := manager.TransactionFunc(func(tx *sql.Tx) (any, error) {
@@ -44,7 +44,7 @@ func TestTransactionFunc(t *testing.T) {
 			name: "rollback on callback error",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, DefaultOptions)
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				sentinel := errors.New("intentional error")
@@ -66,7 +66,7 @@ func TestTransactionFunc(t *testing.T) {
 			name: "interleaved read and write",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, DefaultOptions)
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				if _, err := manager.Query("INSERT INTO users (name) VALUES (?)", "seed").Exec(); err != nil {
@@ -108,7 +108,7 @@ func TestTransactionFunc(t *testing.T) {
 			name: "direct Write",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, DefaultOptions)
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				result, err := manager.TransactionFunc(func(tx *sql.Tx) (any, error) {
@@ -127,7 +127,7 @@ func TestTransactionFunc(t *testing.T) {
 			name: "with context",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, DefaultOptions)
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				result, err := manager.TransactionFunc(func(tx *sql.Tx) (any, error) {
@@ -146,7 +146,7 @@ func TestTransactionFunc(t *testing.T) {
 			name: "panic on Write rolls back and wraps ErrJobPanicked",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, DefaultOptions)
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				_, err := manager.TransactionFunc(func(tx *sql.Tx) (any, error) {
@@ -167,7 +167,7 @@ func TestTransactionFunc(t *testing.T) {
 			name: "panic on Exec keeps worker alive",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, DefaultOptions)
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				_, err := manager.TransactionFunc(func(tx *sql.Tx) (any, error) {
@@ -192,7 +192,7 @@ func TestTransactionFunc(t *testing.T) {
 			name: "result metadata",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, DefaultOptions)
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				result, err := manager.TransactionFunc(func(tx *sql.Tx) (any, error) {

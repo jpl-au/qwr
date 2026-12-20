@@ -55,7 +55,7 @@ func TestSubscribeFiltered(t *testing.T) {
 			name: "write metrics",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{})
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				var metrics writeMetrics
@@ -97,7 +97,7 @@ func TestSubscribeFiltered(t *testing.T) {
 			name: "error alerting",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{})
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				var mu sync.Mutex
@@ -179,7 +179,7 @@ func TestSubscribeFiltered(t *testing.T) {
 				}
 
 				manager := newTestManager(t, Options{})
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				manager.SubscribeFiltered(handler, JobEvents())
@@ -207,7 +207,7 @@ func TestSubscribeFiltered(t *testing.T) {
 			name: "queue depth monitoring",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{})
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				var queued, dequeued atomic.Int64

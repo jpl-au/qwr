@@ -20,7 +20,7 @@ func TestReadTransaction(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				if _, err := manager.Query("INSERT INTO users (name) VALUES (?)", "alice").Exec(); err != nil {
@@ -52,7 +52,7 @@ func TestReadTransaction(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				err = manager.ReadTransaction(func(tx *sql.Tx) error { return nil }).Run()
 				if !errors.Is(err, ErrReaderDisabled) {
@@ -67,7 +67,7 @@ func TestReadTransaction(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				sentinel := errors.New("callback boom")
@@ -81,7 +81,7 @@ func TestReadTransaction(t *testing.T) {
 			name: "honours TransactionTimeout under UseContexts",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{UseContexts: true, TransactionTimeout: 50 * time.Millisecond})
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				err := manager.ReadTransaction(func(tx *sql.Tx) error {
@@ -98,7 +98,7 @@ func TestReadTransaction(t *testing.T) {
 			name: "callback panic wraps ErrJobPanicked",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, DefaultOptions)
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				err := manager.ReadTransaction(func(tx *sql.Tx) error {
 					panic("boom")

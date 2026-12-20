@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -13,6 +14,13 @@ import (
 
 	"github.com/jpl-au/qwr/profile"
 )
+
+func closeResource(t testing.TB, c io.Closer) {
+	t.Helper()
+	if err := c.Close(); err != nil {
+		t.Errorf("close %T: %v", c, err)
+	}
+}
 
 // injectFailure pushes a synthetic failed async query into the actor's failure
 // channel, standing in for a real async write that failed. The failure router
@@ -189,7 +197,7 @@ func TestNewSQL(t *testing.T) {
 				if err != nil {
 					t.Fatalf("NewSQL with nil writer: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				if _, err := manager.Query("CREATE TABLE t (id INTEGER)").Exec(); !errors.Is(err, ErrWriterDisabled) {
 					t.Errorf("write with nil writer err = %v, want ErrWriterDisabled", err)
@@ -212,7 +220,7 @@ func TestNewSQL(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open reader: %v", err)
 				}
-				defer reader.Close()
+				defer closeResource(t, reader)
 				if _, err := NewSQL(reader, nil, Options{}, Options{}).Open(); err == nil {
 					t.Error("NewSQL with two Options should error at Open, got nil")
 				}
@@ -225,7 +233,7 @@ func TestNewSQL(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer db.Close()
+				defer closeResource(t, db)
 
 				if _, err := NewSQL(db, db).Open(); !errors.Is(err, ErrSharedConnection) {
 					t.Errorf("NewSQL(db, db).Open() err = %v, want ErrSharedConnection", err)
@@ -282,7 +290,7 @@ func TestOpen(t *testing.T) {
 				for _, path := range []string{"file::memory:", "file:audit_mem?mode=memory"} {
 					manager, err := New(path).Open()
 					if err == nil {
-						manager.Close()
+						closeResource(t, manager)
 					}
 					if !errors.Is(err, ErrMemoryPath) {
 						t.Errorf("New(%q).Open() = %v, want ErrMemoryPath", path, err)
@@ -298,7 +306,7 @@ func TestOpen(t *testing.T) {
 				if err != nil {
 					t.Fatalf("first Open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				if _, err := b.Open(); !errors.Is(err, ErrBuilderConsumed) {
 					t.Errorf("second Open err = %v, want ErrBuilderConsumed", err)
@@ -320,7 +328,7 @@ func TestOpen(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				if _, err := manager.Query("CREATE TABLE t (id INTEGER)").Exec(); err != nil {
 					t.Fatalf("write: %v", err)
@@ -340,7 +348,7 @@ func TestOpen(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 				if _, err := manager.Query("INSERT INTO users (id, name) VALUES (1, 'a')").Exec(); err != nil {
 					t.Fatalf("insert: %v", err)
@@ -376,7 +384,7 @@ func TestOpen(t *testing.T) {
 				if err != nil {
 					t.Fatalf("failed to open with relative path: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				if _, err := manager.Query("CREATE TABLE t (id INTEGER)").Write(); err != nil {
 					t.Fatalf("failed to create table: %v", err)
@@ -404,7 +412,7 @@ func TestOpen(t *testing.T) {
 				if err != nil {
 					t.Fatalf("raw open: %v", err)
 				}
-				defer db.Close()
+				defer closeResource(t, db)
 				db.SetMaxOpenConns(1)
 
 				var n int
@@ -429,7 +437,7 @@ func TestOpen(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				if got := manager.writer.Stats().MaxOpenConnections; got != 1 {
 					t.Errorf("writer MaxOpenConnections = %d, want 1", got)
@@ -473,7 +481,7 @@ func TestOpen(t *testing.T) {
 						}
 						continue
 					}
-					defer managers[i].Close()
+					defer closeResource(t, managers[i])
 				}
 				if failed > 0 {
 					t.Errorf("%d of %d openers failed on cold start", failed, openers)
@@ -516,7 +524,7 @@ func TestOpen(t *testing.T) {
 							errs[w] = err
 							return
 						}
-						defer manager.Close()
+						defer closeResource(t, manager)
 
 						<-start
 						for range perWriter {
@@ -541,7 +549,7 @@ func TestOpen(t *testing.T) {
 				if err != nil {
 					t.Fatalf("reopen: %v", err)
 				}
-				defer verify.Close()
+				defer closeResource(t, verify)
 
 				if got := readCount(t, verify, "SELECT count(*) FROM entries"); got != wantRowCount {
 					t.Errorf("rows = %d, want %d", got, wantRowCount)

@@ -20,7 +20,7 @@ func seedForeignDB(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("seed open: %v", err)
 	}
-	defer db.Close()
+	defer closeResource(t, db)
 
 	if _, err := db.Exec(`PRAGMA journal_mode = DELETE;
 		CREATE TABLE msg(id INTEGER PRIMARY KEY, body TEXT);
@@ -37,7 +37,7 @@ func journalMode(t *testing.T, path string) string {
 	if err != nil {
 		t.Fatalf("inspect open: %v", err)
 	}
-	defer db.Close()
+	defer closeResource(t, db)
 
 	var mode string
 	if err := db.QueryRow("PRAGMA journal_mode").Scan(&mode); err != nil {
@@ -63,7 +63,7 @@ func TestInitializeDatabase(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open with ReadOnly profile: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				var bodies []string
 				err = manager.Query("SELECT body FROM msg ORDER BY id").ReadClose(func(rows *sql.Rows) error {
@@ -102,7 +102,7 @@ func TestInitializeDatabase(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open with ReadBalanced profile: %v", err)
 				}
-				manager.Close()
+				closeResource(t, manager)
 
 				if mode := journalMode(t, path); mode != "wal" {
 					t.Errorf("journal_mode = %q, want wal", mode)

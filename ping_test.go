@@ -18,7 +18,7 @@ func TestPing(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				writerErr, readerErr := manager.Ping()
 				if writerErr != nil {
@@ -39,7 +39,7 @@ func TestPing(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				writerErr, readerErr := manager.Ping()
 				if writerErr != nil {
@@ -57,7 +57,7 @@ func TestPing(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				manager.Close()
+				closeResource(t, manager)
 
 				writerErr, readerErr := manager.Ping()
 				if !errors.Is(writerErr, ErrManagerClosed) {
@@ -83,7 +83,7 @@ func TestWriterStats(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	defer manager.Close()
+	defer closeResource(t, manager)
 
 	if got := manager.WriterStats().MaxOpenConnections; got != 1 {
 		t.Errorf("WriterStats().MaxOpenConnections: got %d, want 1", got)

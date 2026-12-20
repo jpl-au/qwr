@@ -26,7 +26,7 @@ func setupAttachDB(t *testing.T, path string) {
 	if err != nil {
 		t.Fatalf("open attach db: %v", err)
 	}
-	defer db.Close()
+	defer closeResource(t, db)
 
 	if _, err := db.Exec("CREATE TABLE events (id INTEGER PRIMARY KEY, action TEXT)"); err != nil {
 		t.Fatalf("create events table: %v", err)
@@ -55,7 +55,7 @@ func TestAttach(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Open with Attach failed: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				if _, err := manager.Query("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)").Exec(); err != nil {
 					t.Fatalf("create main table: %v", err)
@@ -95,7 +95,7 @@ func TestAttach(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Open with file attach failed: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				if _, err := manager.Query("CREATE TABLE cache.entries (key TEXT, val TEXT)").Exec(); err != nil {
 					t.Fatalf("create cache table: %v", err)
@@ -133,7 +133,7 @@ func TestAttach(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Open failed: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				if count := readCount(t, manager, "SELECT COUNT(*) FROM extra.events"); count != 0 {
 					t.Errorf("got count=%d, want 0", count)
@@ -154,7 +154,7 @@ func TestAttach(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Open failed: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				if _, err := manager.Query("CREATE TABLE log (msg TEXT)").Exec(); err != nil {
 					t.Fatalf("create table: %v", err)
@@ -207,7 +207,7 @@ func TestAttach(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Open failed: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				if err := manager.Attach("runtime", attachDB); err != nil {
 					t.Fatalf("runtime Attach: %v", err)
@@ -267,12 +267,12 @@ func TestAttach(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer reader.Close()
+				defer closeResource(t, reader)
 				writer, err := sql.Open("sqlite", path)
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer writer.Close()
+				defer closeResource(t, writer)
 
 				_, err = NewSQL(reader, writer).
 					Attach("extra", filepath.Join(t.TempDir(), "extra.db")).
@@ -294,7 +294,7 @@ func TestAttach(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				if err := manager.Attach("extra", attachDB); err == nil {
 					t.Fatal("expected error for duplicate runtime attach")
@@ -315,7 +315,7 @@ func TestAttach(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				if _, err := manager.Query("INSERT INTO ckpt.events (action) VALUES (?)", "data").Exec(); err != nil {
 					t.Fatalf("insert: %v", err)
@@ -381,7 +381,7 @@ func TestAttach(t *testing.T) {
 						if err != nil {
 							t.Fatalf("Open failed for path %q: %v", tc.path, err)
 						}
-						defer manager.Close()
+						defer closeResource(t, manager)
 
 						if _, err := manager.Query("INSERT INTO ext.events (action) VALUES (?)", "test").Exec(); err != nil {
 							t.Fatalf("insert failed for path %q: %v", tc.path, err)
@@ -402,7 +402,7 @@ func TestAttach(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				prof := profile.Attached().
 					WithJournalMode(profile.JournalWal).
@@ -430,7 +430,7 @@ func TestAttach(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				if err := manager.Attach("cache", ":memory:"); err == nil {
 					t.Fatal("expected error for runtime :memory: attach, got nil")
@@ -474,7 +474,7 @@ func TestAttach(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				if err := manager.Attach("Cache", b); !errors.Is(err, ErrAttachDuplicateAlias) {
 					t.Errorf(`Attach("Cache") after "cache" err = %v, want ErrAttachDuplicateAlias`, err)
@@ -494,7 +494,7 @@ func TestAttach(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				if err := manager.Attach("analytics", attachPath); err != nil {
 					t.Fatalf("Attach under a manager context: %v", err)
@@ -532,7 +532,7 @@ func TestAttach(t *testing.T) {
 							cancel()
 							t.Fatalf("open: %v", err)
 						}
-						defer manager.Close()
+						defer closeResource(t, manager)
 
 						if tc.occupyFirst {
 							if _, err := manager.Query(slowSQL).Async(); err != nil {
@@ -588,7 +588,7 @@ func TestResetReaderPool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	defer manager.Close()
+	defer closeResource(t, manager)
 
 	if _, err := manager.Query("CREATE TABLE items (id INTEGER PRIMARY KEY, val TEXT)").Exec(); err != nil {
 		t.Fatalf("create table: %v", err)

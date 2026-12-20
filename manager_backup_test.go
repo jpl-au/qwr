@@ -103,7 +103,7 @@ func TestBackup(t *testing.T) {
 					t.Fatalf("insert %d failed: %v", i, err)
 				}
 			}
-			manager.Close()
+			closeResource(t, manager)
 
 			manager, err = New(src).Open()
 			if err != nil {
@@ -112,7 +112,7 @@ func TestBackup(t *testing.T) {
 			if err := manager.Backup(dest, method).Write(); err != nil {
 				t.Fatalf("backup failed: %v", err)
 			}
-			manager.Close()
+			closeResource(t, manager)
 
 			info, err := os.Stat(dest)
 			if err != nil {
@@ -129,7 +129,7 @@ func TestBackup(t *testing.T) {
 			if err != nil {
 				t.Fatalf("failed to open backup: %v", err)
 			}
-			defer backupManager.Close()
+			defer closeResource(t, backupManager)
 
 			if count := readCount(t, backupManager, "SELECT COUNT(*) FROM users"); count != 100 {
 				t.Errorf("backup has %d rows, want 100", count)
@@ -176,7 +176,7 @@ func TestBackup(t *testing.T) {
 				if err := manager.WaitForIdle(t.Context()); err != nil {
 					t.Fatalf("wait for idle: %v", err)
 				}
-				manager.Close()
+				closeResource(t, manager)
 
 				info, err := os.Stat(dest)
 				if err != nil {
@@ -198,7 +198,7 @@ func TestBackup(t *testing.T) {
 				if err != nil {
 					t.Fatalf("failed to create manager: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				if err := os.WriteFile(dest, []byte("existing content"), 0644); err != nil {
 					t.Fatalf("failed to create existing file: %v", err)
@@ -248,7 +248,7 @@ func TestBackup(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 				if _, err := manager.Query("CREATE TABLE t (id INTEGER)").Exec(); err != nil {
 					t.Fatalf("create: %v", err)
 				}
@@ -281,7 +281,7 @@ func TestBackup(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				if _, err := manager.Query("CREATE TABLE blobs (id INTEGER PRIMARY KEY, data BLOB)").Exec(); err != nil {
 					t.Fatalf("create: %v", err)
@@ -323,7 +323,7 @@ func TestBackup(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open manager: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				if _, err := manager.Query("CREATE TABLE t (id INTEGER)").Exec(); err != nil {
 					t.Fatalf("create: %v", err)
@@ -351,7 +351,7 @@ func TestBackup(t *testing.T) {
 			name: "async failure does not truncate completed backup",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{})
-				t.Cleanup(func() { manager.Close() })
+				t.Cleanup(func() { closeResource(t, manager) })
 				setupTable(t, manager)
 				if _, err := manager.Query("INSERT INTO users (id, name) VALUES (1, 'a')").Exec(); err != nil {
 					t.Fatalf("seed: %v", err)
@@ -405,7 +405,7 @@ func TestBackup(t *testing.T) {
 				if err != nil {
 					t.Fatalf("reader-only open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				dest := filepath.Join(t.TempDir(), "backup.db")
 				if err := manager.Backup(dest, backup.Vacuum).Write(); err != nil {
@@ -434,7 +434,7 @@ func TestBackup(t *testing.T) {
 			name: "emits failed event on connection error",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, DefaultOptions)
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				var started, failed int
@@ -466,7 +466,7 @@ func TestBackup(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				if _, err := manager.Query("CREATE TABLE t (a)").Exec(); err != nil {
 					t.Fatalf("create table: %v", err)

@@ -11,7 +11,7 @@ func TestTransaction(t *testing.T) {
 			name: "commit",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, DefaultOptions)
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				tx := manager.Transaction()
@@ -28,7 +28,7 @@ func TestTransaction(t *testing.T) {
 			name: "rollback on constraint error",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, DefaultOptions)
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				tx := manager.Transaction().
@@ -46,7 +46,7 @@ func TestTransaction(t *testing.T) {
 			name: "partial failure returns no nil result holes",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, DefaultOptions)
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				res, err := manager.Transaction().

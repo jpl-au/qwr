@@ -323,7 +323,7 @@ func TestCombineInsertGroup(t *testing.T) {
 			name: "executes batched INSERT SELECT with commented VALUES separately",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{BatchSize: 2, BatchTimeout: 50 * time.Millisecond})
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 				if _, err := manager.Query("CREATE TABLE archive (id INTEGER, name TEXT)").Exec(); err != nil {
 					t.Fatalf("create archive: %v", err)
@@ -362,7 +362,7 @@ func TestCombineInsertGroup(t *testing.T) {
 			name: "executes batched INSERTs with mismatched argument counts separately",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{BatchSize: 3, BatchTimeout: 50 * time.Millisecond})
-				defer manager.Close()
+				defer closeResource(t, manager)
 				if _, err := manager.Query("CREATE TABLE pairs (a TEXT, b TEXT)").Exec(); err != nil {
 					t.Fatalf("create: %v", err)
 				}

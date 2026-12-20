@@ -132,7 +132,7 @@ func TestResolveDSNParams(t *testing.T) {
 			run: func(t *testing.T) {
 				manager, err := New("file:/tmp/app.db?mode=ro").Param("mode", "rw").Open()
 				if err == nil {
-					manager.Close()
+					closeResource(t, manager)
 				}
 				if !errors.Is(err, ErrDSNParamConflict) {
 					t.Errorf("Open() err = %v, want ErrDSNParamConflict", err)
@@ -151,7 +151,7 @@ func TestResolveDSNParams(t *testing.T) {
 			run: func(t *testing.T) {
 				manager, err := New(testDSN(t)).Param("", "value").Open()
 				if err == nil {
-					manager.Close()
+					closeResource(t, manager)
 				}
 				if !errors.Is(err, ErrDSNParamKeyEmpty) {
 					t.Errorf("Open() err = %v, want ErrDSNParamKeyEmpty", err)
@@ -179,7 +179,7 @@ func TestResolveDSNParams(t *testing.T) {
 						}
 						manager, err := tc.apply(NewSQL(db, nil)).Open()
 						if err == nil {
-							manager.Close()
+							closeResource(t, manager)
 						}
 						if !errors.Is(err, ErrDSNParamsNotSupported) {
 							t.Errorf("NewSQL(...).%s(...).Open() err = %v, want ErrDSNParamsNotSupported", tc.name, err)
@@ -193,7 +193,7 @@ func TestResolveDSNParams(t *testing.T) {
 			run: func(t *testing.T) {
 				manager, err := New("file:audit_mem").Param("mode", "memory").Open()
 				if err == nil {
-					manager.Close()
+					closeResource(t, manager)
 				}
 				if !errors.Is(err, ErrMemoryPath) {
 					t.Errorf("Open() err = %v, want ErrMemoryPath", err)
@@ -213,7 +213,7 @@ func TestResolveDSNParams(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open with Param(\"mode\", \"ro\"): %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				if count := readCount(t, manager, "SELECT COUNT(*) FROM msg"); count != 2 {
 					t.Errorf("read %d rows, want 2", count)
@@ -235,7 +235,7 @@ func TestResolveDSNParams(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open after clearing the VFS: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 			},
 		},
 		{
@@ -286,7 +286,7 @@ func TestBuildDSN(t *testing.T) {
 
 				manager, err := New(path).Param("mode", "ro").Open()
 				if err == nil {
-					manager.Close()
+					closeResource(t, manager)
 					t.Fatal("Open with a write profile on a mode=ro database succeeded, want an error")
 				}
 				if !strings.Contains(err.Error(), "PRAGMA journal_mode") {
@@ -306,7 +306,7 @@ func TestBuildDSN(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				if v := readCount(t, manager, "PRAGMA user_version"); v == 999 {
 					t.Errorf("smuggled _pragma=user_version(999) was honoured; DSN injection not prevented")
@@ -320,7 +320,7 @@ func TestBuildDSN(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 				if _, err := manager.Query("INSERT INTO users (id, name) VALUES (1, 'a')").Exec(); err != nil {
 					t.Fatalf("insert: %v", err)

@@ -2,12 +2,20 @@ package profile
 
 import (
 	"database/sql"
+	"io"
 	"strings"
 	"testing"
 	"time"
 
 	_ "modernc.org/sqlite"
 )
+
+func closeResource(t testing.TB, c io.Closer) {
+	t.Helper()
+	if err := c.Close(); err != nil {
+		t.Errorf("close %T: %v", c, err)
+	}
+}
 
 func TestNew(t *testing.T) {
 	p := New()
@@ -181,7 +189,7 @@ func TestProfile(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer db.Close()
+				defer closeResource(t, db)
 
 				if err := p.Apply(db); err == nil {
 					t.Error("Apply should reject invalid pragma name")
@@ -197,7 +205,7 @@ func TestProfile(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer db.Close()
+				defer closeResource(t, db)
 
 				if err := p.Apply(db); err == nil {
 					t.Error("Apply should reject a pragma value containing a statement separator")
@@ -282,7 +290,7 @@ func TestApply(t *testing.T) {
 				if err != nil {
 					t.Fatalf("failed to open database: %v", err)
 				}
-				defer db.Close()
+				defer closeResource(t, db)
 
 				p := New().
 					WithMaxOpenConns(5).
@@ -321,7 +329,7 @@ func TestApply(t *testing.T) {
 				if err != nil {
 					t.Fatalf("failed to open database: %v", err)
 				}
-				defer db.Close()
+				defer closeResource(t, db)
 
 				p := New()
 				p.pragmas[Pragma("invalid; name")] = "value"
@@ -354,7 +362,7 @@ func TestApply(t *testing.T) {
 					if err := p.Apply(db); err != nil {
 						t.Errorf("profile %d: Apply() error: %v", i, err)
 					}
-					db.Close()
+					closeResource(t, db)
 				}
 			},
 		},

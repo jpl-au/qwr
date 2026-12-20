@@ -205,7 +205,7 @@ func TestClassifyError(t *testing.T) {
 			name: "backup error preserves driver code through wrapping",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, DefaultOptions)
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				err := manager.Backup(t.TempDir()+"/no/such/dir/backup.db", backup.Vacuum).Write()

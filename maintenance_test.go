@@ -21,7 +21,7 @@ func TestMaintenanceOp(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				if _, err := manager.Query("INSERT INTO users (name) VALUES (?)", "alice").Exec(); err != nil {
@@ -42,7 +42,7 @@ func TestMaintenanceOp(t *testing.T) {
 			name: "Checkpoint None still validates schema",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{})
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				if err := manager.Checkpoint(checkpoint.None, "not a valid schema!").Exec(); !errors.Is(err, ErrInvalidSchema) {
 					t.Errorf("got %v, want ErrInvalidSchema", err)
@@ -66,7 +66,7 @@ func TestMaintenanceOp(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				if err := manager.Checkpoint("INVALID; DROP TABLE x").Exec(); !errors.Is(err, checkpoint.ErrInvalidMode) {
 					t.Errorf("Checkpoint = %v, want checkpoint.ErrInvalidMode", err)
@@ -77,7 +77,7 @@ func TestMaintenanceOp(t *testing.T) {
 			name: "invalid schema rejected across operations",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, DefaultOptions)
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				for _, s := range []string{"schema; DROP TABLE x", "has spaces", "1startsdigit"} {
 					if err := manager.Vacuum(s).Exec(); !errors.Is(err, ErrInvalidSchema) {

@@ -74,7 +74,7 @@ func TestActor(t *testing.T) {
 					if err != nil {
 						t.Fatalf("open: %v", err)
 					}
-					defer manager.Close()
+					defer closeResource(t, manager)
 					setupTable(t, manager)
 
 					cancel()

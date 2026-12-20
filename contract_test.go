@@ -102,7 +102,7 @@ func TestErrorByID(t *testing.T) {
 	for _, s := range writeShapes() {
 		t.Run(s.name, func(t *testing.T) {
 			manager := contractManager(t)
-			defer manager.Close()
+			defer closeResource(t, manager)
 			seedConflict(t, manager)
 
 			id := s.submitFailing(t, manager)
@@ -132,7 +132,7 @@ func TestWaitForIdle(t *testing.T) {
 	for _, s := range writeShapes() {
 		t.Run(s.name, func(t *testing.T) {
 			manager := contractManager(t)
-			defer manager.Close()
+			defer closeResource(t, manager)
 			seedConflict(t, manager)
 
 			s.submitFailing(t, manager)
@@ -188,7 +188,7 @@ func TestResolveCtx(t *testing.T) {
 			name: "opted out stays bare",
 			run: func(t *testing.T) {
 				m := newTestManager(t, contractOptions(false))
-				defer m.Close()
+				defer closeResource(t, m)
 				if ctx := m.resolveCtx(nil); ctx != nil {
 					t.Errorf("resolveCtx(nil) = %v, want nil when UseContexts is clear", ctx)
 				}
@@ -198,7 +198,7 @@ func TestResolveCtx(t *testing.T) {
 			name: "opted out honours explicit call context",
 			run: func(t *testing.T) {
 				m := newTestManager(t, contractOptions(false))
-				defer m.Close()
+				defer closeResource(t, m)
 				if ctx := m.resolveCtx(callCtx); ctx != callCtx {
 					t.Errorf("resolveCtx(callCtx) = %v, want the caller's own context", ctx)
 				}
@@ -208,7 +208,7 @@ func TestResolveCtx(t *testing.T) {
 			name: "opted in falls back to background",
 			run: func(t *testing.T) {
 				m := newTestManager(t, contractOptions(true))
-				defer m.Close()
+				defer closeResource(t, m)
 				if ctx := m.resolveCtx(nil); ctx == nil {
 					t.Error("resolveCtx(nil) = nil, want a context when UseContexts is set")
 				}
@@ -218,7 +218,7 @@ func TestResolveCtx(t *testing.T) {
 			name: "opted in honours explicit call context",
 			run: func(t *testing.T) {
 				m := newTestManager(t, contractOptions(true))
-				defer m.Close()
+				defer closeResource(t, m)
 				if ctx := m.resolveCtx(callCtx); ctx != callCtx {
 					t.Errorf("resolveCtx(callCtx) = %v, want the caller's own context", ctx)
 				}
@@ -231,7 +231,7 @@ func TestResolveCtx(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				if manager.options.UseContexts {
 					t.Error("WithContext turned UseContexts on as a side effect; the two settings must stay independent")
@@ -253,7 +253,7 @@ func TestResolveCtx(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				for _, s := range ctxShapes() {
 					if s.resolve(t, manager) == nil {
@@ -271,13 +271,13 @@ func TestResolveCtx(t *testing.T) {
 	for _, s := range ctxShapes() {
 		t.Run("shape/"+s.name, func(t *testing.T) {
 			on := newTestManager(t, contractOptions(true))
-			defer on.Close()
+			defer closeResource(t, on)
 			if s.resolve(t, on) == nil {
 				t.Error("UseContexts is set but the shape resolved no context; it would run on the bare path")
 			}
 
 			off := newTestManager(t, contractOptions(false))
-			defer off.Close()
+			defer closeResource(t, off)
 			if ctx := s.resolve(t, off); ctx != nil {
 				t.Errorf("UseContexts is clear but the shape resolved %v; contexts are opt-in", ctx)
 			}
@@ -290,7 +290,7 @@ func TestSetSecureDelete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	defer manager.Close()
+	defer closeResource(t, manager)
 
 	if err := manager.SetSecureDelete(true); err != nil {
 		t.Errorf("SetSecureDelete(true) under a manager context: %v", err)

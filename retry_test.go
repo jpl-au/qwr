@@ -18,7 +18,7 @@ func TestRetryJob(t *testing.T) {
 			name: "replays declarative transaction as one unit",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{})
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				const jobID = "424242"
@@ -55,7 +55,7 @@ func TestRetryJob(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				const jobID = "7"
@@ -91,7 +91,7 @@ func TestRetryJob(t *testing.T) {
 			name: "isolates arguments from inspected JobError",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{})
-				t.Cleanup(func() { manager.Close() })
+				t.Cleanup(func() { closeResource(t, manager) })
 				setupTable(t, manager)
 
 				q := query{id: "alias-1", SQL: "INSERT INTO users (id, name) VALUES (?, ?)", Args: []any{1, "alice"}}
@@ -140,7 +140,7 @@ func TestRetryJob(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				if _, err := manager.Query("INSERT INTO users (id, name) VALUES (2, 'existing')").Exec(); err != nil {
@@ -178,7 +178,7 @@ func TestRetryJob(t *testing.T) {
 			name: "preserves context tier JobTimeout",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{})
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				slow := "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c LIMIT 1000000) SELECT count(*) FROM c"
 				q := query{id: "manual-ctx-1", SQL: slow}
@@ -206,7 +206,7 @@ func TestRetryJob(t *testing.T) {
 				opts := DefaultOptions
 				opts.TransactionTimeout = time.Millisecond
 				manager := newTestManager(t, opts)
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				slow := "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c LIMIT 1000000) SELECT count(*) FROM c"
 				tx := &Transaction{queries: []query{{SQL: slow}}, id: "manual-tx-1", manager: manager}
@@ -229,7 +229,7 @@ func TestRetryJob(t *testing.T) {
 			name: "wraps underlying error when resubmission fails",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{WorkerQueueDepth: 1, QueueSubmitTimeout: 10 * time.Millisecond})
-				t.Cleanup(func() { manager.Close() })
+				t.Cleanup(func() { closeResource(t, manager) })
 				setupTable(t, manager)
 
 				const jobID = "wrap-1"
@@ -451,7 +451,7 @@ func TestScheduler(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				var scheduled, started atomic.Int64
@@ -498,7 +498,7 @@ func TestScheduler(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				var exhausted atomic.Int64
 				manager.SubscribeFiltered(func(e Event) { exhausted.Add(1) },
@@ -533,7 +533,7 @@ func TestScheduler(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				injectFailure(manager, "job-a", DispatchAsync, codedError{code: 5, msg: "database is locked"})
 				if !eventually(func() bool { _, found := manager.RetryByID("job-a"); return found }) {
@@ -563,7 +563,7 @@ func TestScheduler(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 				getEvents := collectEvents(manager)
 
 				q := query{id: "exhausted-1", SQL: "INSERT INTO users (id) VALUES (1)", retries: 2}
@@ -598,7 +598,7 @@ func TestScheduler(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				ctx, cancel := context.WithCancel(context.Background())
@@ -630,7 +630,7 @@ func TestScheduler(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				slow := "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c LIMIT 1000000) SELECT count(*) FROM c"
 				q := query{id: "tier-1", SQL: slow}
@@ -654,7 +654,7 @@ func TestScheduler(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				if manager.retryQueue != nil {
 					t.Error("expected nil retryQueue when MaxSize is 0")
@@ -739,7 +739,7 @@ func TestCalculateNextRetry(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				injectFailure(manager, "1", DispatchAsync, busy)
 				injectFailure(manager, "2", DispatchAsync, constraint)
@@ -765,7 +765,7 @@ func TestCalculateNextRetry(t *testing.T) {
 			name: "NextRetry zero when auto-retry off",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, DefaultOptions)
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				injectFailure(manager, "1", DispatchAsync, busy)
 

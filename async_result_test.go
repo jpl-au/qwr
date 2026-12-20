@@ -18,7 +18,7 @@ func TestSubmit(t *testing.T) {
 			name: "query resolves handle and closes Done",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, DefaultOptions)
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				h := manager.Query("INSERT INTO users (name) VALUES (?)", "alice").Submit()
@@ -45,7 +45,7 @@ func TestSubmit(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				if _, err := manager.Query("INSERT INTO users (id, name) VALUES (?, ?)", 1, "alice").Exec(); err != nil {
@@ -65,7 +65,7 @@ func TestSubmit(t *testing.T) {
 			name: "backup resolves OpResult",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, DefaultOptions)
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				dest := t.TempDir() + "/backup.db"
@@ -82,7 +82,7 @@ func TestSubmit(t *testing.T) {
 			name: "enqueue timeout is dead-lettered",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{WorkerQueueDepth: 1, QueueSubmitTimeout: 50 * time.Millisecond})
-				t.Cleanup(func() { manager.Close() })
+				t.Cleanup(func() { closeResource(t, manager) })
 				setupTable(t, manager)
 
 				release := occupyActor(t, manager)

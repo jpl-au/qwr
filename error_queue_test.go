@@ -54,7 +54,7 @@ func TestErrorQueue(t *testing.T) {
 					if err != nil {
 						t.Fatalf("open: %v", err)
 					}
-					defer manager.Close()
+					defer closeResource(t, manager)
 
 					constraint := codedError{code: 19, msg: "constraint failed"}
 					for i := 1; i <= 5; i++ {
@@ -87,7 +87,7 @@ func TestErrorQueue(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open queue db: %v", err)
 				}
-				defer db.Close()
+				defer closeResource(t, db)
 
 				var pageSize int
 				if err := db.QueryRow("PRAGMA page_size").Scan(&pageSize); err != nil {
@@ -136,7 +136,7 @@ func TestErrorQueue(t *testing.T) {
 			name: "RemoveError deletes stored entry",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{})
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				id := nextJobID()
 				manager.errorQueue.store(JobError{JobID: id, Err: errors.New("boom")})
@@ -196,7 +196,7 @@ func countErrorLog(t *testing.T, path string) int {
 	if err != nil {
 		t.Fatalf("open queue db: %v", err)
 	}
-	defer db.Close()
+	defer closeResource(t, db)
 
 	var n int
 	if err := db.QueryRow("SELECT COUNT(*) FROM error_log").Scan(&n); err != nil {

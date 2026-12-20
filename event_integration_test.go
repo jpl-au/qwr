@@ -51,7 +51,7 @@ func TestSubscribe(t *testing.T) {
 			run: func(t *testing.T) {
 				manager := newTestManager(t, DefaultOptions)
 				getEvents := collectEvents(manager)
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				if _, err := manager.Query("INSERT INTO users (name) VALUES (?)", "Alice").Exec(); err != nil {
@@ -75,7 +75,7 @@ func TestSubscribe(t *testing.T) {
 			run: func(t *testing.T) {
 				manager := newTestManager(t, DefaultOptions)
 				getEvents := collectEvents(manager)
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				if _, err := manager.Query("INSERT INTO users (name) VALUES (?)", "Bob").Write(); err != nil {
@@ -91,7 +91,7 @@ func TestSubscribe(t *testing.T) {
 			run: func(t *testing.T) {
 				manager := newTestManager(t, DefaultOptions)
 				getEvents := collectEvents(manager)
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				_, _ = manager.Query("INSERT INTO nonexistent (name) VALUES (?)", "Bob").Write()
 				if !hasEventType(getEvents(), EventDirectWriteFailed) {
@@ -108,7 +108,7 @@ func TestSubscribe(t *testing.T) {
 
 				manager := newTestManager(t, opts)
 				getEvents := collectEvents(manager)
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				for i := range 3 {
@@ -140,7 +140,7 @@ func TestSubscribe(t *testing.T) {
 
 				manager := newTestManager(t, opts)
 				getEvents := collectEvents(manager)
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				if _, err := manager.Query("INSERT INTO users (name) VALUES (?)", "Alice").Exec(); err != nil {
@@ -169,7 +169,7 @@ func TestSubscribe(t *testing.T) {
 					t.Fatalf("failed to create manager: %v", err)
 				}
 				getEvents := collectEvents(manager)
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				destPath := filepath.Join(tmpDir, "backup.db")
@@ -242,7 +242,7 @@ func TestSubscribe(t *testing.T) {
 			run: func(t *testing.T) {
 				manager := newTestManager(t, DefaultOptions)
 				getEvents := collectEvents(manager)
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				if err := manager.Vacuum().Exec(); err != nil {
 					t.Fatalf("vacuum failed: %v", err)
@@ -261,7 +261,7 @@ func TestSubscribe(t *testing.T) {
 			name: "error queue handler reentrancy does not deadlock",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{})
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				reentered := make(chan int, 8)
@@ -287,7 +287,7 @@ func TestSubscribe(t *testing.T) {
 			name: "batch handler reentrancy does not deadlock",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{BatchSize: 100, BatchTimeout: time.Hour})
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				discarded := make(chan int, 1)
@@ -316,7 +316,7 @@ func TestSubscribe(t *testing.T) {
 			name: "reader queries emit ReadEvents",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{EnableReader: true, EnableWriter: true})
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				var readCount atomic.Int64
@@ -326,7 +326,7 @@ func TestSubscribe(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				rows.Close()
+				closeResource(t, rows)
 
 				_, _ = manager.Query("SELECT COUNT(*) FROM users").ReadRow()
 
@@ -339,7 +339,7 @@ func TestSubscribe(t *testing.T) {
 			name: "reader failure emits EventReaderQueryFailed",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{EnableReader: true})
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				var failCount atomic.Int64
 				manager.SubscribeFiltered(func(e Event) {
@@ -359,7 +359,7 @@ func TestSubscribe(t *testing.T) {
 			name: "queued event carries dispatch, in-flight and depth fields",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{})
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				capacity := cap(manager.actor.queue)
@@ -413,7 +413,7 @@ func TestSubscribe(t *testing.T) {
 			name: "failed event carries strategy and error category",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{})
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				var mu sync.Mutex
@@ -451,7 +451,7 @@ func TestSubscribe(t *testing.T) {
 			name: "subscribe and unsubscribe via manager",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{})
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				var eventCount atomic.Int64
 				id := manager.Subscribe(func(e Event) { eventCount.Add(1) })
@@ -486,7 +486,7 @@ func TestSubscribe(t *testing.T) {
 			name: "filtered subscription receives only matching events",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{})
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				var jobEvents []Event
@@ -522,7 +522,7 @@ func TestSubscribe(t *testing.T) {
 			name: "completed job event exposes SQL, ExecTime and JobID",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{})
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				var captured Event
@@ -562,7 +562,7 @@ func TestSubscribe(t *testing.T) {
 					BatchTimeout: 100 * time.Millisecond,
 					Inline:       InlineOn,
 				})
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				var batchFlushed, batchOptimized bool
@@ -630,7 +630,7 @@ func TestSubscribe(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				manager.Close()
+				closeResource(t, manager)
 
 				mu.Lock()
 				defer mu.Unlock()
@@ -643,7 +643,7 @@ func TestSubscribe(t *testing.T) {
 			name: "multiple subscribers receive identical event counts",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{})
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				var count1, count2 atomic.Int64
 				manager.Subscribe(func(e Event) { count1.Add(1) })

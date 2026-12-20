@@ -121,7 +121,7 @@ func TestClose(t *testing.T) {
 				if err != nil {
 					t.Fatalf("raw open: %v", err)
 				}
-				defer db.Close()
+				defer closeResource(t, db)
 				var got int
 				if err := db.QueryRow("SELECT COUNT(*) FROM users").Scan(&got); err != nil {
 					t.Fatalf("count: %v", err)

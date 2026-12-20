@@ -20,7 +20,7 @@ func TestWrite(t *testing.T) {
 				opts.UseContexts = true
 				opts.JobTimeout = time.Millisecond
 				manager := newTestManager(t, opts)
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				_, err := manager.Query("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c LIMIT 1000000) SELECT count(*) FROM c").Write()
 				if !errors.Is(err, context.DeadlineExceeded) {
@@ -32,7 +32,7 @@ func TestWrite(t *testing.T) {
 			name: "emits DispatchDirect",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, DefaultOptions)
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				var got DispatchMode = -1
@@ -66,7 +66,7 @@ func TestExec(t *testing.T) {
 			name: "inserts and reads back row",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, DefaultOptions)
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				if _, err := manager.Query("INSERT INTO users (name) VALUES (?)", "Alice").Exec(); err != nil {
@@ -93,7 +93,7 @@ func TestExec(t *testing.T) {
 				opts.UsePreparedStatements = true
 
 				manager := newTestManager(t, opts)
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				qb := manager.Query("INSERT INTO users (name) VALUES (?)", "Alice")
@@ -114,7 +114,7 @@ func TestExec(t *testing.T) {
 				opts := DefaultOptions
 				opts.UseContexts = true
 				manager := newTestManager(t, opts)
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				qb := manager.Query("SELECT 1")
 				if qb.effectiveCtx() == nil {
@@ -137,7 +137,7 @@ func TestExec(t *testing.T) {
 				opts.UseContexts = true
 				opts.JobTimeout = 100 * time.Millisecond
 				manager := newTestManager(t, opts)
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				start := time.Now()
 				_, err := manager.Query("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c").Exec()
@@ -155,7 +155,7 @@ func TestExec(t *testing.T) {
 				opts := DefaultOptions
 				opts.JobTimeout = time.Millisecond
 				manager := newTestManager(t, opts)
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				_, err := manager.Query("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c LIMIT 1000000) SELECT count(*) FROM c").Exec()
 				if err != nil {
@@ -179,7 +179,7 @@ func TestRead(t *testing.T) {
 			name: "reads rows in order",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, DefaultOptions)
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				if _, err := manager.Query("INSERT INTO users (name) VALUES (?), (?)", "Alice", "Bob").Exec(); err != nil {
@@ -190,7 +190,7 @@ func TestRead(t *testing.T) {
 				if err != nil {
 					t.Fatalf("query failed: %v", err)
 				}
-				defer rows.Close()
+				defer closeResource(t, rows)
 
 				var names []string
 				for rows.Next() {
@@ -216,7 +216,7 @@ func TestRead(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				if _, err := manager.Query("").Read(); !errors.Is(err, ErrInvalidQuery) {
 					t.Errorf("Read(\"\") = %v, want ErrInvalidQuery", err)
@@ -235,7 +235,7 @@ func TestRead(t *testing.T) {
 
 func TestReadClose(t *testing.T) {
 	manager := newTestManager(t, DefaultOptions)
-	defer manager.Close()
+	defer closeResource(t, manager)
 	setupTable(t, manager)
 
 	if _, err := manager.Query("INSERT INTO users (name) VALUES (?), (?), (?)", "Alice", "Bob", "Charlie").Exec(); err != nil {
@@ -274,7 +274,7 @@ func TestQueryBuilder(t *testing.T) {
 			name: "double release is a no-op",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, DefaultOptions)
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				qb := manager.Query("SELECT 1")
 				releaseQueryBuilder(qb)
@@ -293,7 +293,7 @@ func TestQueryBuilder(t *testing.T) {
 			name: "GenID fixes job ID across verbs",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{})
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				qa := manager.Query("INSERT INTO users (name) VALUES (?)", "a").GenID()
@@ -330,7 +330,7 @@ func TestQueryBuilder(t *testing.T) {
 			name: "GenID preserves ID in error queue",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{})
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				qb := manager.Query("INSERT INTO missing_table (x) VALUES (?)", 1).GenID()
 				id := qb.ID()
@@ -349,7 +349,7 @@ func TestQueryBuilder(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				if _, err := manager.Query("").Exec(); !errors.Is(err, ErrInvalidQuery) {
 					t.Errorf("Exec = %v, want ErrInvalidQuery", err)
@@ -372,7 +372,7 @@ func TestQueryBuilder(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				if _, err := manager.Query("INSERT INTO t VALUES (1)").Write(); !errors.Is(err, ErrWriterDisabled) {
 					t.Errorf("Write = %v, want ErrWriterDisabled", err)

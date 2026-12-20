@@ -17,7 +17,7 @@ func TestStmtCache(t *testing.T) {
 			name: "prepare failure wraps driver error",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, DefaultOptions)
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				const missing = "INSERT INTO no_such_table (v) VALUES (?)"
 
@@ -39,13 +39,13 @@ func TestStmtCache(t *testing.T) {
 			name: "negative size disables cache and falls back to direct execution",
 			run: func(t *testing.T) {
 				on := newTestManager(t, DefaultOptions)
-				defer on.Close()
+				defer closeResource(t, on)
 				if on.writeStmtCache == nil || on.readStmtCache == nil {
 					t.Error("default config should have the statement cache enabled")
 				}
 
 				partial := newTestManager(t, Options{BatchSize: 50})
-				defer partial.Close()
+				defer closeResource(t, partial)
 				if partial.writeStmtCache == nil || partial.readStmtCache == nil {
 					t.Error("omitted StmtCacheMaxSize should default to enabled cache")
 				}
@@ -54,7 +54,7 @@ func TestStmtCache(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer off.Close()
+				defer closeResource(t, off)
 				if off.writeStmtCache != nil || off.readStmtCache != nil {
 					t.Fatal("negative StmtCacheMaxSize should disable the statement cache (nil)")
 				}
@@ -85,7 +85,7 @@ func TestStmtCache(t *testing.T) {
 			name: "ResetCaches evicts cached statements",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, DefaultOptions)
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				var evicted atomic.Int64
@@ -111,7 +111,7 @@ func TestStmtCache(t *testing.T) {
 			name: "re-prepares safely under capacity pressure",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{StmtCacheMaxSize: 2})
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				for round := range 2 {
@@ -132,7 +132,7 @@ func TestStmtCache(t *testing.T) {
 			name: "evicted statement stays usable while leased",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{StmtCacheMaxSize: 1})
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				var evicted atomic.Int64
@@ -172,7 +172,7 @@ func TestStmtCache(t *testing.T) {
 			name: "concurrent churn under race detector",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{StmtCacheMaxSize: 2})
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				if _, err := manager.Query("INSERT INTO users (name) VALUES (?)", "alice").Exec(); err != nil {

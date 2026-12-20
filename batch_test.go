@@ -32,7 +32,7 @@ func TestBatch(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				if _, err := manager.Query("INSERT INTO users (id, name) VALUES (?, ?)", 1, "alice").Exec(); err != nil {
@@ -103,7 +103,7 @@ func TestBatch(t *testing.T) {
 					opts.BatchTimeout = 100 * time.Millisecond
 
 					manager := newTestManager(t, opts)
-					defer manager.Close()
+					defer closeResource(t, manager)
 					setupTable(t, manager)
 
 					if _, err := manager.Query("INSERT INTO users (name) VALUES (?)", "Alice").Batch(); err != nil {
@@ -128,7 +128,7 @@ func TestBatch(t *testing.T) {
 					opts.BatchTimeout = 10 * time.Second
 
 					manager := newTestManager(t, opts)
-					defer manager.Close()
+					defer closeResource(t, manager)
 					setupTable(t, manager)
 
 					for i := range opts.BatchSize {
@@ -165,7 +165,7 @@ func TestBatch(t *testing.T) {
 			name: "dead-letters dropped members under caller job IDs",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{WorkerQueueDepth: 1, QueueSubmitTimeout: 50 * time.Millisecond, BatchSize: 10, BatchTimeout: 50 * time.Millisecond})
-				t.Cleanup(func() { manager.Close() })
+				t.Cleanup(func() { closeResource(t, manager) })
 				setupTable(t, manager)
 
 				release := occupyActor(t, manager)
@@ -198,7 +198,7 @@ func TestBatch(t *testing.T) {
 			name: "refuses per-call context",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{BatchSize: 10, BatchTimeout: 50 * time.Millisecond})
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				_, err := manager.Query("INSERT INTO users (id, name) VALUES (1, 'batched')").
@@ -219,7 +219,7 @@ func TestBatch(t *testing.T) {
 			name: "allows batching under manager-wide UseContexts",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{BatchSize: 10, BatchTimeout: 50 * time.Millisecond, UseContexts: true})
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				if _, err := manager.Query("INSERT INTO users (id, name) VALUES (2, 'blanket')").Batch(); err != nil {
@@ -234,7 +234,7 @@ func TestBatch(t *testing.T) {
 			name: "panic isolates committed statements",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{BatchSize: 4, BatchTimeout: 50 * time.Millisecond})
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				if _, err := manager.Query("CREATE TABLE t (v TEXT)").Exec(); err != nil {
 					t.Fatalf("create: %v", err)
@@ -281,7 +281,7 @@ func TestBatch(t *testing.T) {
 			name: "inline defaults to on",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{})
-				defer manager.Close()
+				defer closeResource(t, manager)
 				if manager.options.Inline != InlineOn {
 					t.Errorf("Inline = %v, want InlineOn", manager.options.Inline)
 				}
@@ -292,7 +292,7 @@ func TestBatch(t *testing.T) {
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{Inline: InlineOn, BatchSize: 3})
 				getEvents := collectEvents(manager)
-				defer manager.Close()
+				defer closeResource(t, manager)
 				setupTable(t, manager)
 
 				if _, err := manager.Query("INSERT INTO users (id, name) VALUES (?, ?)", 2, "seed").Exec(); err != nil {
@@ -337,7 +337,7 @@ func TestBatch(t *testing.T) {
 			name: "inline retryable failure kept whole",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{})
-				defer manager.Close()
+				defer closeResource(t, manager)
 				getEvents := collectEvents(manager)
 				setupTable(t, manager)
 
@@ -381,7 +381,7 @@ func TestDiscardBatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	defer manager.Close()
+	defer closeResource(t, manager)
 	setupTable(t, manager)
 
 	var discardedCount int

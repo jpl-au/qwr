@@ -52,7 +52,7 @@ func TestParam(t *testing.T) {
 						if err != nil {
 							t.Fatalf("open: %v", err)
 						}
-						defer manager.Close()
+						defer closeResource(t, manager)
 
 						if _, err := manager.Query(`CREATE TABLE e(at DATETIME)`).Write(); err != nil {
 							t.Fatalf("create: %v", err)
@@ -101,7 +101,7 @@ func TestParam(t *testing.T) {
 						if err != nil {
 							t.Fatalf("open: %v", err)
 						}
-						defer manager.Close()
+						defer closeResource(t, manager)
 
 						if _, err := manager.Query(`CREATE TABLE u(username TEXT)`).Write(); err != nil {
 							t.Fatalf("create: %v", err)
@@ -144,7 +144,7 @@ func TestParam(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				if _, err := os.Stat(dir); err == nil {
 					t.Errorf("%s was created on disk for an in-memory database", dir)
@@ -249,7 +249,7 @@ func competingWriters(t *testing.T, path string, mode TxLockMode) (*Manager, *sq
 	if err != nil {
 		t.Fatalf("open manager: %v", err)
 	}
-	t.Cleanup(func() { manager.Close() })
+	t.Cleanup(func() { closeResource(t, manager) })
 
 	if _, err := manager.Query(`CREATE TABLE t(v TEXT)`).Write(); err != nil {
 		t.Fatalf("create: %v", err)
@@ -260,7 +260,7 @@ func competingWriters(t *testing.T, path string, mode TxLockMode) (*Manager, *sq
 		t.Fatalf("open competing connection: %v", err)
 	}
 	other.SetMaxOpenConns(1)
-	t.Cleanup(func() { other.Close() })
+	t.Cleanup(func() { closeResource(t, other) })
 
 	return manager, other
 }
@@ -290,7 +290,7 @@ func TestImmutable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open immutable: %v", err)
 	}
-	defer manager.Close()
+	defer closeResource(t, manager)
 
 	var v string
 	row, err := manager.Query(`SELECT v FROM t`).ReadRow()
@@ -345,7 +345,7 @@ func TestVFS(t *testing.T) {
 				if err != nil {
 					t.Fatalf("register vfs: %v", err)
 				}
-				t.Cleanup(func() { fs.Close() })
+				t.Cleanup(func() { closeResource(t, fs) })
 
 				manager, err := New("db").
 					VFS(name).
@@ -356,7 +356,7 @@ func TestVFS(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open through vfs %q: %v", name, err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				var v string
 				row, err := manager.Query(`SELECT v FROM t`).ReadRow()
@@ -382,7 +382,7 @@ func TestVFS(t *testing.T) {
 						if err != nil {
 							t.Fatalf("register vfs: %v", err)
 						}
-						t.Cleanup(func() { fs.Close() })
+						t.Cleanup(func() { closeResource(t, fs) })
 
 						manager, err := New(name).
 							VFS(vfsName).
@@ -393,7 +393,7 @@ func TestVFS(t *testing.T) {
 						if err != nil {
 							t.Fatalf("open %q through vfs: %v", name, err)
 						}
-						defer manager.Close()
+						defer closeResource(t, manager)
 
 						var v string
 						row, err := manager.Query(`SELECT v FROM t`).ReadRow()

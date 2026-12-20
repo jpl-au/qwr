@@ -79,7 +79,7 @@ func TestRunJob(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				_, err = manager.Query("INSERT INTO t (a) VALUES (?) /* "+panicSentinel+" */", 1).Exec()
 				if !errors.Is(err, ErrJobPanicked) {
@@ -94,7 +94,7 @@ func TestRunJob(t *testing.T) {
 			name: "panicked batch routes member statements to dead-letter queue",
 			run: func(t *testing.T) {
 				manager := newTestManager(t, Options{})
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				q1 := query{id: nextJobID(), SQL: "INSERT INTO users (id) VALUES (1)"}
 				q2 := query{id: nextJobID(), SQL: "INSERT INTO users (id) VALUES (2)"}

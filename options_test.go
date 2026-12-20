@@ -36,7 +36,7 @@ func TestOptions(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				if manager.options.MaxSubmitStallDuration >= 0 {
 					t.Errorf("options.MaxSubmitStallDuration = %v, want negative (disabled)", manager.options.MaxSubmitStallDuration)
@@ -80,7 +80,7 @@ func TestOptions(t *testing.T) {
 				if err != nil {
 					t.Fatalf("valid thresholds rejected: %v", err)
 				}
-				manager.Close()
+				closeResource(t, manager)
 			},
 		},
 	}
@@ -106,7 +106,7 @@ func TestBuilder(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				if manager.options.BatchSize != 321 {
 					t.Errorf("BatchSize = %d, want 321", manager.options.BatchSize)
@@ -129,7 +129,7 @@ func TestBuilder(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				if manager.options.BatchSize != 999 {
 					t.Errorf("BatchSize = %d, want 999", manager.options.BatchSize)
@@ -161,7 +161,7 @@ func TestBuilder(t *testing.T) {
 				if err != nil {
 					t.Fatalf("open: %v", err)
 				}
-				defer manager.Close()
+				defer closeResource(t, manager)
 
 				o := manager.options
 				checks := []struct {
